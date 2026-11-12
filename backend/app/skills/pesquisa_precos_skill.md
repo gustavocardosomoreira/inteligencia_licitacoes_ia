@@ -21,12 +21,12 @@ To generate a defensible Art. 23 statistical report, target 5 directly valid ite
 
 ## 2. Domain Tool Catalog
 
-- `listar_candidatos` — List workspace candidates with optional filters (potencial, status)
+- `listar_candidatos` — Read a bounded/paginated candidate-state slice only when a filtered refresh is needed; the complete compact Workspace Directory is already present in the turn context
 - `obter_detalhes_candidato` — Get candidate details with unified file list (atas, contratos, arquivos)
 - `ler_documento` — Extract grounded text from a specific document; the Maestro answers the question
-- `extrair_especificacoes` — Extract technical specifications
-- `comparar_itens` — Compare items against Termo de Referência
-- `salvar_analise` — Save analysis results to DB
+- `salvar_analise` — Persiste análise narrativa/diagnóstica do candidato; não cria `PriceObservation`
+- `extrair_tabela_de_precos` — Extrai preços explícitos do documento e persiste as `PriceObservation` canônicas; use os `observation_id` retornados pela ferramenta
+- `registrar_comparabilidade_preco` — Registra a avaliação revisionada de uma `PriceObservation` já existente; exige um `observation_id` retornado por `extrair_tabela_de_precos`
 - `gerar_relatorio_art23` — Project the Art. 23 report from revisioned PriceObservations
 - `buscar_evidencias_preco` — Execute bounded homologated-first price-evidence expansion; only then supplement with clearly labelled published estimates
 - `ask_question` — interaction built-in do agente; use somente quando a expansão bounded retornar `input_required` abaixo do mínimo de 3 observações
@@ -37,9 +37,12 @@ To generate a defensible Art. 23 statistical report, target 5 directly valid ite
 ## 3. Estratégia de Execução (Lote Não Interruptivo - Batch & Consolidate)
 - Trabalhe de forma autônoma e silenciosa ao analisar candidatos.
 - **NÃO interrompa o usuário para aprovações individuais item a item.**
-- Liste os candidatos disponíveis no workspace (`listar_candidatos`), extraia suas especificações (`extrair_especificacoes` ou `ler_documento`) e compare os itens contra a necessidade do Termo de Referência (`comparar_itens`).
-- Persista os resultados encontrados imediatamente no banco usando `salvar_analise`.
+- O Workspace Directory completo já está no contexto do turno. Use-o para selecionar e priorizar candidatos; não chame `listar_candidatos` apenas para descobrir ou relistar a mesma população. Use `listar_candidatos` somente quando precisar de uma atualização filtrada/paginada do estado de candidatos.
+- Use `obter_detalhes_candidato` para escolher os documentos de maior valor e `ler_documento` apenas quando precisar de leitura grounded adicional. A comparabilidade que conta para a amostra é registrada por observação em `registrar_comparabilidade_preco`.
+- Use `salvar_analise` para persistir raciocínio, diagnóstico e estado do candidato. `salvar_analise` não cria `PriceObservation`.
+- Para evidência de preço, siga sempre o fluxo canônico: `extrair_tabela_de_precos` → `registrar_comparabilidade_preco` → `gerar_relatorio_art23`. Nunca invente `observation_id`; use somente os IDs retornados pela extração.
 - Não pause para aprovações durante a expansão bounded. Apenas use `ask_question` quando `buscar_evidencias_preco` retornar `input_required` abaixo do mínimo de 3; com 3 ou 4, reporte a limitação explicitamente e prossiga.
+- Ao atingir 5 observações diretamente válidas de fontes distintas, encerre a expansão automática e gere o relatório. Continue buscando além da meta somente se o usuário pedir explicitamente ou se houver uma dúvida material de comparabilidade que impeça fechar a amostra.
 
 ### 3.1 Fast Path vs. Deep Path
 
@@ -108,7 +111,7 @@ Violations of this rule will trigger automatic verification and potential reject
 
 ## 6. Avaliação de Especificações e Ambiguidade (Regra da Estufa)
 - Licitações públicas frequentemente possuem descrições com variações materiais ou dimensionais (ex: "estufa agrícola 5x10m aço galvanizado" vs "estufa 8x40m tubular").
-- Ao comparar itens (`comparar_itens`), avalie individualmente cada componente e diferencie requisitos essenciais de acessórios.
+- Ao registrar a comparabilidade de cada `PriceObservation` (`registrar_comparabilidade_preco`), avalie individualmente cada componente e diferencie requisitos essenciais de acessórios.
 - Avalie se dimensões maiores ou materiais equivalentes atendem ou superam o requisito ("superior ou equivalente").
 - Registre sempre seu raciocínio detalhado e eventuais dúvidas técnicas nos campos de análise (`salvar_analise`).
 - Se houver um padrão recorrente de ambiguidade que impeça a classificação com segurança, pause e proponha ao usuário uma regra clara de valoração/equivalência.

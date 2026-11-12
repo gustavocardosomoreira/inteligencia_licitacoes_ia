@@ -51,6 +51,35 @@ def test_listar_candidatos_scopes_by_workspace(db_session):
     assert cands_ws1[0]["numero_controle_pncp"] == "111"
 
 
+def test_listar_candidatos_defaults_to_bounded_page_for_large_workspace(db_session):
+    ws = Workspace(id="ws-large", descricao_necessidade="WS grande", criterios_json="{}")
+    db_session.add(ws)
+    db_session.add_all(
+        [
+            WorkspaceCandidate(
+                workspace_id=ws.id,
+                numero_controle_pncp=f"pncp-{index:03d}",
+                orgao_nome=f"Órgão {index:03d}",
+            )
+            for index in range(75)
+        ]
+    )
+    db_session.commit()
+
+    tools = {
+        tool.__name__: tool
+        for tool in create_domain_tools(db=db_session, workspace_id=ws.id)
+    }
+    first_page = tools["listar_candidatos"]()
+    second_page = tools["listar_candidatos"](offset=50)
+
+    assert len(first_page) == 50
+    assert len(second_page) == 25
+    assert {row["id"] for row in first_page}.isdisjoint(
+        {row["id"] for row in second_page}
+    )
+
+
 def test_listar_candidatos_exposes_separate_canonical_decisions(db_session):
     ws = Workspace(id="ws-decisions", descricao_necessidade="WS", criterios_json="{}")
     discarded = WorkspaceCandidate(

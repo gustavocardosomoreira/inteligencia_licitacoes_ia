@@ -23,15 +23,16 @@ flowchart TB
         D --> DIR["Complete compact Workspace Directory"]
         DIR --> I["🎯 Maestro Agent (AGY SDK)<br/>revisioned research referential"]
         I --> INV["Investigation<br/>question, progress, gaps, outcomes"]
-        I -->|Factual Extraction| EX["extrair_especificacoes(alvo, arquivo)"]
+        I -->|Price Extraction| EX["extrair_tabela_de_precos(candidate_id, arquivo)"]
         INV -->|Bounded Q&A| LD["ler_documento(candidate_id, pergunta, estrategia)"]
         INV -->|Long / multi-step work| CHILD["Resumable child trajectory(s)"]
-        I -->|Structured Comparison| CP["comparar_candidato(candidate_id)"]
+        I -->|General Candidate Comparison| CP["comparar_candidato(candidate_id)"]
+        EX -->|Revisioned Comparability| RC["registrar_comparabilidade_preco(observation_id)"]
         I -->|Persistence| SV["salvar_analise(candidate_id, analise_dict)"]
     end
 
     subgraph Evaluation ["Phase 3: Quorum Evaluation & HITL Protocol"]
-        CP --> EVAL{"Evidence Eligibility & Sample Check"}
+        RC --> EVAL{"Evidence Eligibility & Sample Check"}
         EVAL -->|Target 5 / minimum 3 with limitation| RPT["Freeze sample and report"]
         EVAL -->|Exhaustion / material decision| HITL["Research Decision Request"]
         EVAL -->|Reusable supported finding| LP["Non-blocking Learning Proposal"]

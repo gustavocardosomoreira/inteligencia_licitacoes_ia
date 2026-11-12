@@ -753,14 +753,25 @@ def create_domain_tools(
         potencial: Optional[str] = None,
         status: Optional[str] = None,
         situacao: Optional[str] = None,
-        exclude_descartados: bool = False
+        exclude_descartados: bool = False,
+        limit: int = 50,
+        offset: int = 0,
     ) -> List[Dict[str, Any]]:
         """
-        Lista candidatos com as cinco dimensões de decisão independentes.
+        Lista uma página bounded de candidatos com as cinco dimensões de decisão
+        independentes.
 
         If callers explicitly request an exclusion, only the reversible
-        canonical user disposition is filtered.
+        canonical user disposition is filtered. The complete compact Workspace
+        Directory is already supplied to Maestro; this tool is for filtered/state
+        refreshes and therefore caps each response at 50 candidates.
         """
+        try:
+            page_limit = max(1, min(int(limit), 50))
+            page_offset = max(0, int(offset))
+        except (TypeError, ValueError):
+            raise ValueError("limit e offset devem ser inteiros")
+
         candidates = workspace_cases.list_candidates(
             db,
             tool_context,
@@ -843,7 +854,7 @@ def create_domain_tools(
                     ),
                 }
             )
-        return result
+        return result[page_offset : page_offset + page_limit]
 
     def obter_detalhes_candidato(candidate_id: int) -> Dict[str, Any]:
         """
