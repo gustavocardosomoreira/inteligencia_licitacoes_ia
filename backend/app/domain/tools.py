@@ -50,6 +50,19 @@ def _normalize_brazilian_number(value: Any) -> Any:
     if not isinstance(value, str):
         return value
     text = value.strip()
+    if text.lower() in {
+        "",
+        "uncertain",
+        "unknown",
+        "null",
+        "none",
+        "n/a",
+        "não informado",
+        "nao informado",
+        "não identificado",
+        "nao identificado",
+    }:
+        return None
     if re.fullmatch(r"[+-]?\d{1,3}(?:\.\d{3})*,\d+", text) or re.fullmatch(
         r"[+-]?\d+,\d+", text
     ):
@@ -1523,7 +1536,8 @@ def create_domain_tools(
             "evidence_quote deve conter somente texto literal da fonte, sem Markdown, rótulos de página ou caminho. "
             "A página e o arquivo serão associados programaticamente à citação.\n"
             "Se não encontrar preços nos trechos fornecidos, retorne itens: []; não conclua ausência no documento.\n"
-            "ATENÇÃO: If a price is ambiguous or partially stated, mark as 'uncertain' and cite exact text.\n\n"
+            "ATENÇÃO: se um preço estiver ambíguo ou parcialmente informado, use null no campo numérico "
+            "correspondente e cite o texto exato em evidence_quote; nunca invente zero.\n\n"
             + coverage_summary + "\nOrçamento de fonte: 15000 caracteres, incluindo rótulos.\n\n"
             + "Documento:\n" + source_context
         )
@@ -1545,7 +1559,7 @@ def create_domain_tools(
                 resultado = llm_with_tools.invoke([
                     {"role": "system", "content": "Você é um assistente especializado em extração de preços de editais. Siga estritamente o schema solicitado."},
                     {"role": "user", "content": prompt}
-                ])
+                ], max_retries=0)
                 itens_extraidos = [i.model_dump() for i in resultado.itens]
             except Exception as e:
                 logger.warning(f"Falha no with_structured_output: {e}. Fazendo fallback para raw JSON.")
@@ -1553,7 +1567,7 @@ def create_domain_tools(
                 resposta = llm.invoke([
                     {"role": "system", "content": "Você é um assistente especializado em extração de preços de editais. Retorne um JSON estrito com uma lista 'itens' contendo: descricao, quantidade, unidade, valor_unitario, valor_total, modo_adjudicacao, e evidence_quote."},
                     {"role": "user", "content": prompt}
-                ])
+                ], max_retries=0)
                 
                 texto_resp = resposta.content
                 
@@ -1612,8 +1626,8 @@ def create_domain_tools(
                     descricao=item_raw.get("descricao", ""),
                     quantidade=float(item_raw.get("quantidade", 1.0) or 1.0),
                     unidade=item_raw.get("unidade", "UN"),
-                    valor_unitario=float(item_raw.get("valor_unitario", 0.0) or 0.0),
-                    valor_total=float(item_raw.get("valor_total", 0.0) or 0.0),
+                    valor_unitario=item_raw.get("valor_unitario"),
+                    valor_total=item_raw.get("valor_total"),
                     modo_adjudicacao=item_raw.get("modo_adjudicacao", "Por Item"),
                     item_key=item_raw.get("item_key"),
                     evidence_quote=item_raw.get("evidence_quote", ""),

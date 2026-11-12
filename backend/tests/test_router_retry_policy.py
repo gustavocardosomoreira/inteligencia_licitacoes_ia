@@ -191,6 +191,32 @@ def test_forced_model_respects_configured_retry_bound(recover_on_third_openai_en
     assert handler.request_count == 2
 
 
+def test_sync_invoke_allows_call_site_to_bound_nested_retry_budget(
+    unavailable_openai_endpoint,
+    monkeypatch,
+):
+    """Nested inference must be able to override the provider-wide retry budget."""
+    api_base, handler = unavailable_openai_endpoint
+    router = RouterLLM(
+        models_config=[
+            {
+                "model": "openai/router-nested-retry-probe",
+                "api_base": api_base,
+                "api_key": "test-key",
+                "max_retries": 3,
+                "base_backoff_seconds": 0,
+                "timeout": 2,
+            }
+        ]
+    )
+    monkeypatch.setattr("app.llm.router.time.sleep", lambda _: None)
+
+    with pytest.raises(Exception):
+        router.invoke("nested extraction probe", max_retries=0)
+
+    assert handler.request_count == 1
+
+
 def test_no_fallback_respects_configured_retry_bound(recover_on_third_openai_endpoint, monkeypatch):
     api_base, handler = recover_on_third_openai_endpoint
     model = "openai/router-lock-probe"

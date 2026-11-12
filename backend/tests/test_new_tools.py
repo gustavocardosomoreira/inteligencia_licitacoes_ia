@@ -2,7 +2,8 @@
 import pytest
 from unittest.mock import patch, MagicMock
 
-from app.domain.tools import create_domain_tools
+from app.domain.tools import create_domain_tools, _normalize_brazilian_number
+from app.domain.verification import ItemExtraido
 import json
 
 # ── Fixtures ──────────────────────────────────────────────────────────────
@@ -29,6 +30,23 @@ def tools(mock_db):
 # ── extrair_tabela_de_precos ───────────────────────────────────────────────
 
 class TestExtrairTabelaDePrecos:
+    def test_uncertain_numeric_value_is_preserved_as_missing_evidence(self):
+        assert _normalize_brazilian_number("uncertain") is None
+
+        item = ItemExtraido(
+            descricao="Serviço",
+            quantidade=1,
+            unidade="UN",
+            valor_unitario=None,
+            valor_total=None,
+            modo_adjudicacao=None,
+            evidence_quote="valor não legível",
+        )
+
+        assert item.valor_unitario is None
+        assert item.valor_total is None
+        assert item.modo_adjudicacao is None
+
     def test_sigiloso_skipped_gracefully(self, tools, mock_db):
         """Testa se fallback para sigiloso é respeitado sem ler documento."""
         mock_cand = MagicMock(sigiloso=True)

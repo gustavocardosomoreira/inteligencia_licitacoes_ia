@@ -466,10 +466,14 @@ class RouterLLM(BaseChatModel):
                 model_params.pop("input_token_limit", None)
                 model_params.pop("output_token_limit", None)
                 model_params.pop("retries", None)
-                max_retries = model_params.pop("max_retries", 3)
-                base_backoff = model_params.pop("base_backoff_seconds", 1.0)
+                configured_max_retries = model_params.pop("max_retries", 3)
+                configured_base_backoff = model_params.pop("base_backoff_seconds", 1.0)
 
                 merged_params = {**model_params, **kwargs}
+                max_retries = int(merged_params.pop("max_retries", configured_max_retries))
+                base_backoff = float(
+                    merged_params.pop("base_backoff_seconds", configured_base_backoff)
+                )
                 merged_params["num_retries"] = 0
                 timeout = merged_params.pop("timeout", 30)
 
@@ -655,10 +659,14 @@ class RouterLLM(BaseChatModel):
             model_params.pop("input_token_limit", None)
             model_params.pop("output_token_limit", None)
             model_params.pop("retries", None)
-            max_retries = model_params.pop("max_retries", 3)
-            base_backoff = model_params.pop("base_backoff_seconds", 1.0)
+            configured_max_retries = model_params.pop("max_retries", 3)
+            configured_base_backoff = model_params.pop("base_backoff_seconds", 1.0)
 
             merged_params = {**model_params, **kwargs}
+            max_retries = int(merged_params.pop("max_retries", configured_max_retries))
+            base_backoff = float(
+                merged_params.pop("base_backoff_seconds", configured_base_backoff)
+            )
             merged_params["num_retries"] = 0
             timeout = merged_params.pop("timeout", 30)
 
