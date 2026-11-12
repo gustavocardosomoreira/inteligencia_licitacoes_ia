@@ -2062,12 +2062,26 @@ class WorkspaceAgentRuntime:
                                                 step_type_value = getattr(step_type, "value", step_type)
                                                 step_status = getattr(step, "status", None)
                                                 step_status_value = getattr(step_status, "value", step_status)
+                                                step_source = getattr(step, "source", None)
+                                                step_source_value = getattr(
+                                                    step_source, "value", step_source
+                                                )
+                                                is_model_text_response = (
+                                                    step_type_value == "TEXT_RESPONSE"
+                                                    and (
+                                                        not hasattr(step, "source")
+                                                        or step_source_value == "MODEL"
+                                                    )
+                                                )
                                                 trajectory_id = normalize_sdk_trajectory_id(
                                                     getattr(step, "trajectory_id", None)
                                                 )
                                                 is_main_terminal_candidate = (
                                                     trajectory_id in {None, main_trajectory_id}
-                                                    and step_type_value in {"TEXT_RESPONSE", "FINISH"}
+                                                    and (
+                                                        step_type_value == "FINISH"
+                                                        or is_model_text_response
+                                                    )
                                                 )
                                                 safe_steering_boundary = (
                                                     (
@@ -2118,7 +2132,7 @@ class WorkspaceAgentRuntime:
                                                     and (
                                                         step_type_value == "FINISH"
                                                         or (
-                                                            step_type_value == "TEXT_RESPONSE"
+                                                            is_model_text_response
                                                             and step_status_value == "DONE"
                                                         )
                                                     )

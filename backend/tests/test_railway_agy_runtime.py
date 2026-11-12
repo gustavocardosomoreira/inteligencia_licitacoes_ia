@@ -1665,6 +1665,50 @@ class _DuplicateLocalToolAttemptRouter:
         }
 
 
+class _PriceResearchTerminalSynthesisRouter:
+    """Provider double for a price-research obligation already active at turn start."""
+
+    def __init__(self):
+        self.calls = []
+
+    async def astream_raw(self, messages, **_kwargs):
+        self.calls.append(messages)
+        if len(self.calls) == 1:
+            yield {
+                "choices": [
+                    {
+                        "delta": {
+                            "role": "assistant",
+                            "tool_calls": [
+                                {
+                                    "index": 0,
+                                    "id": "call-price-terminal-synthesis",
+                                    "type": "function",
+                                    "function": {
+                                        "name": "registrar_sintese_pesquisa_precos",
+                                        "arguments": "{}",
+                                    },
+                                }
+                            ],
+                        },
+                        "finish_reason": "tool_calls",
+                    }
+                ]
+            }
+            return
+        yield {
+            "choices": [
+                {
+                    "delta": {
+                        "role": "assistant",
+                        "content": "PESQUISA DE PREÇOS CONCLUÍDA",
+                    },
+                    "finish_reason": "stop",
+                }
+            ]
+        }
+
+
 class _ReasoningAcrossToolRouter:
     """Provider double for the real AGY reasoning/tool continuation seam."""
 
@@ -2454,6 +2498,63 @@ async def test_real_agy_recovers_premature_terminal_until_explicit_same_turn_ste
         for event in events
         if event.event_type is AgentEventType.MESSAGE
     }) == 1
+
+
+@pytest.mark.asyncio
+async def test_real_agy_does_not_treat_user_prompt_as_terminal_price_research_response(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(
+        "app.services.maestro_agent.settings.AGY_STORAGE_DIR", str(tmp_path / "agy")
+    )
+    monkeypatch.setattr("app.services.maestro_agent.settings.DATABASE_URL", "sqlite://")
+    monkeypatch.setattr("app.services.maestro_agent.EXPLICIT_TURN_CONTINUATION_LIMIT", 1)
+    router = _PriceResearchTerminalSynthesisRouter()
+    runtime = WorkspaceAgentRuntime(router)
+    syntheses = []
+
+    def registrar_sintese_pesquisa_precos() -> dict:
+        """Persist the terminal synthesis required by price research."""
+        syntheses.append("done")
+        return {"canonical_finding_ids": []}
+
+    context = AgentInputContext(
+        workspace_id="harness-price-research-terminal-source",
+        workspace_type="pesquisa_precos",
+        descricao_necessidade="objeto",
+        criterios={},
+        maestro_instructions="",
+        user_message="Conclua a pesquisa de preços.",
+        tools=[registrar_sintese_pesquisa_precos],
+        metadata={
+            "system_prompt": "Conclua a pesquisa usando a ferramenta canônica.",
+            "investigation_id": "investigation-price-terminal-source",
+            "investigation_primary_capability": "pesquisa_precos",
+            "deep_analysis_enabled": False,
+        },
+    )
+    control = TurnControl(
+        context.workspace_id,
+        "turn-price-research-terminal-source",
+    )
+
+    events = [
+        event
+        async for event in runtime.stream_run(context, turn_control=control)
+    ]
+
+    assert len(router.calls) == 2
+    assert syntheses == ["done"]
+    assert any(
+        event.event_type is AgentEventType.MESSAGE
+        and event.payload.get("text") == "PESQUISA DE PREÇOS CONCLUÍDA"
+        for event in events
+    )
+    assert any(
+        event.event_type is AgentEventType.PIPELINE_STEP
+        and event.payload == {"step": "agent_run", "status": "completed"}
+        for event in events
+    )
 
 
 @pytest.mark.asyncio
