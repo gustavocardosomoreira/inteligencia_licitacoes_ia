@@ -143,3 +143,52 @@ failed cases. Selection may have lost a unit/header or needed relationships;
 this remains a hypothesis. Fixing the parser alone cannot restore omitted
 information. Evaluate preserving source structure, additional retrieval and
 simplifying nested inference based on that comparison.
+
+## Source comparison: candidate 5347, proposal document 4
+
+Read-only inspection of the same DEV AGY conversation found the extraction's
+structured-error result at SDK step 25. Step 28 contains the subsequent document
+read for candidate 5347, `contrato__4`, source
+`pncp:00394494000136-1-000593/2023:contrato:00394494000136-2-000751/2023:4`.
+The proposal is a one-page scanned PDF. Native pdfplumber extraction yields no
+text; the preserved OCR text has 1,914 characters and contains the complete
+commercial table: R$3,200.00 monthly, R$38,400.00 annually, R$96,000.00 over
+30 months, for two elevators.
+
+Reconstructing the existing 15,000-character selector from that preserved OCR
+text yields 2,038 characters including source labels, zero pending passages, and
+all three prices, the monthly heading, the 30-month period and the two-elevator
+description. Do not reconstruct this OCR request from pdfplumber's empty text.
+This is a reconstruction of the selection, not a captured internal HTTP payload.
+The full internal model response was not persisted; the schema error establishes
+a null unit, but its exact reasoning or complete JSON cannot be recovered.
+
+Therefore oversized input, lack of RAG and lost passages do not explain this
+particular structured-extraction failure. Other documents still require their
+own evidence. Unit interpretation also concerns commercial basis: a monthly
+price for two elevators is not automatically a price per elevator/month.
+
+Step 33 subsequently associates the same candidate/document with a different
+contract and R$280/R$385 monthly prices, neither present in the preserved source.
+This proves an association inconsistency in the attempted tool arguments; it
+does not establish whether the origin is model interpretation or tool/result
+attribution. No such prices were persisted during this run. The supplied
+`contexto_maestro` is currently not used by the internal extraction prompt, so
+passing more narrative to the same tool is not a demonstrated repair path.
+
+The live issue #167 was read again. It explicitly documents that quote
+verification accepts all quotes and requires eval evidence before replacing that
+placeholder. This is not a demonstrated cause of the 30-second deadlines. It is
+a material limit on safely admitting source facts and on claiming that a price
+has been grounded. Quote matching alone would also not establish that every
+structured amount/unit correctly corresponds to the quoted text.
+
+Proposed execution change, announced to the user but not implemented: let the
+Maestro interpret source material through AGY and submit structured source facts
+to a deterministic, source-bound tool reusing PriceResearchCases admission,
+idempotency and eligibility. Evaluate quote/source binding against the real
+cross-candidate example and OCR cases under #167 before enabling this path.
+The proposal removes the mandatory second inference rather than adding retry
+layers. It does not authorize silently weakening evidence rules, auto-converting
+prices or implementing broad RAG. No application code, provider setting, live
+model call or deployment was changed during this comparison.

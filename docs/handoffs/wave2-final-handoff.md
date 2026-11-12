@@ -2,6 +2,28 @@
 
 `updated`: 2026-11-12
 
+## Extração — comparação de fonte concluída; proposta antes de implementar — 2026-11-12
+
+O usuário exige que mudanças sejam explicadas antes de aplicadas. Esta etapa foi
+somente de leitura e documentação. No replay, o candidato 5347/`contrato__4`
+falhou na extração, embora o OCR preservado tenha apenas 1.914 caracteres em uma
+página. A seleção reconstruída tem 2.038 caracteres, sem trechos omitidos, e
+preserva R$3.200/mês, R$38.400/ano, R$96.000/30 meses e dois elevadores. Falta de
+RAG ou excesso de texto não explica esse caso. A resposta interna completa não
+foi persistida, portanto não atribuir um motivo específico ao `unidade: null`.
+
+Uma tentativa posterior associou ao mesmo candidato R$280/R$385 de outra fonte;
+a origem da inconsistência (interpretação ou atribuição) segue não isolada.
+Nada foi persistido por essa tentativa. A #167 foi relida: verificação de citação
+é placeholder permissivo e a própria issue exige evals antes da substituição.
+
+Proposta apresentada, ainda sem implementação: interpretação pelo Maestro/AGY e
+registro de fatos estruturados em ferramenta determinística vinculada à fonte,
+reutilizando a admissão existente. Avaliar conferência de fonte/citação com esse
+caso real e OCR antes de habilitar a fronteira; retirar a inferência interna
+obrigatória somente com evidência. Não adicionar nova camada de retries nem
+implementar RAG por inferência. Evidência detalhada no diagnóstico abaixo.
+
 ## Extração — correção local de tolerância e revisão de premissas — 2026-11-12
 
 O usuário autorizou trabalhar na extração e reforçou que a causa-raiz pode estar
