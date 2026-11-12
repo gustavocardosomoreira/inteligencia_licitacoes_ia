@@ -280,8 +280,15 @@ def extrair_texto_pdf(filepath: str, max_pages: int = 100) -> Dict[str, Any]:
             
             for i in range(limite):
                 page = pdf.pages[i]
-                txt = page.extract_text() or ""
-                paginas_texto.append(txt)
+                try:
+                    txt = page.extract_text() or ""
+                    paginas_texto.append(txt)
+                finally:
+                    # pdfplumber/pdfminer cache layout and object graphs on each
+                    # Page.  Keeping every processed page cached until PDF.close()
+                    # makes RSS grow roughly with the whole document.  Release
+                    # those caches as soon as their text has been captured.
+                    page.close()
             
             texto_compilado = "\n".join(paginas_texto).strip()
             
