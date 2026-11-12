@@ -2869,6 +2869,126 @@ async def test_explicit_tool_reservation_is_released_when_sdk_never_starts_the_c
     )
 
 
+@pytest.mark.asyncio
+async def test_local_tool_completion_is_published_before_later_model_output(
+    tmp_path, monkeypatch
+):
+    """A completed local tool must stop looking active while the AGY turn continues."""
+    monkeypatch.setattr(
+        "app.services.maestro_agent.settings.AGY_STORAGE_DIR", str(tmp_path / "agy")
+    )
+    monkeypatch.setattr("app.services.maestro_agent.settings.DATABASE_URL", "sqlite://")
+
+    class Bridge:
+        model = "router-maestro"
+        base_url = "http://127.0.0.1:1234/v1"
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return None
+
+    class PublishingControl(TurnControl):
+        def __init__(self):
+            super().__init__("harness-live-tool-result", "turn-live-tool-result")
+            self.tool_started = asyncio.Event()
+
+        async def publish_event(self, event):
+            await super().publish_event(event)
+            if event.event_type is AgentEventType.TOOL_CALL:
+                self.tool_started.set()
+
+    control = PublishingControl()
+    completion_recorded = asyncio.Event()
+
+    class Conversation:
+        async def receive_steps(self):
+            yield SimpleNamespace(
+                type="TOOL_CALL",
+                status="ACTIVE",
+                source="MODEL",
+                target="ENVIRONMENT",
+                trajectory_id="main",
+                step_index=1,
+                tool_calls=[
+                    agy_types.ToolCall(
+                        name="ferramenta_simples",
+                        id="call-live-tool-result",
+                        args={},
+                    )
+                ],
+            )
+            await completion_recorded.wait()
+            yield SimpleNamespace(
+                type="TEXT_RESPONSE",
+                status="DONE",
+                source="MODEL",
+                target="TARGET_USER",
+                trajectory_id="main",
+                step_index=2,
+                content="CONTINUOU APÓS A FERRAMENTA",
+                content_delta="",
+            )
+
+    class FakeAgent:
+        conversation_id = "l" * 32
+
+        def __init__(self, config):
+            self.config = config
+            self.conversation = Conversation()
+            self.completion_task = None
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_):
+            if self.completion_task is not None:
+                await self.completion_task
+            return None
+
+        async def chat(self, _prompt):
+            async def complete_after_public_start():
+                await control.tool_started.wait()
+                await self.config.local_tool_completion_callback(
+                    "ferramenta_simples", "call-live-tool-result", "completed"
+                )
+                completion_recorded.set()
+
+            self.completion_task = asyncio.create_task(complete_after_public_start())
+            return _HarnessResponse()
+
+    def ferramenta_simples():
+        return {"ok": True}
+
+    runtime = WorkspaceAgentRuntime(
+        object(), bridge_factory=lambda **_: Bridge(), agent_factory=FakeAgent
+    )
+    context = AgentInputContext(
+        workspace_id="harness-live-tool-result",
+        workspace_type="pesquisa_precos",
+        descricao_necessidade="objeto",
+        criterios={},
+        maestro_instructions="",
+        user_message="Use a ferramenta e continue o trabalho.",
+        tools=[ferramenta_simples],
+        metadata={"system_prompt": "Execute a ferramenta e depois responda."},
+    )
+
+    events = [
+        event
+        async for event in runtime.stream_run(context, turn_control=control)
+    ]
+    relevant = [
+        event.event_type
+        for event in events
+        if event.event_type
+        in {AgentEventType.TOOL_CALL, AgentEventType.TOOL_RESULT, AgentEventType.MESSAGE}
+    ]
+
+    assert relevant.index(AgentEventType.TOOL_RESULT) < relevant.index(AgentEventType.MESSAGE)
+
+
 class _PromptDirectedDeepAnalysisRouter:
     """Deterministic provider double for the Railway case-11 orchestration seam."""
 

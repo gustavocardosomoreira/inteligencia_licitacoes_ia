@@ -1493,7 +1493,7 @@ class WorkspaceAgentRuntime:
                 or call_id in emitted_local_tool_results
             ):
                 return
-            pending_local_tool_results[call_id] = AgentEvent(
+            result = AgentEvent(
                 AgentEventType.TOOL_RESULT,
                 {
                     "tool_name": tool_name,
@@ -1501,6 +1501,14 @@ class WorkspaceAgentRuntime:
                     "status": status,
                 },
             )
+            start_payload = local_tool_start_payloads.get(call_id)
+            if turn_control is not None and start_payload is not None:
+                emitted_local_tool_results.add(call_id)
+                await turn_control.publish_event(
+                    attach_local_tool_start_attribution(result, start_payload)
+                )
+                return
+            pending_local_tool_results[call_id] = result
 
         def attach_local_tool_start_attribution(
             result: AgentEvent, start_payload: dict[str, Any]
