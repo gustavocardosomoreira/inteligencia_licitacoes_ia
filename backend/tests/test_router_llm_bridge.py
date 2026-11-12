@@ -271,3 +271,36 @@ def test_stream_provider_error_is_an_sse_error_event():
         assert headers["Content-Type"].startswith("text/event-stream")
         assert '"type": "server_error"' in body
         assert body.rstrip().endswith("data: [DONE]")
+
+
+@pytest.mark.asyncio
+async def test_agy_compaction_reasoning_is_not_published_to_turn_listener():
+    class CheckpointRouter(FakeRouter):
+        async def astream_raw(self, messages, **kwargs):
+            self.seen_messages = messages
+            yield FakeChunk({"reasoning_content": "checkpoint-internal"})
+            yield FakeChunk({"content": "continuation summary"}, finish_reason="stop")
+
+    received = []
+    router = CheckpointRouter()
+    with RouterLLMBridge(router=router) as bridge:
+        bridge.set_reasoning_listener(
+            lambda call_key, value: received.append((call_key, value)),
+            loop=asyncio.get_running_loop(),
+        )
+        status, _, body = await asyncio.to_thread(
+            _request,
+            f"{bridge.base_url}/chat/completions",
+            {
+                "messages": [{
+                    "role": "user",
+                    "content": "You have been working for a while. Write a continuation summary so the work can continue after context compaction.",
+                }],
+                "stream": True,
+            },
+        )
+        await asyncio.sleep(0)
+
+    assert status == 200
+    assert "checkpoint-internal" in body
+    assert received == []

@@ -125,6 +125,24 @@ def _router_kwargs(request: Dict[str, Any]) -> Dict[str, Any]:
     return options
 
 
+def _is_agy_compaction_request(messages: list[Any]) -> bool:
+    """Identify AGY's internal continuation-summary model call.
+
+    The summary itself must still flow back to AGY, but its provider reasoning is
+    internal runtime work and must not be projected as user-turn Thought events.
+    """
+    for message in reversed(messages[-4:]):
+        content = _read_field(message, "content", "")
+        if not isinstance(content, str):
+            continue
+        if (
+            "Write a continuation summary" in content
+            and ("You have been working" in content or "context compaction" in content)
+        ):
+            return True
+    return False
+
+
 def _jsonable(value: Any) -> Any:
     if isinstance(value, dict):
         return {str(k): _jsonable(v) for k, v in value.items()}
@@ -582,6 +600,7 @@ class RouterLLMBridge:
             "reasoning_details": [],
             "tool_call_ids": [],
         }
+        publish_reasoning = not _is_agy_compaction_request(messages)
 
         def process_chunk(chunk: Any) -> None:
             payload = self._stream_payload(response_id, model, chunk)
@@ -589,7 +608,8 @@ class RouterLLMBridge:
             visible_reasoning = delta.get("reasoning_content")
             if isinstance(visible_reasoning, str) and visible_reasoning:
                 state["reasoning"].append(visible_reasoning)
-                self._publish_reasoning_delta(call_key, visible_reasoning)
+                if publish_reasoning:
+                    self._publish_reasoning_delta(call_key, visible_reasoning)
             details = delta.get("reasoning_details")
             if isinstance(details, list):
                 state["reasoning_details"].extend(details)
