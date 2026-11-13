@@ -1,14 +1,19 @@
 # Proposta: ferramentas de Pesquisa de Preços com admissão independente da inferência
 
-`status`: **APROVADA PELO USUÁRIO — IMPLEMENTAÇÃO EM ANDAMENTO**
+`status`: **ENTREGUE — HISTÓRICO DA PROPOSTA APROVADA**
+
+`closed`: 2026-11-13
 
 `date`: 2026-11-12
 
-Esta arquitetura foi aprovada pelo usuário para implementação completa com
-testes e documentação. A revisão da ADR-005 acompanha a implementação. Substitui
-o esboço genérico da pesquisa de padrões. Detalhes de implementação e limitações
-verificadas são registrados no handoff; esta aprovação não é um aceite de runtime.
-O estado de implementação continua em [wave2-final-handoff.md](../handoffs/wave2-final-handoff.md).
+Implementada em `b5364b4`, integrada à main por `66744ec` e exercitada no
+Railway DEV em 2026-11-13. O usuário confirmou o funcionamento no Workspace;
+a discussão sobre qualidade do resultado permanece pendente. A
+[ADR-005](../adr/ADR-005-deep-module-extraction-evidence-verification.md) e as
+specs ativas definem o contrato vigente. Este documento preserva a proposta
+original e seus critérios; verbos no futuro e a sequência abaixo são históricos.
+O [handoff atual](../handoffs/wave2-final-handoff.md) distingue validação local,
+execução real e limites do aceite.
 
 ## 1. Problema demonstrado e limite da conclusão
 
@@ -330,7 +335,7 @@ ADRs 006/009 (orquestração), 010 (referencial), 012/#166 (evidência/transform
 e 014 (módulos existentes). Atualizar glossário, specs de leitura/cobertura, skill,
 catálogos do principal/filho e as projeções/exports afetadas na mesma entrega.
 
-Aceite planejado, não executado nesta etapa:
+Critérios originais da proposta (a evidência de execução e seus limites estão no handoff):
 
 - Contratos reais de ferramenta AGY: schema tipado, null legítimo, erros acionáveis
   e ausência de chamadas LLM dentro de fonte/admissão/comparabilidade/cálculo.

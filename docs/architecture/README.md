@@ -61,6 +61,17 @@ flowchart TB
 - **[ADR-016](../adr/ADR-016-workspace-first-adaptive-maestro-interaction.md)**: Keeps the PNCP-like candidate browser as the Workspace entry point while chat, focused content, child inspection, safe activity, and steering use one adaptive interaction shell.
 - **[catalog_assisted_discovery.md](file:///E:/gusta/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/architecture/catalog_assisted_discovery.md)**: Positive-only CATMAT/CATSER discovery lane, item-level catalog signals, reversible UI lens, code/file provenance, and strict-filter false-negative safeguards.
 
+### Pesquisa de Preços: entrega de 13/11/2026
+
+A fronteira implementada é definida pela
+[ADR-005](../adr/ADR-005-deep-module-extraction-evidence-verification.md) e pelo
+[protocolo atual de ferramentas](./domain_and_hitl_protocol.md).
+A [proposta entregue](./price_research_tools_redesign_proposal.md) e o
+[histórico da estabilização](../historical/2026-11-12-maestro-stabilization-checkpoints.md)
+preservam o desenho original e o diagnóstico; não são planos de implementação
+pendentes. Execução DEV, aceite funcional e pendência de discussão da qualidade
+estão no [handoff](../handoffs/wave2-final-handoff.md).
+
 ### 2. Historical implementation baseline
 - **[legacy_workflow.md](./legacy_workflow.md)**: Historical map of the retired procedural pipeline. It is useful for regression archaeology only and does not define target behavior.
 
