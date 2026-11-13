@@ -162,6 +162,103 @@ def test_stale_history_save_preserves_server_owned_steering_and_delivery_state(d
     assert db_session.query(WorkspaceTurnSteering).filter_by(id=steering.id).one().status == "applied"
 
 
+def test_stale_history_save_preserves_server_owned_assistant_turn_message(db_session):
+    workspace, conversation, turn = _seed_running_turn(db_session)
+    core = WorkspaceCoreService()
+
+    core.save_workspace_chat_history(
+        db_session,
+        workspace.id,
+        [
+            {
+                "role": "assistant",
+                "content": "Resposta parcial antes da conclusão.",
+                "turn_id": turn.id,
+            }
+        ],
+        conversation_id=conversation.id,
+    )
+    partial = (
+        db_session.query(WorkspaceChat)
+        .filter_by(
+            workspace_id=workspace.id,
+            conversation_id=conversation.id,
+            turn_id=turn.id,
+            role="assistant",
+        )
+        .one()
+    )
+
+    durable = core.upsert_workspace_assistant_turn_message(
+        db_session,
+        workspace.id,
+        conversation.id,
+        turn.id,
+        "Resposta concluída no servidor.",
+    )
+    assert durable is not None
+    assert durable.id == partial.id
+    assert durable.content == "Resposta concluída no servidor."
+
+    core.save_workspace_chat_history(
+        db_session,
+        workspace.id,
+        [
+            {
+                "role": "user",
+                "content": "Snapshot antigo do navegador.",
+                "client_message_id": "stale-root",
+                "turn_id": turn.id,
+            }
+        ],
+        conversation_id=conversation.id,
+    )
+
+    assistant_rows = (
+        db_session.query(WorkspaceChat)
+        .filter_by(
+            workspace_id=workspace.id,
+            conversation_id=conversation.id,
+            turn_id=turn.id,
+            role="assistant",
+        )
+        .all()
+    )
+    assert len(assistant_rows) == 1
+    assert assistant_rows[0].content == "Resposta concluída no servidor."
+
+    core.save_workspace_chat_history(
+        db_session,
+        workspace.id,
+        [
+            {
+                "role": "user",
+                "content": "Snapshot atualizado do navegador.",
+                "client_message_id": "stale-root",
+                "turn_id": turn.id,
+            },
+            {
+                "role": "assistant",
+                "content": "Resposta parcial obsoleta.",
+                "turn_id": turn.id,
+            },
+        ],
+        conversation_id=conversation.id,
+    )
+    assistant_rows = (
+        db_session.query(WorkspaceChat)
+        .filter_by(
+            workspace_id=workspace.id,
+            conversation_id=conversation.id,
+            turn_id=turn.id,
+            role="assistant",
+        )
+        .all()
+    )
+    assert len(assistant_rows) == 1
+    assert assistant_rows[0].content == "Resposta concluída no servidor."
+
+
 def test_root_message_is_bound_before_steering_so_reload_keeps_conversation_order(db_session):
     workspace, conversation, turn = _seed_running_turn(db_session)
     service = TurnSteeringService(db_session)

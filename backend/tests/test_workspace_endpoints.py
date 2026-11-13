@@ -29,7 +29,14 @@ from app.procurement import (
 )
 from app.api.workspace_endpoints import WorkspaceChatRequest, workspace_chat_stream
 from app.domain.agent_contract import AgentEvent, AgentEventType
-from app.db.workspace_models import Workspace, WorkspaceConversation, WorkspaceConversationLease, WorkspaceTurn, WorkspaceTurnSteering
+from app.db.workspace_models import (
+    Workspace,
+    WorkspaceChat,
+    WorkspaceConversation,
+    WorkspaceConversationLease,
+    WorkspaceTurn,
+    WorkspaceTurnSteering,
+)
 from app.investigation.persistence import WorkspaceInvestigation
 from app.services.turn_activity import TurnActivityService
 from app.services.turn_control import turn_execution_registry
@@ -346,7 +353,8 @@ def test_get_and_put_workspace_chat_endpoints(client, db_session):
     assert chat_data2["messages"][1]["turn_id"] == "turn-assistant-1"
     assert chat_data2["messages"][0]["reasoning"] is None
 
-    # 5. PUT replace chat history
+    # 5. PUT replace browser-owned chat history while preserving the durable
+    # assistant projection already associated with a real server turn.
     put_payload_replace = {
         "sdk_conversation_id": "b" * 32,
         "messages": [
@@ -360,8 +368,12 @@ def test_get_and_put_workspace_chat_endpoints(client, db_session):
     assert get_res3.status_code == 200
     chat_data3 = get_res3.json()
     assert chat_data3["sdk_conversation_id"] == "b" * 32
-    assert len(chat_data3["messages"]) == 1
-    assert chat_data3["messages"][0]["content"] == "Mensagem nova única"
+    assert len(chat_data3["messages"]) == 2
+    assert chat_data3["messages"][0]["role"] == "assistant"
+    assert chat_data3["messages"][0]["content"] == "A necessidade é Água mineral."
+    assert chat_data3["messages"][0]["turn_id"] == "turn-assistant-1"
+    assert chat_data3["messages"][1]["role"] == "user"
+    assert chat_data3["messages"][1]["content"] == "Mensagem nova única"
 
 
 def test_get_workspace_activity_returns_only_safe_ordered_projection(client, db_session):
@@ -804,8 +816,9 @@ async def test_workspace_chat_stream_closing_client_iterator_keeps_turn_running_
 
     async def agy_stream(_context, *, db, execution_context=None):
         try:
-            yield AgentEvent(AgentEventType.MESSAGE, {"text": "primeiro evento"})
+            yield AgentEvent(AgentEventType.MESSAGE, {"text": "primeiro "})
             await finish_runtime.wait()
+            yield AgentEvent(AgentEventType.MESSAGE, {"text": "evento"})
             yield AgentEvent(
                 AgentEventType.PIPELINE_STEP,
                 {"step": "agent_run", "status": "completed"},
@@ -856,6 +869,18 @@ async def test_workspace_chat_stream_closing_client_iterator_keeps_turn_running_
     assert turn.completed_at is not None
     assert lease_row is None
     assert turn_execution_registry.get(turn.id) is None
+    assistant_messages = (
+        db_session.query(WorkspaceChat)
+        .filter_by(
+            workspace_id=workspace.id,
+            conversation_id=conversation.id,
+            turn_id=turn.id,
+            role="assistant",
+        )
+        .all()
+    )
+    assert len(assistant_messages) == 1
+    assert assistant_messages[0].content == "primeiro evento"
 
 
 def test_workspace_chat_stream_redacts_thoughts_and_tool_payloads(client):
@@ -1541,5 +1566,3 @@ def test_turn_steering_endpoint_promotes_guidance_after_turn_is_terminal(
     assert response.status_code == 200
     assert response.json()["status"] == "promoted"
     assert response.json()["delivery_mode"] == "successor"
-
-

@@ -21,6 +21,12 @@ The workspace has six distinct kinds of durable knowledge and research state:
 
 AGY conversation history, Investigation checkpoints, and safe turn activity are separate records. Full conversation history is preferred while valid; a checkpoint preserves enough semantic work state to continue when it is compacted or unavailable. Conversation compaction must not delete workspace research state, and UI activity must never be replayed as model context.
 
+The user-visible conversation projection is also durable application state. A completed
+assistant turn is persisted by the server using its `turn_id`; browser history snapshots
+reconcile with that row instead of owning or deleting it. Closing an SSE/browser client
+therefore must not discard the final assistant response when the server-side turn later
+finishes successfully.
+
 ### 1.1 Knowledge capture, curation, and reuse
 
 Maestro automatically captures useful evidence and conclusions without asking merely to avoid losing them. Candidate and cross-candidate **Research Findings** remain in the active capability's Research Ledger, carry source provenance and Referential Revision, and may be provisional, supported, contradicted, superseded, or stale. Pesquisa de Preços and Benchmarking own the semantics of their respective findings; changing `modo_operacao` neither converts nor reinterprets them.

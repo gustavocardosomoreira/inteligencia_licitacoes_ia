@@ -1295,6 +1295,31 @@ class ConversationCases(_ScopedCases):
             conversation_id=conversation_id,
         )
 
+    def persist_assistant_turn_message(
+        self,
+        db: Session,
+        context: ExecutionContext,
+        workspace_id: str,
+        *,
+        conversation_id: str,
+        turn_id: str,
+        content: str,
+    ):
+        self._authorize(
+            context,
+            action="conversation.history.update",
+            workspace_id=workspace_id,
+            resource_kind="conversation",
+            resource_id=conversation_id,
+        )
+        return self._service.upsert_workspace_assistant_turn_message(
+            db,
+            workspace_id,
+            conversation_id,
+            turn_id,
+            content,
+        )
+
     def acquire_lease(
         self,
         db: Session,

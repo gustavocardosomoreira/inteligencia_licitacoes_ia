@@ -74,6 +74,23 @@ posterior ficou verde.
 Gate local concluído. Próximo passo: integração autorizada na `main` e validação
 no Railway DEV, preservando providers, credenciais, dados e configuração de recursos.
 
+### Checkpoint — resposta final do Maestro passa a ser durável no servidor — 2026-11-12
+
+Foi confirmada uma falha independente de persistência: após desconexão do navegador/SSE,
+o turno AGY podia continuar e concluir com atividade e resultados duráveis, mas a resposta
+final do assistente dependia do PUT posterior do frontend e podia desaparecer do histórico.
+O servidor agora acumula eventos `MESSAGE`, persiste a resposta concluída por `turn_id`
+antes de finalizar o turno e preserva/reconcilia essa linha contra snapshots obsoletos do
+navegador. A fronteira `AgentInputContext`/`AgentEventType` e a conversa canônica do AGY
+permanecem inalteradas.
+
+Validação final desta correção: os conjuntos de endpoints de workspace/conversas passaram
+55 testes (9 skips); steering não dependente da incompatibilidade local do SDK passou
+7 testes; `git diff --check` passou. Quatro testes
+de runtime AGY continuam falhando antes de instanciar o agente porque o SDK instalado não
+expõe `google.antigravity.types.AgentBehavior`; os arquivos/caminhos desses testes não
+foram alterados por este patch.
+
 ## HISTÓRICO / SUPERSEDED — arquitetura concreta solicitada — proposta para discussão — 2026-11-12
 
 O usuário pediu desenho completo por ferramenta antes de implementar. A proposta

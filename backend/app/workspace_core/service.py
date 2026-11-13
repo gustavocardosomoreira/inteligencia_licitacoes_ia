@@ -1728,6 +1728,55 @@ class WorkspaceCoreService:
             .all()
         )
 
+    def upsert_workspace_assistant_turn_message(
+        self,
+        db: Session,
+        workspace_id: str,
+        conversation_id: str,
+        turn_id: str,
+        content: str,
+    ) -> Optional[WorkspaceChat]:
+        """Persist the durable assistant projection owned by a completed turn."""
+        workspace = self.get_workspace(db, workspace_id)
+        if workspace is None:
+            return None
+        conversation = self.get_conversation(db, workspace_id, conversation_id)
+        if conversation is None:
+            return None
+        turn = db.query(WorkspaceTurn).filter_by(
+            id=turn_id,
+            workspace_id=workspace_id,
+            conversation_id=conversation.id,
+        ).one_or_none()
+        if turn is None:
+            return None
+        chat = (
+            db.query(WorkspaceChat)
+            .filter_by(
+                workspace_id=workspace_id,
+                conversation_id=conversation.id,
+                turn_id=turn_id,
+                role="assistant",
+            )
+            .order_by(WorkspaceChat.id.asc())
+            .first()
+        )
+        if chat is None:
+            chat = WorkspaceChat(
+                workspace_id=workspace_id,
+                conversation_id=conversation.id,
+                turn_id=turn_id,
+                role="assistant",
+                content=content,
+            )
+            db.add(chat)
+        else:
+            chat.content = content
+        chat.reasoning = None
+        db.commit()
+        db.refresh(chat)
+        return chat
+
     def save_workspace_chat_history(
         self,
         db: Session,
@@ -1762,10 +1811,21 @@ class WorkspaceCoreService:
                 WorkspaceChat.client_message_id.is_not(None),
             ).all()
         }
+        existing_turn_assistants = {
+            row.turn_id: row
+            for row in db.query(WorkspaceChat).filter(
+                WorkspaceChat.workspace_id == workspace_id,
+                WorkspaceChat.conversation_id == conversation.id,
+                WorkspaceChat.role == "assistant",
+                WorkspaceChat.turn_id.is_not(None),
+            ).all()
+            if row.turn_id
+        }
         db.query(WorkspaceChat).filter(
             WorkspaceChat.workspace_id == workspace_id,
             WorkspaceChat.conversation_id == conversation.id,
             WorkspaceChat.client_message_id.is_(None),
+            ~((WorkspaceChat.role == "assistant") & WorkspaceChat.turn_id.is_not(None)),
         ).delete(synchronize_session="fetch")
         new_chats: list[WorkspaceChat] = []
         for message in messages:
@@ -1776,7 +1836,20 @@ class WorkspaceCoreService:
                     item, name, default
                 )
             role = getter("role")
+            turn_id = getter("turn_id")
             client_message_id = getter("client_message_id")
+            existing_turn_assistant = (
+                existing_turn_assistants.get(turn_id)
+                if role == "assistant" and turn_id
+                else None
+            )
+            if existing_turn_assistant is not None:
+                # Assistant rows associated with a durable turn are reconciled
+                # by the server-side turn projection. A late browser snapshot
+                # may contain only the text seen before an SSE disconnect and
+                # must not regress the authoritative row.
+                new_chats.append(existing_turn_assistant)
+                continue
             chat = existing_identified.get(client_message_id) if client_message_id else None
             if chat is None:
                 chat = WorkspaceChat(
@@ -1786,7 +1859,7 @@ class WorkspaceCoreService:
                 )
                 db.add(chat)
             chat.candidate_id = getter("candidate_id")
-            chat.turn_id = getter("turn_id") or chat.turn_id
+            chat.turn_id = turn_id or chat.turn_id
             chat.role = role
             chat.content = getter("content")
             chat.reasoning = getter("reasoning") if role == "assistant" else None

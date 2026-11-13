@@ -2363,6 +2363,7 @@ async def workspace_chat_stream(
         from app.services.maestro_agent import MaestroAgentService
 
         turn_status = "completed"
+        assistant_text = ""
         stream_exhausted = False
         runtime_stream = None
         reasoning_activity_cache: dict[
@@ -2380,6 +2381,16 @@ async def workspace_chat_stream(
                 execution_context=execution_context,
             )
             async for event in runtime_stream:
+                if event.event_type is AgentEventType.MESSAGE:
+                    message_text = event.payload.get("text")
+                    if not isinstance(message_text, str):
+                        message_text = event.payload.get("content")
+                    if isinstance(message_text, str):
+                        if event.payload.get("delta") is False:
+                            assistant_text = message_text
+                        else:
+                            assistant_text += message_text
+
                 reasoning_cache_key = None
                 activity_payload = None
                 if event.event_type is AgentEventType.THOUGHT:
@@ -2463,6 +2474,15 @@ async def workspace_chat_stream(
                 if control is not None and control.cancel_requested:
                     turn_status = "stopped"
                 with activity_sessions() as activity_db:
+                    if turn_status == "completed" and assistant_text:
+                        conversation_cases.persist_assistant_turn_message(
+                            activity_db,
+                            execution_context,
+                            workspace_id,
+                            conversation_id=conversation_id,
+                            turn_id=turn_id,
+                            content=assistant_text,
+                        )
                     TurnActivityService(activity_db).finish_turn(
                         workspace_id,
                         turn_id,
