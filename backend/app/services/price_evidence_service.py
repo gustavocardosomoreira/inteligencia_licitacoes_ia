@@ -298,6 +298,19 @@ class PriceEvidenceService:
             raise ValueError(f"Avaliação {assessment_id} não encontrada no workspace {workspace_id}")
         return assessment
 
+    @staticmethod
+    def _require_reference_target(
+        db: Session, workspace_id: str, revision: str, key: Optional[str]
+    ) -> Optional[dict[str, Any]]:
+        if key is None:
+            return None
+        from app.services.candidate_decision_service import CandidateDecisionService
+        from app.workspace_core.referential import ReferentialRevisionService
+
+        return ReferentialRevisionService(CandidateDecisionService()).require_target(
+            db, workspace_id, revision, key
+        )
+
     # ------------------------------------------------------------------
     # Immutable observation ledger
     # ------------------------------------------------------------------
@@ -758,11 +771,13 @@ class PriceEvidenceService:
         unit_understood: bool,
         price_basis_accepted: bool,
         price_basis_relation: str,
+        reference_target_key: Optional[str] = None,
         promotion_actor: Optional[str] = None,
         promotion_rationale: Optional[str] = None,
         promoted: bool = False,
     ) -> PriceComparabilityAssessment:
         revision = _clean_text(referential_revision, required=True, field="referential_revision")
+        self._require_reference_target(db, workspace_id, revision, reference_target_key)
         try:
             numeric_score = float(score)
         except (TypeError, ValueError) as exc:
@@ -815,6 +830,7 @@ class PriceEvidenceService:
             workspace_id=workspace_id,
             observation_id=observation.id,
             referential_revision=revision,
+            reference_target_key=reference_target_key,
             score=round(numeric_score, 4),
             comparability_status=status,
             report_visibility=visibility,
@@ -850,6 +866,7 @@ class PriceEvidenceService:
         unit_understood: bool = True,
         price_basis_accepted: bool = True,
         price_basis_relation: str = "same_basis",
+        reference_target_key: Optional[str] = None,
     ) -> PriceComparabilityAssessment:
         observation = self._observation(db, workspace_id, observation_id)
         return self._new_assessment(
@@ -865,6 +882,7 @@ class PriceEvidenceService:
             unit_understood=unit_understood,
             price_basis_accepted=price_basis_accepted,
             price_basis_relation=price_basis_relation,
+            reference_target_key=reference_target_key,
         )
 
     def list_assessments(
@@ -874,6 +892,7 @@ class PriceEvidenceService:
         observation_id: Optional[str] = None,
         *,
         referential_revision: Optional[str] = None,
+        reference_target_key: Optional[str] = None,
     ) -> list[PriceComparabilityAssessment]:
         self._workspace(db, workspace_id)
         query = db.query(PriceComparabilityAssessment).filter_by(workspace_id=workspace_id)
@@ -882,6 +901,8 @@ class PriceEvidenceService:
             query = query.filter_by(observation_id=observation_id)
         if referential_revision is not None:
             query = query.filter_by(referential_revision=referential_revision)
+        if reference_target_key is not None:
+            query = query.filter_by(reference_target_key=reference_target_key)
         return query.order_by(
             PriceComparabilityAssessment.created_at.asc(), PriceComparabilityAssessment.id.asc()
         ).all()
@@ -917,6 +938,7 @@ class PriceEvidenceService:
             unit_understood=prior.unit_understood,
             price_basis_accepted=prior.price_basis_accepted,
             price_basis_relation=prior.price_basis_relation,
+            reference_target_key=prior.reference_target_key,
             promotion_actor=actor,
             promotion_rationale=rationale,
             promoted=True,
@@ -1097,6 +1119,7 @@ class PriceEvidenceService:
         observation_id: Optional[str] = None,
         assessment_id: Optional[str] = None,
         referential_revision: Optional[str] = None,
+        reference_target_key: Optional[str] = None,
     ) -> list[PriceBasisTransformation]:
         self._workspace(db, workspace_id)
         query = db.query(PriceBasisTransformation).filter_by(workspace_id=workspace_id)
@@ -1108,6 +1131,10 @@ class PriceEvidenceService:
             query = query.filter_by(assessment_id=assessment_id)
         if referential_revision is not None:
             query = query.filter_by(referential_revision=referential_revision)
+        if reference_target_key is not None:
+            query = query.join(PriceComparabilityAssessment).filter(
+                PriceComparabilityAssessment.reference_target_key == reference_target_key
+            )
         return query.order_by(
             PriceBasisTransformation.created_at.asc(),
             PriceBasisTransformation.id.asc(),
@@ -1150,6 +1177,7 @@ class PriceEvidenceService:
             "observation_id": transformation.observation_id,
             "assessment_id": transformation.assessment_id,
             "referential_revision": transformation.referential_revision,
+            "reference_target_key": transformation.reference_target_key,
             "relation": transformation.relation,
             "source_basis": transformation.source_basis,
             "target_basis": transformation.target_basis,
@@ -1172,9 +1200,13 @@ class PriceEvidenceService:
     # ------------------------------------------------------------------
     # Policy, collection, and report projection
     # ------------------------------------------------------------------
-    def _latest_assessments(self, db: Session, workspace_id: str, referential_revision: str) -> dict[str, PriceComparabilityAssessment]:
+    def _latest_assessments(
+        self, db: Session, workspace_id: str, referential_revision: str,
+        *, reference_target_key: Optional[str] = None,
+    ) -> dict[str, PriceComparabilityAssessment]:
         rows = self.list_assessments(
-            db, workspace_id, referential_revision=referential_revision
+            db, workspace_id, referential_revision=referential_revision,
+            reference_target_key=reference_target_key,
         )
         latest: dict[str, PriceComparabilityAssessment] = {}
         # list_assessments is chronological for callers inspecting history;
@@ -1307,6 +1339,7 @@ class PriceEvidenceService:
         candidate_ids: Optional[set[int]] = None,
         assessment_ids: Optional[Sequence[str]] = None,
         exclusion_reasons: Optional[dict[str, str]] = None,
+        reference_target_key: Optional[str] = None,
     ) -> dict[str, Any]:
         """Build the one canonical comparable unit-price population.
 
@@ -1320,12 +1353,15 @@ class PriceEvidenceService:
             required=True,
             field="referential_revision",
         )
+        self._require_reference_target(db, workspace_id, revision, reference_target_key)
         transformations = self._latest_transformations(db, workspace_id, revision)
         reasons = exclusion_reasons or {}
 
         records: list[dict[str, Any]] = []
         if assessment_ids is None:
-            latest = self._latest_assessments(db, workspace_id, revision)
+            latest = self._latest_assessments(
+                db, workspace_id, revision, reference_target_key=reference_target_key
+            )
             observations = {
                 observation.id: observation
                 for observation in self.list_observations(db, workspace_id)
@@ -1360,6 +1396,8 @@ class PriceEvidenceService:
                     raise ValueError(
                         "Todas as avaliações congeladas devem usar a mesma referential revision"
                     )
+                if reference_target_key is not None and assessment.reference_target_key != reference_target_key:
+                    raise ValueError("Todas as avaliações devem usar o mesmo reference_target_key solicitado")
                 observation = self._observation(
                     db,
                     workspace_id,
@@ -1529,6 +1567,7 @@ class PriceEvidenceService:
             record["primary_exclusion_reason"] = exclusion_by_observation.get(observation_id)
 
         return {
+            "reference_target_key": reference_target_key,
             "records": records,
             "record_by_id": record_by_id,
             "direct_records": direct_records,
@@ -1572,6 +1611,7 @@ class PriceEvidenceService:
             "transformation_obj": transformation,
             "observation_id": observation.id,
             "assessment_id": assessment.id,
+            "reference_target_key": assessment.reference_target_key,
             "included": included,
             "exclusion_reason": exclusion_reason,
             "observation": observation_payload,
@@ -1610,6 +1650,7 @@ class PriceEvidenceService:
         homologated_search_exhausted: bool = False,
         objective: str = "neutral",
         candidate_ids: Optional[set[int]] = None,
+        reference_target_key: Optional[str] = None,
     ) -> list[PriceObservation]:
         _normalize_objective(objective)
         population = self.build_statistical_population(
@@ -1618,6 +1659,7 @@ class PriceEvidenceService:
             referential_revision,
             homologated_search_exhausted=homologated_search_exhausted,
             candidate_ids=candidate_ids,
+            reference_target_key=reference_target_key,
         )
         return [
             record["observation_obj"] for record in population["selected_records"]
@@ -1654,6 +1696,7 @@ class PriceEvidenceService:
         count = len(direct_records)
         return {
             "referential_revision": referential_revision,
+            "reference_target_key": population.get("reference_target_key"),
             "objective": normalized_objective,
             "objective_threshold": threshold,
             "objective_referential_revision": (
@@ -1717,6 +1760,7 @@ class PriceEvidenceService:
         objective_threshold: Any = None,
         objective_referential_revision: Optional[str] = None,
         candidate_ids: Optional[set[int]] = None,
+        reference_target_key: Optional[str] = None,
     ) -> dict[str, Any]:
         population = self.build_statistical_population(
             db,
@@ -1724,6 +1768,7 @@ class PriceEvidenceService:
             referential_revision,
             homologated_search_exhausted=homologated_search_exhausted,
             candidate_ids=candidate_ids,
+            reference_target_key=reference_target_key,
         )
         return self._collection_status_from_population(
             population,
@@ -1776,6 +1821,7 @@ class PriceEvidenceService:
             "workspace_id": assessment.workspace_id,
             "observation_id": assessment.observation_id,
             "referential_revision": assessment.referential_revision,
+            "reference_target_key": assessment.reference_target_key,
             "score": assessment.score,
             "comparability_status": assessment.comparability_status,
             "report_visibility": assessment.report_visibility,
@@ -1894,6 +1940,7 @@ class PriceEvidenceService:
         metric: Optional[str] = None,
         candidate_ids: Optional[set[int]] = None,
         research_quantity: Any = None,
+        reference_target_key: Optional[str] = None,
     ) -> dict[str, Any]:
         """Return report-safe rows and policy status without legacy promotion."""
         self._workspace(db, workspace_id)
@@ -1905,6 +1952,7 @@ class PriceEvidenceService:
             referential_revision,
             homologated_search_exhausted=homologated_search_exhausted,
             candidate_ids=candidate_ids,
+            reference_target_key=reference_target_key,
         )
         status = self._collection_status_from_population(
             population,
@@ -1984,6 +2032,7 @@ class PriceEvidenceService:
             for record in visible_records
         ]
         return {
+            "reference_target_key": reference_target_key,
             "observations": projected_observations,
             "methodological_groups": [
                 {
@@ -2049,6 +2098,7 @@ class PriceEvidenceService:
         objective_referential_revision: Optional[str] = None,
         limitation: Optional[str] = None,
         research_quantity: Any = None,
+        reference_target_key: Optional[str] = None,
     ) -> FrozenReport:
         self._workspace(db, workspace_id)
         revision = _clean_text(referential_revision, required=True, field="referential_revision")
@@ -2069,6 +2119,7 @@ class PriceEvidenceService:
             revision,
             assessment_ids=assessment_ids,
             exclusion_reasons=reasons,
+            reference_target_key=reference_target_key,
         )
         entries: list[dict[str, Any]] = []
         for position, record in enumerate(population["records"]):
@@ -2076,6 +2127,7 @@ class PriceEvidenceService:
                 {
                     "assessment_id": record["assessment_id"],
                     "observation_id": record["observation_id"],
+                    "reference_target_key": record["reference_target_key"],
                     "position": position,
                     "included": bool(record["included"]),
                     "exclusion_reason": record.get("exclusion_reason"),
@@ -2092,6 +2144,7 @@ class PriceEvidenceService:
             population["primary_population_entries"],
             metric=estimator,
         )
+        statistics_result["reference_target_key"] = reference_target_key
         normalized_research_quantity = _positive_number(
             research_quantity,
             "research_quantity",
@@ -2270,6 +2323,7 @@ class PriceEvidenceService:
         )
         count = len(included_ids)
         return {
+            "reference_target_key": statistics_result.get("reference_target_key"),
             "observations": projected_observations,
             "methodological_groups": [
                 {
@@ -2289,6 +2343,7 @@ class PriceEvidenceService:
             "primary_statistics_by_basis": primary_statistics_by_basis,
             "collection": {
                 "referential_revision": report.referential_revision,
+                "reference_target_key": statistics_result.get("reference_target_key"),
                 "frozen": True,
                 "direct_observations": count,
                 "distinct_sources": len(primary_sources),
@@ -2323,7 +2378,10 @@ class PriceEvidenceService:
             },
         }
 
-    def get_frozen_sample(self, db: Session, workspace_id: str, report_id: str) -> dict[str, Any]:
+    def get_frozen_sample(
+        self, db: Session, workspace_id: str, report_id: str,
+        *, reference_target_key: Optional[str] = None,
+    ) -> dict[str, Any]:
         self._workspace(db, workspace_id)
         report = db.query(FrozenReport).filter_by(id=report_id, workspace_id=workspace_id).first()
         if report is None:
@@ -2352,6 +2410,9 @@ class PriceEvidenceService:
                 }
             )
         statistics_result = _loads(report.statistics_result_json, None)
+        frozen_target_key = (statistics_result or {}).get("reference_target_key")
+        if reference_target_key is not None and reference_target_key != frozen_target_key:
+            raise ValueError("reference_target_key não corresponde à amostra congelada")
         sensitivity_analysis = _loads(report.sensitivity_analysis_json, {})
         projection = self._projection_from_frozen_snapshot(
             report,
@@ -2363,6 +2424,7 @@ class PriceEvidenceService:
             "report_id": report.id,
             "workspace_id": report.workspace_id,
             "referential_revision": report.referential_revision,
+            "reference_target_key": frozen_target_key,
             "metric": report.metric,
             "objective": report.objective,
             "objective_threshold": report.objective_threshold,

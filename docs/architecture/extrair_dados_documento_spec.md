@@ -1,5 +1,12 @@
 # extrair_dados_documento
 
+`status`: `HISTORICAL / SUPERSEDED 2026-11-12`
+
+> This document records the retired internal document-extraction tool design. In the
+> current Price Research path, `ler_documento` acquires and returns deterministic,
+> source-bound passages; Maestro or a native AGY child interprets them; and admitted
+> price facts enter the ledger through the ADR-005 source-observation path.
+
 ## Summary
 
 Extract structured data from a procurement document (PDF). This tool is a micro-skill that delegates document access to `ler_documento` and applies domain-specific extraction logic (prices, specs, deadlines).

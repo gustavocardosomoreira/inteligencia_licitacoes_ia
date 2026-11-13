@@ -271,3 +271,75 @@ def test_stream_provider_error_is_an_sse_error_event():
         assert headers["Content-Type"].startswith("text/event-stream")
         assert '"type": "server_error"' in body
         assert body.rstrip().endswith("data: [DONE]")
+
+
+def test_stream_client_disconnect_is_terminal_and_does_not_write_an_error_to_dead_socket():
+    class DisconnectingWriter:
+        def __init__(self):
+            self.attempts = 0
+
+        def write(self, _body):
+            self.attempts += 1
+            if self.attempts >= 2:
+                raise BrokenPipeError("client disconnected")
+
+        def flush(self):
+            return None
+
+    class DisconnectingHandler:
+        def __init__(self):
+            self.wfile = DisconnectingWriter()
+
+        def send_response(self, _status):
+            return None
+
+        def send_header(self, _name, _value):
+            return None
+
+        def end_headers(self):
+            return None
+
+    class StreamingRouter(FakeRouter):
+        async def astream_raw(self, messages, **kwargs):
+            yield FakeChunk({"content": "primeiro"})
+            yield FakeChunk({"content": "segundo"}, finish_reason="stop")
+
+    handler = DisconnectingHandler()
+    bridge = RouterLLMBridge(router=StreamingRouter())
+
+    bridge.write_stream(handler, [], {"stream": True})
+
+    assert handler.wfile.attempts == 2
+
+
+@pytest.mark.asyncio
+async def test_agy_compaction_reasoning_is_not_published_to_turn_listener():
+    class CheckpointRouter(FakeRouter):
+        async def astream_raw(self, messages, **kwargs):
+            self.seen_messages = messages
+            yield FakeChunk({"reasoning_content": "checkpoint-internal"})
+            yield FakeChunk({"content": "continuation summary"}, finish_reason="stop")
+
+    received = []
+    router = CheckpointRouter()
+    with RouterLLMBridge(router=router) as bridge:
+        bridge.set_reasoning_listener(
+            lambda call_key, value: received.append((call_key, value)),
+            loop=asyncio.get_running_loop(),
+        )
+        status, _, body = await asyncio.to_thread(
+            _request,
+            f"{bridge.base_url}/chat/completions",
+            {
+                "messages": [{
+                    "role": "user",
+                    "content": "You have been working for a while. Write a continuation summary so the work can continue after context compaction.",
+                }],
+                "stream": True,
+            },
+        )
+        await asyncio.sleep(0)
+
+    assert status == 200
+    assert "checkpoint-internal" in body
+    assert received == []

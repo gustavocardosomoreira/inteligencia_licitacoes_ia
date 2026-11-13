@@ -187,7 +187,7 @@ Manifest indexing reads archive directory metadata. Hashes, page counts, and doc
 
 A **Price Observation** is an item- or lot-level factual price tied to a distinct source, candidate contratação, document or authoritative PNCP field, item description, unit, quantity, date, price basis, citation, and verification state. Every grounded observation found is persisted, regardless of its current similarity score or report eligibility.
 
-Comparability is a separate **Comparability Assessment** between an observation and a specific Research Referential revision. This separation allows the same immutable observation to be reassessed after the referential evolves without re-extraction or loss of prior interpretation.
+Comparability is a separate **Comparability Assessment** between an observation and one confirmed **Reference Target** inside a specific Research Referential revision. This separation allows the same immutable observation to be reassessed for different confirmed targets or after the referential evolves without re-extraction or loss of prior interpretation.
 
 One candidate does not automatically equal one price observation. An observation is directly valid for a referential when:
 
@@ -210,18 +210,22 @@ The persistence rule is broader than output eligibility: all grounded reusable f
 
 ### 7.2 Collection target and minimum sample
 
-- **Collection target:** 5 directly valid observations from distinct sources.
-- **Minimum usable sample:** 3 directly valid observations.
+- **Collection target:** 5 directly valid observations from distinct sources for each Reference Target.
+- **Minimum usable sample:** 3 directly valid observations for each Reference Target.
 - Five is the ideal acquisition target and provides room for later justified exclusions.
 - With three or four, Maestro may proceed with an explicit limitation.
 - Below three, Maestro continues bounded search expansion and eventually requests direction if reasonable routes are exhausted.
 - The user may always request additional searching after Maestro stops.
+
+Meeting the collection target or minimum usable sample for one Reference Target does not complete another target in the same Referential Revision.
 
 These are research-workflow rules, not a claim that a universal legal quorum exists for every case.
 
 ### 7.3 Price basis policy
 
 The organizational default is to prefer **homologated prices**. Maestro extends the search for directly comparable homologated evidence before supplementing with officially published estimated prices.
+
+Estimated-price fallback is unlocked from a persisted receipt of the actual bounded homologated search for that Reference Target and Referential Revision. A model declaration that homologated evidence is exhausted is not sufficient by itself.
 
 Homologated and estimated observations remain distinguishable. Statistics expose their separate counts and distributions, and any consolidated result discloses the composition and fallback methodology. “Estimated” means an estimated value published by the source, never a value invented by the model.
 
@@ -233,11 +237,13 @@ Conversational planning may establish a neutral/central, upper-oriented, lower-o
 
 When the user is exploring whether a defensible estimate falls below an external threshold, Maestro produces the evidence-grounded estimate independently, shows sensitivity and alternatives, preserves contrary evidence, and warns when the desired result would require questionable exclusions or assumptions. External thresholds are versioned inputs, not hard-coded conclusions.
 
-### 7.5 Future normalization
+### 7.5 Price-basis transformations
 
-Current strict behavior does not calculate or homogenize source prices. The data model should nevertheless preserve room for an optional policy-scoped **Normalization Proposal** and **Derived Comparable Observation**.
+The relation between an admitted observation and the confirmed Reference Target is revisioned independently from the comparability score and uses the explicit states `same_basis`, `derived_from_global`, `converted_basis`, and `unclear`.
 
-Examples include converting an exact annual licence scope to a monthly value or combining non-overlapping items that exactly reconstruct the reference scope. The original evidence remains immutable. Any derived observation records formula, inputs, units, assumptions, before/after dimension scores, policy scope, approval, and provenance. It is never silently counted as direct evidence. Pesquisa de Preços may keep derived observations supplementary while an ETP workflow may explicitly permit them.
+When a deterministic transformation is needed, the original Price Observation remains immutable and the transformation records its formula, operands, units, assumptions, evidence references, provenance, and resulting value. `derived_from_global` may establish an auditable item value from a documented source total when the source supplies the necessary operands. `converted_basis` represents a commercial or unit-basis conversion and requires explicit acceptance before it may enter primary statistics. `unclear` preserves the unresolved relationship instead of forcing a conversion.
+
+The normative transformation contract is ADR-012 and [`price_basis_transformation_spec.md`](./price_basis_transformation_spec.md).
 
 ## 8. Benchmark planning
 

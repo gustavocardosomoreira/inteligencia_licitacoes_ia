@@ -490,8 +490,8 @@ class AGYProviderProbeHarness:
                         capabilities=CapabilitiesConfig(
                             enable_subagents=False,
                             enabled_tools=[],
-                            compaction_threshold=4000,
                         ),
+                        compaction_config=agy_types.CompactionConfig(token_threshold=4000),
                         tools=[agy_probe_codigo, agy_probe_confirmar],
                         hooks=[agy_hooks.pre_tool_call_decide(observe_tool_call)],
                         mcp_servers=[],

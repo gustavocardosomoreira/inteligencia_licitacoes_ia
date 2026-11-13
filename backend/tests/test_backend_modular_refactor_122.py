@@ -97,6 +97,8 @@ PRICE_RESEARCH_SUPPORTED_ROUTES = {
     "accept_price_basis_transformation",
     "get_price_evidence_summary",
     "get_price_evidence_report_projection",
+    "get_price_research_targets",
+    "get_price_research_state",
     "freeze_price_evidence",
     "get_frozen_price_evidence",
 }
@@ -116,10 +118,10 @@ DOMAIN_TOOL_NAMES = {
     "preparar_cobertura_investigacao",
     "registrar_cobertura_investigacao",
     "registrar_sintese_pesquisa_precos",
-    "extrair_tabela_de_precos",
+    "registrar_observacao_preco",
+    "consultar_pesquisa_precos",
     "registrar_comparabilidade_preco",
     "transformar_base_preco",
-    "comparar_candidato",
 }
 
 

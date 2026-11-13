@@ -38,7 +38,7 @@ from app.domain.tools import (
     create_domain_tools,
     create_scoped_domain_tools,
 )
-from app.llm.router import RouterLLM
+from app.llm.router import RouterLLM, provider_to_router_config
 from app.llm.router_bridge import RouterLLMBridge
 from app.core.config import settings
 from app.services.workspace_trajectory import (
@@ -137,7 +137,7 @@ class InvestigationTrajectoryContinuationAdapter(Protocol):
 
 
 class AgyInvestigationTrajectoryContinuationAdapter:
-    """Pinned AGY 0.1.8 has no addressable app-level child resume primitive."""
+    """The application adapter has no addressable child-resume operation."""
 
     def can_resume(self, provider_trajectory_ref: str) -> bool:
         return False
@@ -193,11 +193,11 @@ try:
 except PackageNotFoundError:
     _AGY_SDK_VERSION = ""
 
-_AGY_BRIDGE_REASONING_FALLBACK_VERSIONS = frozenset({"0.1.8"})
+_AGY_BRIDGE_REASONING_FALLBACK_VERSIONS = frozenset({"0.1.8", "0.1.23"})
 
 
 def _requires_bridge_reasoning_fallback() -> bool:
-    """Use the private fallback only for harness versions known to drop reasoning."""
+    """Keep live publication/backpressure for the verified local harness versions."""
     return _AGY_SDK_VERSION in _AGY_BRIDGE_REASONING_FALLBACK_VERSIONS
 
 
@@ -507,12 +507,10 @@ class _LocalToolCompletionStrategy:
 
 
 class PersistentLocalOpenAIAgentConfig(LocalOpenAIAgentConfig):
-    """AGY config that preserves the requested continuation mode.
+    """Native AGY configuration with safe local tool-completion observation.
 
-    google-antigravity 0.1.8 accepts ``session_continuation_mode`` on the
-    config, but its LocalOpenAIAgentConfig.create_strategy() omits it when
-    constructing LocalOpenAIConnectionStrategy.  That silently turns RESUME
-    into the strategy default and loses context after a process restart.
+    SDK 0.1.23 forwards continuation and compaction configuration itself.
+    Delegate strategy construction so new SDK fields are never silently lost.
     """
 
     local_tool_completion_callback: Optional[
@@ -520,44 +518,8 @@ class PersistentLocalOpenAIAgentConfig(LocalOpenAIAgentConfig):
     ] = None
 
     def create_strategy(self, *, tool_runner, hook_runner):
-        model_name = ""
-        resolved_base_url = self.base_url
-        if isinstance(self.model, agy_types.ModelTarget):
-            model_name = self.model.name or ""
-            if not resolved_base_url and self.model.endpoint:
-                resolved_base_url = self.model.endpoint.base_url
-        elif isinstance(self.model, str):
-            model_name = self.model
-
-        # AGY 0.1.8 shipped the OpenAI strategy through the LiteRT module in
-        # some distributions; newer local harness packages expose the same
-        # class in ``local_openai_connection``.  Keep the pinned contract
-        # working while making this seam explicit for local smoke runners.
-        try:
-            from google.antigravity.connections.local import local_openai_connection
-
-            strategy_class = local_openai_connection.LocalOpenAIConnectionStrategy
-        except (ImportError, AttributeError):
-            from google.antigravity.connections.local import litert_connection
-
-            strategy_class = litert_connection.LocalOpenAIConnectionStrategy
-
-        strategy = strategy_class(
-            base_url=resolved_base_url or "",
-            model_name=model_name,
-            tool_runner=tool_runner,
-            hook_runner=hook_runner,
-            system_instructions=self._get_system_instructions(),
-            capabilities_config=self.capabilities,
-            conversation_id=self.conversation_id,
-            session_continuation_mode=self.session_continuation_mode,
-            save_dir=self._get_or_create_save_dir(),
-            workspaces=self.workspaces,
-            app_data_dir=self.app_data_dir,
-            skills_paths=self.skills_paths,
-            mcp_servers=self.mcp_servers,
-            subagents=self.subagents,
-            env=self.env,
+        strategy = super().create_strategy(
+            tool_runner=tool_runner, hook_runner=hook_runner,
         )
         if self.local_tool_completion_callback is None:
             return strategy
@@ -614,6 +576,11 @@ def _configured_sdk_storage_root() -> Path:
 def default_sdk_storage_path(workspace_id: str) -> str:
     """Returns the stable AGY trajectory directory for one workspace."""
     return str((_configured_sdk_storage_root() / workspace_id).resolve())
+
+
+def default_agy_app_data_dir() -> str:
+    """Return a writable persistent home for the AGY local harness."""
+    return str((_configured_sdk_storage_root() / "_app_data").resolve())
 
 
 def validate_agy_storage_configuration() -> str:
@@ -726,10 +693,10 @@ class WorkspaceAgentRuntime:
             "ler_fonte_referencial",
             "obter_detalhes_candidato",
             "ler_documento",
-            "extrair_tabela_de_precos",
+            "registrar_observacao_preco",
+            "consultar_pesquisa_precos",
             "registrar_comparabilidade_preco",
             "transformar_base_preco",
-            "comparar_candidato",
             "buscar_evidencias_preco",
         }
         if resolved_capability is ResearchCapability.BENCHMARKING:
@@ -809,11 +776,15 @@ class WorkspaceAgentRuntime:
                 "a partir de cobertura parcial. Toda afirmação deve ter origem "
                 "verificável da fonte e do texto; informe página, OCR ou outro locator somente "
                 "quando esse locator tiver sido comprovado pela ferramenta. "
-                "Extraia apenas evidências verificáveis "
-                "com extrair_tabela_de_precos, informando o price_basis explícito "
-                "da fonte e a referential_revision confirmada. Para cada Price Observation "
+                "Consulte consultar_pesquisa_precos para conhecer os alvos confirmados, "
+                "suas descrições/unidades e os observation_ids já persistidos. Interprete "
+                "os trechos devolvidos por ler_documento e registre uma observação por "
+                "chamada de registrar_observacao_preco, usando source_ref e passage_ids "
+                "reais. Informe price_basis explícito da fonte; não há outra LLM na "
+                "operação de registro. Para cada Price Observation "
                 "relevante, decida semanticamente a price_basis_relation e registre-a com "
-                "registrar_comparabilidade_preco. Use same_basis para equivalência comercial; "
+                "registrar_comparabilidade_preco com reference_target_key, score_percent "
+                "0–100, unit_understood e price_basis_relation explícitos. Use same_basis para equivalência comercial; "
                 "derived_from_global somente quando quantidade/período/composição necessários "
                 "estiverem evidenciados; converted_basis quando houver mudança da base comercial; "
                 "unclear quando faltar evidência. Quando a relação exigir aritmética, identifique "
@@ -822,14 +793,15 @@ class WorkspaceAgentRuntime:
                 "preserve evidence_quote e página/trecho da fonte para auditoria. "
                 "converted_basis pode ser proposto e exibido, mas não deve ser tratado como "
                 "admitido em estatística antes do aceite explícito do usuário. Use "
-                "comparar_candidato apenas para a comparação geral do candidato. "
+                "a consulta do estado canônico para reconciliar os preços e a amostra por alvo. "
                 "Não use salvar_analise para estabelecer verdade canônica. Em Benchmarking, "
                 "antes da capacidade possuir seu ledger próprio, retorne apenas síntese "
                 "conversacional, hipóteses e fontes verificáveis, sem inventar Findings canônicos. "
-                "Para a mesma combinação de candidato e "
-                "arquivo, chame extrair_tabela_de_precos no máximo uma vez por "
-                "turno; se o resultado vier vazio, não verificado ou com erro, "
-                "registre a limitação e prossiga sem repetir a extração. Retorne "
+                "Se o registro retornar needs_more_evidence, leia o cabeçalho, outra página "
+                "ou um trecho novo e corrija somente a proposta pendente, preservando as "
+                "observações já registradas. Não preencha unidade ou quantidade ausente "
+                "com UN ou 1. Use source_ref para continuar a leitura sem reextrair o PDF. "
+                "Não repita uma falha sem adquirir informação nova. Retorne "
                 "achados estruturados e limitações; "
                 "não inicie subagentes adicionais."
             ) + focused_instructions,
@@ -917,8 +889,11 @@ class WorkspaceAgentRuntime:
         if step_type_value == "THINKING":
             if not public_model_output:
                 return events
-            text = getattr(step, "thinking_delta", "") or getattr(step, "thinking", "")
-            add(AgentEvent(AgentEventType.THOUGHT, {"text": text}))
+            # As in SDK receive_chunks(), only deltas are new output. Later
+            # ACTIVE/DONE snapshots repeat the same cumulative thinking.
+            text = getattr(step, "thinking_delta", "")
+            if text:
+                add(AgentEvent(AgentEventType.THOUGHT, {"text": text}))
         elif step_type_value == "TEXT_RESPONSE":
             if not public_model_output:
                 return events
@@ -1007,29 +982,6 @@ class WorkspaceAgentRuntime:
                 raise
             except Exception as exc:
                 raise TrajectoryResumeUnavailable(str(exc)) from exc
-        # Reuse completed extraction results within this turn. Rejecting a
-        # duplicate in AGY's decision hook emits a technical denial as assistant
-        # text and leaves the model without the result it is trying to recover.
-        def reuse_price_extraction(tool):
-            results = {}
-            signature = inspect.signature(tool)
-
-            @functools.wraps(tool)
-            def cached(*args, **kwargs):
-                bound = signature.bind(*args, **kwargs)
-                bound.apply_defaults()
-                key = json.dumps(bound.arguments, sort_keys=True, ensure_ascii=False)
-                if key not in results:
-                    results[key] = copy.deepcopy(tool(*args, **kwargs))
-                return copy.deepcopy(results[key])
-
-            return cached
-
-        tools = [
-            reuse_price_extraction(tool)
-            if getattr(tool, "__name__", None) == "extrair_tabela_de_precos" else tool
-            for tool in tools
-        ]
         local_tool_names = {
             name
             for tool in tools
@@ -1137,10 +1089,9 @@ class WorkspaceAgentRuntime:
         def handle_live_bridge_reasoning(call_key: str, text: str) -> None:
             """Adapt OpenRouter reasoning deltas back into AGY's Thought primitive.
 
-            The pinned AGY 0.1.x OpenAI harness drops provider reasoning
-            extensions before producing ``thinking_delta``.  Keep this as a
-            private compatibility fallback: native AGY thinking wins whenever
-            it exists, and once a subagent launch is accepted we wait for an
+            The live bridge keeps publication ahead of the tool decision
+            boundary on the verified local harness. Once a subagent launch
+            is accepted we wait for an
             attributable AGY step boundary rather than guessing a child
             trajectory for a provider request.
             """
@@ -1336,7 +1287,7 @@ class WorkspaceAgentRuntime:
                     )
                 allowed_local_tool_calls[tool_name] = already_allowed + 1
                 return agy_types.HookResult(allow=True)
-            if tool_name != agy_types.BuiltinTools.START_SUBAGENT.value:
+            if tool_name != agy_types.BuiltinTools.INVOKE_SUBAGENT.value:
                 return agy_types.HookResult(allow=True)
             wide_plan = context.metadata.get("investigation_wide_coverage_plan")
             wide_record = context.metadata.get("investigation_wide_coverage_record")
@@ -1524,7 +1475,7 @@ class WorkspaceAgentRuntime:
                 or call_id in emitted_local_tool_results
             ):
                 return
-            pending_local_tool_results[call_id] = AgentEvent(
+            result = AgentEvent(
                 AgentEventType.TOOL_RESULT,
                 {
                     "tool_name": tool_name,
@@ -1532,6 +1483,14 @@ class WorkspaceAgentRuntime:
                     "status": status,
                 },
             )
+            start_payload = local_tool_start_payloads.get(call_id)
+            if turn_control is not None and start_payload is not None:
+                emitted_local_tool_results.add(call_id)
+                await turn_control.publish_event(
+                    attach_local_tool_start_attribution(result, start_payload)
+                )
+                return
+            pending_local_tool_results[call_id] = result
 
         def attach_local_tool_start_attribution(
             result: AgentEvent, start_payload: dict[str, Any]
@@ -1589,7 +1548,7 @@ class WorkspaceAgentRuntime:
                             "value",
                             getattr(tool_call, "name", None),
                         )
-                        == agy_types.BuiltinTools.START_SUBAGENT.value
+                        == agy_types.BuiltinTools.INVOKE_SUBAGENT.value
                     ):
                         # Some test/provider surfaces expose the launch in the
                         # ordinary step stream rather than through our hook.
@@ -1603,18 +1562,27 @@ class WorkspaceAgentRuntime:
 
             events = self._events_for_step(step)
             if (
+                reasoning_listener_active
+                and live_bridge_reasoning_calls
+                and not subagent_launch_requested
+            ):
+                # 0.1.23 also emits native thinking. The live bridge already
+                # publishes it before the tool hook's publication barrier;
+                # choose that one source while it is active, avoiding duplicates.
+                events = [
+                    event for event in events
+                    if event.event_type is not AgentEventType.THOUGHT
+                ]
+            if (
                 step_type_value == "THINKING"
                 and any(event.event_type is AgentEventType.THOUGHT for event in events)
             ):
                 native_reasoning_seen = True
                 stop_live_bridge_reasoning()
 
-            # AGY 0.1.x exposes Thought/thinking_delta, but its local OpenAI
-            # harness drops provider extension fields such as reasoning_content
-            # and reasoning_details. The private bridge therefore keeps a safe
-            # visible-reasoning trace per model call. Fold that trace back into
-            # the existing AGY Thought primitive at the matching tool/text
-            # boundary, unless a newer harness already supplied native thinking.
+            # Preserve safe bridge traces at attributable step boundaries when
+            # no native thinking has been selected. Live deltas already emitted
+            # through the publication barrier are excluded by call key below.
             if not native_reasoning_seen:
                 trace_reader = getattr(bridge, "reasoning_trace", None)
                 trace = trace_reader() if callable(trace_reader) else []
@@ -1805,9 +1773,14 @@ class WorkspaceAgentRuntime:
                         system_instructions=context.metadata.get("system_prompt", ""),
                         capabilities=CapabilitiesConfig(
                             enable_subagents=deep_analysis_enabled,
+                            agent_behavior=(
+                                agy_types.AgentBehavior.INTERACTIVE
+                                if turn_control is not None
+                                else agy_types.AgentBehavior.AUTONOMOUS
+                            ),
                             enabled_tools=(
                                 (
-                                    [agy_types.BuiltinTools.START_SUBAGENT]
+                                    [agy_types.BuiltinTools.INVOKE_SUBAGENT]
                                     if deep_analysis_enabled
                                     else []
                                 )
@@ -1817,8 +1790,8 @@ class WorkspaceAgentRuntime:
                                     else []
                                 )
                             ),
-                            compaction_threshold=50000,
                         ),
+                        compaction_config=agy_types.CompactionConfig(token_threshold=100000),
                         tools=tools,
                         local_tool_completion_callback=capture_local_tool_completion,
                         subagents=(
@@ -1849,6 +1822,7 @@ class WorkspaceAgentRuntime:
                         ],
                         conversation_id=conversation_id,
                         save_dir=save_dir,
+                        app_data_dir=default_agy_app_data_dir(),
                         session_continuation_mode=continuation_mode,
                     )
 
@@ -1972,6 +1946,7 @@ class WorkspaceAgentRuntime:
                                             steering_continuation = False
                                             steering_items: list[Any] = []
                                             stale_step_read = None
+                                            terminal_completion_observed = False
                                             while True:
                                                 try:
                                                     if pending_system_error:
@@ -2077,12 +2052,26 @@ class WorkspaceAgentRuntime:
                                                 step_type_value = getattr(step_type, "value", step_type)
                                                 step_status = getattr(step, "status", None)
                                                 step_status_value = getattr(step_status, "value", step_status)
+                                                step_source = getattr(step, "source", None)
+                                                step_source_value = getattr(
+                                                    step_source, "value", step_source
+                                                )
+                                                is_model_text_response = (
+                                                    step_type_value == "TEXT_RESPONSE"
+                                                    and (
+                                                        not hasattr(step, "source")
+                                                        or step_source_value == "MODEL"
+                                                    )
+                                                )
                                                 trajectory_id = normalize_sdk_trajectory_id(
                                                     getattr(step, "trajectory_id", None)
                                                 )
                                                 is_main_terminal_candidate = (
                                                     trajectory_id in {None, main_trajectory_id}
-                                                    and step_type_value in {"TEXT_RESPONSE", "FINISH"}
+                                                    and (
+                                                        step_type_value == "FINISH"
+                                                        or is_model_text_response
+                                                    )
                                                 )
                                                 safe_steering_boundary = (
                                                     (
@@ -2128,10 +2117,17 @@ class WorkspaceAgentRuntime:
                                                             continue
                                                     await turn_control.publish_event(event)
 
-                                                if (
-                                                    not steering_items
-                                                    and step_type_value == "FINISH"
-                                                ):
+                                                is_main_terminal_completed = (
+                                                    trajectory_id in {None, main_trajectory_id}
+                                                    and (
+                                                        step_type_value == "FINISH"
+                                                        or (
+                                                            is_model_text_response
+                                                            and step_status_value == "DONE"
+                                                        )
+                                                    )
+                                                )
+                                                if not steering_items and is_main_terminal_completed:
                                                     unmet = unmet_explicit_turn_obligations()
                                                     if unmet:
                                                         should_recover = True
@@ -2140,6 +2136,7 @@ class WorkspaceAgentRuntime:
                                                             unmet
                                                         )
                                                         break
+                                                    terminal_completion_observed = True
 
                                                 if steering_items:
                                                     should_recover = True
@@ -2148,6 +2145,10 @@ class WorkspaceAgentRuntime:
                                                     break
 
                                             if not should_recover:
+                                                if not terminal_completion_observed:
+                                                    raise RuntimeError(
+                                                        "A execução do agente encerrou sem resposta terminal concluída."
+                                                    )
                                                 break
                                             if recovery_prompt is None and hitl_recovery_prompt is not None:
                                                 recovery_prompt = hitl_recovery_prompt
@@ -2194,7 +2195,18 @@ class WorkspaceAgentRuntime:
                                                     ):
                                                         await aclose()
 
-                                            if response is not None:
+                                            # Explicit obligation continuation is reached only
+                                            # after the current AGY step stream has already
+                                            # completed or exposed a terminal main-trajectory
+                                            # step.  We consume Conversation.receive_steps()
+                                            # directly, so ChatResponse._is_done is not updated;
+                                            # calling response.cancel() here would therefore send
+                                            # a real halt_request to an already completed turn and
+                                            # can race with the continuation submitted below.
+                                            if (
+                                                response is not None
+                                                and not explicit_obligation_continuation
+                                            ):
                                                 with contextlib.suppress(
                                                     asyncio.CancelledError, Exception
                                                 ):
@@ -2373,10 +2385,7 @@ def get_router_for_tier(tier: str = "any") -> RouterLLM:
             providers = query.order_by(LLMProvider.priority.asc(), LLMProvider.id.asc()).all()
 
         if providers:
-            configs = [
-                {"model": p.model, "api_key": p.api_key or "", "api_base": p.api_base}
-                for p in providers
-            ]
+            configs = [provider_to_router_config(p) for p in providers]
             return RouterLLM(models_config=configs)
     except Exception as e:
         logger.warning(f"Erro ao carregar LLMProvider: {e}")
@@ -2667,6 +2676,8 @@ class MaestroAgentService:
             system_parts.append(
                 "\n\n# DIRETÓRIO E FOCO DO WORKSPACE\n"
                 "Use o diretório compacto para compreender todos os candidatos. "
+                "Quando houver candidate_columns, cada linha de candidates segue "
+                "a ordem dessas colunas; null significa campo indisponível, não zero. "
                 "Consulte o Focus Packet apenas para o candidato explicitamente focado; "
                 "não trate a atividade ou detalhes focados como histórico do modelo.\n"
                 f"{workspace_context}"
@@ -2758,6 +2769,9 @@ class MaestroAgentService:
         def publish_investigation_id(investigation_id: str) -> None:
             context.metadata["investigation_id"] = investigation_id
 
+        def publish_investigation_capability(primary_capability: str) -> None:
+            context.metadata["investigation_primary_capability"] = primary_capability
+
         return create_scoped_domain_tools(
             session_factory,
             context.workspace_id,
@@ -2777,6 +2791,7 @@ class MaestroAgentService:
                 wide_coverage_callback=publish_wide_coverage,
                 synthesis_callback=publish_synthesis,
                 investigation_id_callback=publish_investigation_id,
+                investigation_capability_callback=publish_investigation_capability,
             ),
         )
 
@@ -2951,103 +2966,3 @@ class MaestroAgentService:
         })
 
         return history
-
-    async def run_candidate_evaluation(
-        self,
-        db: Session,
-        workspace_id: str,
-        candidate_ids: List[int],
-        criterios: Optional[Dict[str, Any]] = None,
-    ) -> Dict[str, Any]:
-        """
-        Run HITL evaluation loop for up to 15 candidates.
-        For each candidate: extract data → compare → generate score.
-        Returns aggregate report when all candidates are evaluated.
-        """
-        from app.services.hitl_aggregate import HITLAggregateStrategy
-
-        if len(candidate_ids) > 15:
-            return {"erro": "Máximo de 15 candidatos por avaliação", "status": "erro"}
-
-        session_factory = self._scoped_session_factory(db)
-        tools = create_scoped_domain_tools(
-            session_factory,
-            workspace_id,
-            router_llm=self.llm,
-            execution_context=ExecutionContext.system(
-                workspace_id,
-                subject="maestro-evaluation",
-                origin=ExecutionOrigin.AGENT_TOOL,
-            ),
-            authorization_policy=self._authorization_policy,
-        )
-        tool_dict = {fn.__name__: fn for fn in tools}
-        comparar_fn = tool_dict.get("comparar_candidato")
-
-        # Evaluate each candidate
-        avaliacoes = []
-        for cid in candidate_ids:
-            try:
-                if comparar_fn:
-                    result = comparar_fn(
-                        candidate_id=cid,
-                        criterios_atuais=criterios,
-                    )
-                    if result.get("status") != "erro":
-                        avaliacoes.append({
-                            "candidate_id": cid,
-                            "title": result.get("candidate_title", f"Candidato {cid}"),
-                            "similaridade": result.get("score", 0),
-                            "conformidade": len(result.get("especificacoes_atendidas", [])) * 10,
-                            "completude": 100 - len(result.get("especificacoes_nao_atendidas", [])) * 10,
-                            "confianca": 0.8 if result.get("score", 0) > 50 else 0.5,
-                            "tipo_objeto": "bem",  # Default; could be extracted from candidate metadata
-                            "especificacoes_atendidas": result.get("especificacoes_atendidas", []),
-                            "especificacoes_nao_atendidas": result.get("especificacoes_nao_atendidas", []),
-                            "justificativa": result.get("justificativa", ""),
-                        })
-            except Exception as e:
-                logger.warning(f"Erro ao avaliar candidato {cid}: {e}")
-                avaliacoes.append({
-                    "candidate_id": cid,
-                    "title": f"Candidato {cid}",
-                    "similaridade": 0,
-                    "conformidade": 0,
-                    "completude": 0,
-                    "confianca": 0.0,
-                    "tipo_objeto": "desconhecido",
-                    "especificacoes_atendidas": [],
-                    "especificacoes_nao_atendidas": [],
-                    "justificativa": f"Erro na avaliação: {e}",
-                })
-
-        # Generate aggregate report
-        strategy = HITLAggregateStrategy(llm=self.llm)
-        report = strategy.calcular_agregado(avaliacoes, criterios=criterios)
-
-        return {
-            "status": "sucesso",
-            "total_avaliados": report.total_avaliados,
-            "ranking": [
-                {
-                    "candidate_id": r.candidate_id,
-                    "title": r.title,
-                    "score": r.score_sintetico,
-                    "similaridade": r.similaridade_score,
-                    "conformidade": r.conformidade_score,
-                    "especificacoes_atendidas": r.especificacoes_atendidas,
-                    "especificacoes_nao_atendidas": r.especificacoes_nao_atendidas,
-                }
-                for r in report.ranking
-            ],
-            "especificacoes_comuns": report.especificacoes_comuns,
-            "outliers": report.outliers,
-            "alertas": report.alertas,
-            "resumo_executivo": report.resumo_executivo,
-            "recomendacao": {
-                "candidate_id": report.recomendacao.candidate_id,
-                "title": report.recomendacao.title,
-                "score": report.recomendacao.score,
-                "justificativa": report.recomendacao.justificativa,
-            } if report.recomendacao else None,
-        }

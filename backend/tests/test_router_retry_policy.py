@@ -5,9 +5,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 from langchain_core.messages import HumanMessage
-from litellm.exceptions import ServiceUnavailableError, Timeout
+from litellm.exceptions import RateLimitError, ServiceUnavailableError, Timeout
 
 from app.llm.router import RouterLLM
+from app.llm.circuit_breaker import CircuitBreaker
 
 
 @pytest.fixture(autouse=True)
@@ -167,6 +168,73 @@ def test_sync_invoke_enforces_the_configured_provider_timeout(slow_openai_endpoi
     assert elapsed < 0.8
 
 
+def test_local_extraction_deadlines_do_not_disable_maestro_provider(monkeypatch):
+    """Three locally expired operations must leave the shared model usable."""
+    import litellm
+
+    model = "openai/shared-maestro-provider"
+    circuit = CircuitBreaker()
+    circuit._memory_state[model] = {
+        "state": "closed", "failure_count": 0,
+        "last_failure_at": None, "opened_at": None,
+    }
+    monkeypatch.setattr(circuit, "_sync_to_db", lambda *args: None)
+    monkeypatch.setattr("app.llm.router.circuit_breaker", circuit)
+    monkeypatch.setattr("app.llm.router.check_model_rate_limit", lambda _: (False, None, None))
+    monkeypatch.setattr(RouterLLM, "_create_log_entry", lambda *args: None)
+    monkeypatch.setattr(RouterLLM, "_update_log_entry", lambda *args, **kwargs: None)
+
+    def completion(**kwargs):
+        if kwargs["messages"][-1]["content"] == "extract prices":
+            time.sleep(0.2)
+        return litellm.ModelResponse(
+            model=model,
+            choices=[{"message": {"role": "assistant", "content": "Maestro can continue"}}],
+        )
+
+    monkeypatch.setattr(litellm, "completion", completion)
+    router = RouterLLM(models_config=[{
+        "model": model, "api_key": "test-key", "max_retries": 0, "timeout": 0.02,
+    }])
+    for _ in range(3):
+        with pytest.raises(Timeout):
+            router.invoke("extract prices")
+
+    assert circuit.should_allow_request(model) == (True, "closed", None)
+    assert router.invoke("continue research", timeout=1).content == "Maestro can continue"
+
+
+@pytest.mark.parametrize("error_type", [Timeout, ServiceUnavailableError, RateLimitError])
+def test_provider_failures_still_open_shared_circuit(monkeypatch, error_type):
+    """A provider-reported failure retains its shared protection policy."""
+    import litellm
+
+    model = "openai/unavailable-shared-provider"
+    circuit = CircuitBreaker()
+    circuit._memory_state[model] = {
+        "state": "closed", "failure_count": 0,
+        "last_failure_at": None, "opened_at": None,
+    }
+    monkeypatch.setattr(circuit, "_sync_to_db", lambda *args: None)
+    monkeypatch.setattr("app.llm.router.circuit_breaker", circuit)
+    monkeypatch.setattr("app.llm.router.check_model_rate_limit", lambda _: (False, None, None))
+    monkeypatch.setattr(RouterLLM, "_create_log_entry", lambda *args: None)
+    monkeypatch.setattr(RouterLLM, "_update_log_entry", lambda *args, **kwargs: None)
+
+    def completion(**kwargs):
+        raise error_type("provider unavailable", model=model, llm_provider="openai")
+
+    monkeypatch.setattr(litellm, "completion", completion)
+    router = RouterLLM(models_config=[{
+        "model": model, "api_key": "test-key", "max_retries": 0, "timeout": 1,
+    }])
+    for _ in range(3):
+        with pytest.raises(error_type):
+            router.invoke("provider probe")
+
+    assert circuit.get_state(model)["state"] == "open"
+
+
 def test_forced_model_respects_configured_retry_bound(recover_on_third_openai_endpoint, monkeypatch):
     api_base, handler = recover_on_third_openai_endpoint
     model = "openai/router-lock-probe"
@@ -189,6 +257,32 @@ def test_forced_model_respects_configured_retry_bound(recover_on_third_openai_en
         router.invoke("locked retry probe")
 
     assert handler.request_count == 2
+
+
+def test_sync_invoke_allows_call_site_to_bound_nested_retry_budget(
+    unavailable_openai_endpoint,
+    monkeypatch,
+):
+    """Nested inference must be able to override the provider-wide retry budget."""
+    api_base, handler = unavailable_openai_endpoint
+    router = RouterLLM(
+        models_config=[
+            {
+                "model": "openai/router-nested-retry-probe",
+                "api_base": api_base,
+                "api_key": "test-key",
+                "max_retries": 3,
+                "base_backoff_seconds": 0,
+                "timeout": 2,
+            }
+        ]
+    )
+    monkeypatch.setattr("app.llm.router.time.sleep", lambda _: None)
+
+    with pytest.raises(Exception):
+        router.invoke("nested extraction probe", max_retries=0)
+
+    assert handler.request_count == 1
 
 
 def test_no_fallback_respects_configured_retry_bound(recover_on_third_openai_endpoint, monkeypatch):

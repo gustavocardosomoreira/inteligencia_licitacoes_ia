@@ -1,5 +1,12 @@
 # comparar_candidato
 
+`status`: `HISTORICAL / SUPERSEDED 2026-11-12`
+
+> This specification describes the retired candidate-wide comparison tool. Canonical Price
+> Research comparability is now recorded per `PriceObservation` and confirmed
+> `reference_target_key` through `registrar_comparabilidade_preco`; see ADR-005 and
+> `price_research_tools_redesign_proposal.md`. This file is retained for regression history.
+
 ## Summary
 
 Compare a candidate's cached extracted data against the active Research Referential revision. The result is a structured, item-level comparability assessment; desired price direction or budget fit never changes evidence validity.

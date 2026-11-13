@@ -317,18 +317,20 @@ doc = TipoDocumentoId(11)  # Ata de Registro de Preço
 
 ---
 
-## Document Intelligence & Deep Extraction
+## Document Intelligence & Evidence
 
-> **`domain:extrairTabelaDePrecos`** — Structured extraction tool that extracts items,
-> quantities, units, prices, and specifications from a target document. Internally calls
-> `RouterLLM.with_structured_output(ExtracaoDocumento)` with JSON fallback and runs
-> programmatic evidence verification via `_verificar_evidencia`.
-> Returns `List[ItemExtraido]` and persists to `extracoes_json`.
-> See [ADR-005](file:///e:/gusta/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/adr/ADR-005-deep-module-extraction-evidence-verification.md).
+> **`domain:documentSourceSnapshot`** — Preserved version of a candidate document and the
+> extracted material available from that version. Later evidence can refer to it without
+> silently adopting a changed source.
+> _Avoid_: conversation memory, mutable extraction cache, proof of interpretation.
 
-> **`domain:perguntarAoDocumento`** — Fast-path Q&A tool for answering focused questions
-> about a single document (e.g. warranty, delivery deadlines) using full-context LLM calls.
-> Returns a concise `resumo_contextual` (1-3 sentences) designed to fit in working memory.
+> **`domain:sourcePassage`** — Identifiable span within one Document Source Snapshot, with
+> documentary location when known. Its presence establishes where support came from, not
+> whether a proposed price, unit or quantity was interpreted correctly.
+
+> **`domain:documentCoverage`** — Declared extent and limitations of extraction and reading
+> for a Document Source Snapshot. Absence in the material read is distinct from absence in
+> the whole source.
 
 > **`domain:deepAnalysis`** — User-facing intent to investigate a candidate carefully,
 > initiated by Maestro or by a user question/button. Maestro adaptively chooses bounded
@@ -337,20 +339,9 @@ doc = TipoDocumentoId(11)  # Ata de Registro de Preço
 > _Avoid_: hidden card command, unconditional child creation, permanent child per candidate.
 > See [ADR-006](file:///e:/gusta/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/adr/ADR-006-subagent-architecture.md).
 
-> **`domain:compararCandidato`** — Domain tool that compares cached candidate extractions
-> against the active Research Referential. Produces an item-by-item structured comparison
-> rationale, dimension scores, a numeric compatibility score (0-100), and a usable-item list.
-> _Avoid_: exposed or persisted private Chain-of-Thought.
-
-> **`domain:evidenceQuote`** — Quote extracted from the source PDF and routed through the
-> shared evidence-verification boundary. Until #167 replaces or retires the permissive
-> verifier, `verified=true` is not independent proof that the quote was located.
-
-> **`domain:verificacaoProgramatica`** — Replaceable evidence-verification seam used by
-> extraction and price-basis transformations. The current adapter is intentionally
-> permissive (`true` for every quote) pending #167 evals; normalized exact matching is
-> used only to recover a best-effort page locator when trivial. Future exact/fuzzy/LLM
-> recovery belongs behind this seam.
+> **`domain:evidenceQuote`** — Source text cited in support of a Price Observation or a
+> transformation operand. Documentary location, semantic fidelity and comparability remain
+> distinct properties of the cited support.
 
 > **`domain:criteriosAtuais`** — Compatibility name for the normalized comparison criteria
 > projected from the active Research Referential revision. It is not independently mutable.
@@ -408,9 +399,21 @@ doc = TipoDocumentoId(11)  # Ata de Registro de Preço
 > may contribute zero, one, or several observations.
 > _Avoid_: treating a candidate-level total as automatically usable evidence.
 
+> **`domain:priceObservationProposal`** — Interpretation of explicit source facts for one
+> item or lot, with supporting Source Passages and unknown fields left unresolved. It is
+> distinct from an admitted Price Observation.
+
+> **`domain:observationAdmission`** — Capability-owned decision to record a supported Price
+> Observation or leave a proposal pending/rejected. One incomplete proposal does not
+> invalidate other observations from the same source.
+
+> **`domain:referenceTarget`** — Confirmed item or integrated scope being researched within
+> one Research Referential Revision, including its description, unit, quantity and research
+> participation. It is distinct from the item or lot observed in a source.
+
 > **`domain:comparabilityAssessment`** — Revision-specific evaluation that relates a Price
-> Observation to a Research Referential and records structured rationale, dimension scores,
-> overall score, and mismatches. It can change without re-extracting or overwriting the observation.
+> Observation to one Reference Target and records structured rationale, dimension scores,
+> overall score, and mismatches. It can change without overwriting the observation.
 
 > **`domain:partialComparableObservation`** — Price Observation assessed between 50% and
 > 79% against the active referential. It remains visible in the final report with its
@@ -428,11 +431,16 @@ doc = TipoDocumentoId(11)  # Ata de Registro de Preço
 > preference and supplementation. The default extends the search for homologated evidence
 > before using clearly separated and disclosed published estimated observations.
 
+> **`domain:homologatedSearchReceipt`** — Durable record of an actual bounded homologated
+> search outcome for one Reference Target and revision. It establishes what expansion was
+> executed under the policy, not that the entire market was exhausted.
+
 > **`domain:collectionTarget`** — Ideal acquisition target of five directly valid Price
-> Observations from distinct sources, providing room for justified later exclusions.
+> Observations from distinct sources for one Reference Target, providing room for justified
+> later exclusions.
 > _Avoid_: legal quorum, guaranteed final sample size.
 
-> **`domain:minimumUsableSample`** — Three directly valid Price Observations. Research may
+> **`domain:minimumUsableSample`** — Three directly valid Price Observations for one Reference Target. Research may
 > proceed with an explicit limitation at three or four; below three, Maestro continues
 > bounded expansion and eventually requests direction.
 

@@ -1,7 +1,7 @@
 # System Architecture & SDK Integration
 
 `date`: `2026-08-26`
-`updated`: `2026-09-12`
+`updated`: `2026-11-12`
 `status`: `ACTIVE CANONICAL REFERENCE`
 
 > **Canonical Technical Reference** detailing the `google.antigravity` SDK 3-Layer architecture, multi-provider model routing, `AgentProtocol` seam, and end-to-end system execution pipeline for **Inteligência de Licitações IA**.
@@ -28,11 +28,13 @@ flowchart TB
         DIR --> I["🎯 Maestro Agent (AGY SDK)<br/>durable conversation + revisioned referential"]
         I --> FP["Focus Packet on @ reference, UI priority,<br/>or autonomous candidate choice"]
         FP --> H["Bounded document/archive processing"]
-        I -->|Structured Extraction| EX["extrair_tabela_de_precos(alvo, arquivo)"]
         I --> INV["Investigation<br/>question, progress, gaps, outcomes"]
-        INV -->|Bounded grounded retrieval| LD["ler_documento(candidate_id, pergunta, arquivo)"]
+        INV -->|Bounded grounded retrieval| LD["ler_documento → source_ref + passages"]
         INV -->|Long, multi-step, or context-risking work| SA["Resumable AGY child trajectory(s)"]
-        I -->|Structured Comparison| CP["comparar_candidato(candidate_id)"]
+        LD -->|Interpretation| INTP["Maestro / AGY child"]
+        I -->|Resume canonical state| Q["consultar_pesquisa_precos(target)"]
+        INTP -->|Deterministic admission| EX["registrar_observacao_preco"]
+        EX -->|Target-specific assessment| CP["registrar_comparabilidade_preco"]
         I -->|Persistence| SV["salvar_analise(candidate_id, analise_dict)"]
     end
 

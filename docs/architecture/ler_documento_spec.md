@@ -4,6 +4,10 @@
 
 `status`: `IMPLEMENTED / HISTORICAL DELIVERY SPEC`
 
+> Current behavior extends this historical delivery with durable `source_ref`, bounded
+> passage/cursor reads and no hidden document-answer LLM. ADR-005 and
+> `price_research_tools_redesign_proposal.md` are authoritative for the current seam.
+
 `delivered_by`: issue #70, commit `44df7d8`
 
 > This file preserves the implementation contract used to deliver issue #70. Its

@@ -13,11 +13,11 @@ class VerificationResult(BaseModel):
 
 class ItemExtraido(BaseModel):
     descricao: str
-    quantidade: float
-    unidade: str
-    valor_unitario: float
-    valor_total: float
-    modo_adjudicacao: str = "Por Item"
+    quantidade: Optional[float] = None
+    unidade: Optional[str] = None
+    valor_unitario: Optional[float] = None
+    valor_total: Optional[float] = None
+    modo_adjudicacao: Optional[str] = "Por Item"
     item_key: Optional[str] = None
     evidence_quote: str
     verificado: bool = False

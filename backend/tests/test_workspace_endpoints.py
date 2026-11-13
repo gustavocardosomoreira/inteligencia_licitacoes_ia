@@ -760,7 +760,7 @@ def test_workspace_chat_stream_does_not_infer_child_from_unrelated_sdk_id(client
 
 
 @pytest.mark.asyncio
-async def test_workspace_chat_stream_closing_client_iterator_finishes_turn_and_releases_lease(
+async def test_workspace_chat_stream_closing_client_iterator_keeps_turn_running_until_runtime_finishes(
     db_session,
 ):
     workspace = Workspace(
@@ -799,13 +799,17 @@ async def test_workspace_chat_stream_closing_client_iterator_finishes_turn_and_r
             "path_params": {"workspace_id": workspace.id},
         }
     )
-    never = asyncio.Event()
+    finish_runtime = asyncio.Event()
     runtime_closed = asyncio.Event()
 
     async def agy_stream(_context, *, db, execution_context=None):
         try:
             yield AgentEvent(AgentEventType.MESSAGE, {"text": "primeiro evento"})
-            await never.wait()
+            await finish_runtime.wait()
+            yield AgentEvent(
+                AgentEventType.PIPELINE_STEP,
+                {"step": "agent_run", "status": "completed"},
+            )
         finally:
             runtime_closed.set()
 
@@ -830,11 +834,28 @@ async def test_workspace_chat_stream_closing_client_iterator_finishes_turn_and_r
         assert first["event"] == "message"
         await iterator.aclose()
 
-    assert runtime_closed.is_set()
-    turn = db_session.query(WorkspaceTurn).one()
-    assert turn.outcome_status == "stopped"
+        assert not runtime_closed.is_set()
+        db_session.expire_all()
+        turn = db_session.query(WorkspaceTurn).one()
+        assert turn.outcome_status == "running"
+        assert turn.completed_at is None
+        assert db_session.query(WorkspaceConversationLease).one_or_none() is not None
+        assert turn_execution_registry.get(turn.id) is not None
+
+        finish_runtime.set()
+        await asyncio.wait_for(runtime_closed.wait(), timeout=1)
+        for _ in range(50):
+            db_session.expire_all()
+            turn = db_session.query(WorkspaceTurn).one()
+            lease_row = db_session.query(WorkspaceConversationLease).one_or_none()
+            if turn.completed_at is not None and lease_row is None:
+                break
+            await asyncio.sleep(0.01)
+
+    assert turn.outcome_status == "completed"
     assert turn.completed_at is not None
-    assert db_session.query(WorkspaceConversationLease).one_or_none() is None
+    assert lease_row is None
+    assert turn_execution_registry.get(turn.id) is None
 
 
 def test_workspace_chat_stream_redacts_thoughts_and_tool_payloads(client):
@@ -913,6 +934,72 @@ def test_workspace_chat_stream_exposes_bounded_provider_reasoning_only_when_requ
     assert len(reasoning_rows) == 1
     assert reasoning_rows[0]["summary"] == "O agente atualizou o raciocínio."
     assert provider_reasoning not in json.dumps(reasoning_rows, ensure_ascii=False)
+
+
+def test_workspace_chat_stream_persists_reasoning_once_while_streaming_every_delta(
+    client, monkeypatch
+):
+    workspace_id = client.post("/api/workspace", json={
+        "descricao_necessidade": "Aquisição de Camisetas",
+        "criterios": {"objeto": "camisetas"},
+        "max_pncp_results": 10,
+    }).json()["id"]
+    conversation_id = client.post(
+        f"/api/workspace/{workspace_id}/conversations",
+        json={"title": "Reasoning fragmentado"},
+    ).json()["id"]
+    fragments = [f"fragmento-{index}" for index in range(8)]
+    persisted_thoughts = 0
+    original_record_event = TurnActivityService.record_event
+
+    def counting_record_event(self, workspace_id, turn_id, event, **kwargs):
+        nonlocal persisted_thoughts
+        if event.event_type is AgentEventType.THOUGHT:
+            persisted_thoughts += 1
+        return original_record_event(self, workspace_id, turn_id, event, **kwargs)
+
+    monkeypatch.setattr(TurnActivityService, "record_event", counting_record_event)
+
+    async def agy_stream(_context, *, db, execution_context=None):
+        for fragment in fragments:
+            yield AgentEvent(
+                AgentEventType.THOUGHT,
+                {
+                    "text": fragment,
+                    "trajectory_id": "sdk-main-reasoning-burst",
+                    "trajectory_kind": "main",
+                },
+            )
+        yield AgentEvent(AgentEventType.MESSAGE, {"text": "Resposta final", "delta": True})
+        yield AgentEvent(
+            AgentEventType.PIPELINE_STEP,
+            {"step": "agent_run", "status": "completed"},
+        )
+
+    with patch("app.services.maestro_agent.MaestroAgentService") as agent_service:
+        agent_service.return_value.stream_run = agy_stream
+        response = client.post(
+            f"/api/workspace/{workspace_id}/chat/stream",
+            json={
+                "message": "Pesquise",
+                "conversation_id": conversation_id,
+                "show_reasoning": True,
+            },
+        )
+
+    assert response.status_code == 200
+    assert response.text.count("event: thought") == len(fragments)
+    assert all(fragment in response.text for fragment in fragments)
+    assert persisted_thoughts == 1
+
+    activity = client.get(
+        f"/api/workspace/{workspace_id}/activity",
+        params={"conversation_id": conversation_id},
+    ).json()["activity"]
+    reasoning_rows = [item for item in activity if item["event_type"] == "reasoning"]
+    assert len(reasoning_rows) == 1
+    assert reasoning_rows[0]["summary"] == "O agente atualizou o raciocínio."
+    assert not any(fragment in json.dumps(reasoning_rows, ensure_ascii=False) for fragment in fragments)
 
 
 def test_workspace_chat_rejects_a_concurrent_default_conversation(client, db_session):
@@ -1109,6 +1196,13 @@ def test_workspace_chat_surfaces_missing_sdk_state_and_releases_lease(client, db
 
     assert response.status_code == 502
     assert response.json() == {"detail": "Sessão AGY não encontrada."}
+    assert (
+        db_session.query(WorkspaceTurn)
+        .filter_by(workspace_id=workspace_id)
+        .one()
+        .outcome_status
+        == "failed"
+    )
     assert db_session.query(WorkspaceConversationLease).filter_by(
         workspace_id=workspace_id
     ).one_or_none() is None

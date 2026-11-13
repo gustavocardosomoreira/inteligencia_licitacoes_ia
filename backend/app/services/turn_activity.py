@@ -17,7 +17,13 @@ from typing import Any, Optional
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from app.db.workspace_models import Workspace, WorkspaceConversation, WorkspaceTurn, WorkspaceTurnActivity
+from app.db.workspace_models import (
+    Workspace,
+    WorkspaceConversation,
+    WorkspaceConversationLease,
+    WorkspaceTurn,
+    WorkspaceTurnActivity,
+)
 from app.domain.agent_contract import AgentEvent, AgentEventType
 from app.services.workspace_trajectory import (
     WorkspaceTrajectoryService,
@@ -524,6 +530,29 @@ class TurnActivityService:
         )
         self.db.commit()
         return resolved_turn_id
+
+    def reconcile_orphaned_turns(self) -> int:
+        """Close active turns that cannot survive a backend process restart."""
+        active_statuses = ("running", "awaiting_input", "waiting_for_input")
+        turns = (
+            self.db.query(WorkspaceTurn)
+            .filter(WorkspaceTurn.outcome_status.in_(active_statuses))
+            .all()
+        )
+        if not turns:
+            return 0
+
+        completed_at = datetime.now(timezone.utc)
+        turn_ids = [turn.id for turn in turns]
+        for turn in turns:
+            turn.outcome_status = "failed"
+            turn.completed_at = completed_at
+
+        self.db.query(WorkspaceConversationLease).filter(
+            WorkspaceConversationLease.lease_token.in_(turn_ids)
+        ).delete(synchronize_session=False)
+        self.db.commit()
+        return len(turns)
 
     def record_event(
         self,

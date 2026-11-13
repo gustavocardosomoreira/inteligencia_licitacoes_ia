@@ -33,6 +33,25 @@ def test_legacy_stateless_decision_tool_is_not_exposed(db_session):
     tools_dict = {t.__name__: t for t in create_domain_tools(db=db_session, workspace_id="ws-test-123")}
     assert "solicitar_decisao_usuario" not in tools_dict
 
+
+def test_price_comparability_schema_exposes_percentage_unit(db_session):
+    from google.antigravity.connections.local.interactions_config_converter import (
+        callable_to_function_tool_dict,
+    )
+
+    ws = Workspace(id="ws-percent-contract", descricao_necessidade="Elevadores", criterios_json="{}")
+    db_session.add(ws)
+    db_session.commit()
+    tools = {t.__name__: t for t in create_domain_tools(db_session, ws.id)}
+    declaration = callable_to_function_tool_dict(tools["registrar_comparabilidade_preco"])
+    parameters = declaration["parameters"]
+
+    assert "score_percent" in parameters["required"]
+    assert "score" not in parameters["properties"]
+    description = declaration["description"]
+    assert "0 a 100" in description
+    assert "90" in description
+
 def test_listar_candidatos_scopes_by_workspace(db_session):
     ws1 = Workspace(id="ws-1", descricao_necessidade="WS 1", criterios_json="{}")
     ws2 = Workspace(id="ws-2", descricao_necessidade="WS 2", criterios_json="{}")
@@ -49,6 +68,35 @@ def test_listar_candidatos_scopes_by_workspace(db_session):
 
     assert len(cands_ws1) == 1
     assert cands_ws1[0]["numero_controle_pncp"] == "111"
+
+
+def test_listar_candidatos_defaults_to_bounded_page_for_large_workspace(db_session):
+    ws = Workspace(id="ws-large", descricao_necessidade="WS grande", criterios_json="{}")
+    db_session.add(ws)
+    db_session.add_all(
+        [
+            WorkspaceCandidate(
+                workspace_id=ws.id,
+                numero_controle_pncp=f"pncp-{index:03d}",
+                orgao_nome=f"Órgão {index:03d}",
+            )
+            for index in range(75)
+        ]
+    )
+    db_session.commit()
+
+    tools = {
+        tool.__name__: tool
+        for tool in create_domain_tools(db=db_session, workspace_id=ws.id)
+    }
+    first_page = tools["listar_candidatos"]()
+    second_page = tools["listar_candidatos"](offset=50)
+
+    assert len(first_page) == 50
+    assert len(second_page) == 25
+    assert {row["id"] for row in first_page}.isdisjoint(
+        {row["id"] for row in second_page}
+    )
 
 
 def test_listar_candidatos_exposes_separate_canonical_decisions(db_session):
@@ -269,6 +317,105 @@ def test_obter_detalhes_candidato(db_session):
     }
 
 
+def test_obter_detalhes_candidato_keeps_batch_under_model_input_limit(db_session):
+    """Ten focused-detail results must leave enough room for AGY to compact."""
+    ws = Workspace(id="ws-detail-budget", descricao_necessidade="WS", criterios_json="{}")
+    db_session.add(ws)
+    db_session.commit()
+
+    items = [
+        {
+            "numeroItem": index,
+            "descricao": f"Item {index} " + ("D" * 500),
+            "quantidade": 1,
+            "unidadeMedida": "UN",
+            "valorUnitarioEstimado": 100.0 + index,
+            "valorTotal": 100.0 + index,
+            "catalogoCodigoItem": f"CAT-{index}",
+            "informacaoComplementar": "I" * 100,
+        }
+        for index in range(1, 51)
+    ]
+    arquivos = [
+        {
+            "id": f"compra__{index}",
+            "titulo": f"Documento {index}.pdf",
+            "tipo_documento_id": 11 if index == 1 else 4,
+            "tipo_documento_nome": "Ata de Registro de Preço" if index == 1 else "Termo de Referência",
+            "source": "compra",
+        }
+        for index in range(1, 8)
+    ]
+
+    def detail_projection(candidate_id):
+        payload = {
+            "candidate": {
+                "id": candidate_id,
+                "numero_controle_pncp": f"PNCP-{candidate_id}",
+                "orgao_nome": "Órgão",
+            },
+            "metadata": {
+                "numeroControlePNCP": f"PNCP-{candidate_id}",
+                "objetoCompra": "Manutenção de elevadores",
+                "modalidadeNome": "Pregão Eletrônico",
+                "valorTotalEstimado": 123456.78,
+                "itens": items,
+            },
+            "items": items,
+            "discovery": [],
+            "atas": [],
+            "contratos": [],
+            "arquivos": arquivos,
+            "active_referential_revision": "rev-1",
+            "active_capability": "pesquisa_precos",
+            "referential": {},
+            "decisions": {},
+            "extractions": [],
+            "evidence": [],
+            "analyses": [],
+            "findings": [],
+            "memory": [],
+            "archive_manifest": {},
+            "freshness": {"files": "fresh"},
+            "sections": {"files": {"state": "fresh"}},
+            "overall_state": "fresh",
+            "omissions": {},
+        }
+        return SimpleNamespace(to_dict=lambda: payload)
+
+    with patch("app.domain.tools.CandidateDossierCases") as MockDossier:
+        MockDossier.return_value.candidate_details.side_effect = (
+            lambda _db, _ctx, _ws, candidate_id: detail_projection(candidate_id)
+        )
+        tools = {
+            tool.__name__: tool
+            for tool in create_domain_tools(db=db_session, workspace_id=ws.id)
+        }
+        results = [
+            tools["obter_detalhes_candidato"](candidate_id=index)
+            for index in range(1, 11)
+        ]
+
+    # The historical failure happened after a ~51.6k-token post-compaction
+    # context received ten candidate-detail tool results in one model turn.
+    baseline_chars = (51_620 - 10) * 4
+    tool_chars = sum(
+        len(json.dumps(result, ensure_ascii=False, separators=(",", ":"), default=str))
+        for result in results
+    )
+    estimated_tokens = int((baseline_chars + tool_chars) / 4) + 10
+
+    assert estimated_tokens < 128_000
+    assert all("itens" not in result["metadata"] for result in results)
+    assert all(len(result["items"]) == 50 for result in results)
+    assert all(
+        set(item) <= {"numeroItem", "descricao", "quantidade", "unidadeMedida"}
+        for result in results
+        for item in result["items"]
+    )
+    assert all(len(result["arquivos"]) == len(arquivos) for result in results)
+
+
 def test_ler_documento_with_strategy(db_session):
     ws = Workspace(id="ws-1", descricao_necessidade="WS 1", criterios_json="{}")
     cand = WorkspaceCandidate(
@@ -334,6 +481,11 @@ def test_gerar_relatorio_art23_statistics(db_session):
     db_session.add_all(cands)
     db_session.commit()
 
+    from app.workspace_core.referential import ReferentialRevisionService
+
+    referentials = ReferentialRevisionService(CandidateDecisionService())
+    referentials.confirm_revision(db_session, ws.id, "rev-1", actor="test")
+
     evidence_service = PriceEvidenceService()
     for i, (candidate, value) in enumerate(zip(cands, [1000.0, 1200.0, 1500.0, 1800.0, 2000.0])):
         observation = evidence_service.create_observation(
@@ -359,6 +511,7 @@ def test_gerar_relatorio_art23_statistics(db_session):
             referential_revision="rev-1",
             score=90,
             rationale="Evidência conferida",
+            reference_target_key="rev-1:scope",
         )
 
     tools = {t.__name__: t for t in create_domain_tools(db=db_session, workspace_id="ws-1")}
@@ -387,14 +540,20 @@ def test_gerar_relatorio_art23_ignores_candidate_estimates_without_price_evidenc
     db_session.add_all([ws, candidate])
     db_session.commit()
 
+    from app.workspace_core.referential import ReferentialRevisionService
+
+    referentials = ReferentialRevisionService(CandidateDecisionService())
+    referentials.confirm_revision(db_session, ws.id, "rev-1", actor="test")
+
     tools = {t.__name__: t for t in create_domain_tools(db=db_session, workspace_id=ws.id)}
-    report = tools["gerar_relatorio_art23"]()
+    report = tools["gerar_relatorio_art23"](referential_revision="rev-1")
 
     assert report["total_candidatos"] == 1
     assert report["total_analisados"] == 0
     assert report["media"] == 0.0
     assert report["quorum_alcançado"] is False
-    assert report["price_evidence"] is None
+    assert report["reference_target_key"] == "rev-1:scope"
+    assert report["price_evidence"]["observations"] == []
 
 
 def _search_result(numero: str, *, homologated: float | None = None, estimated: float | None = None):

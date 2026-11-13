@@ -37,6 +37,7 @@ from app.services.maestro_agent import (
 from app.services.turn_activity import project_agent_event, public_agent_event_payload
 from app.services.turn_control import TurnControl
 from google.antigravity import types as agy_types
+from google.antigravity.conversation.conversation import Conversation as AgyConversation
 
 
 def test_startup_storage_validation_requires_a_writable_absolute_root(tmp_path, monkeypatch):
@@ -676,7 +677,7 @@ async def test_packaged_harness_contract_inference_continuation_compaction_child
     assert child.event_type is AgentEventType.MESSAGE
     assert _PackagedHarnessAgent.configs[0].session_continuation_mode is agy_types.SessionContinuationMode.CREATE_ONLY
     assert _PackagedHarnessAgent.configs[1].session_continuation_mode is agy_types.SessionContinuationMode.RESUME
-    assert _PackagedHarnessAgent.configs[0].capabilities.compaction_threshold == 50000
+    assert _PackagedHarnessAgent.configs[0].compaction_config.token_threshold == 100000
     child_config = _PackagedHarnessAgent.configs[0].subagents[0]
     assert child_config.name == "deep-document-analysis"
     assert child_config.capabilities.enabled_tools == []
@@ -1665,6 +1666,50 @@ class _DuplicateLocalToolAttemptRouter:
         }
 
 
+class _PriceResearchTerminalSynthesisRouter:
+    """Provider double for a price-research obligation already active at turn start."""
+
+    def __init__(self):
+        self.calls = []
+
+    async def astream_raw(self, messages, **_kwargs):
+        self.calls.append(messages)
+        if len(self.calls) == 1:
+            yield {
+                "choices": [
+                    {
+                        "delta": {
+                            "role": "assistant",
+                            "tool_calls": [
+                                {
+                                    "index": 0,
+                                    "id": "call-price-terminal-synthesis",
+                                    "type": "function",
+                                    "function": {
+                                        "name": "registrar_sintese_pesquisa_precos",
+                                        "arguments": "{}",
+                                    },
+                                }
+                            ],
+                        },
+                        "finish_reason": "tool_calls",
+                    }
+                ]
+            }
+            return
+        yield {
+            "choices": [
+                {
+                    "delta": {
+                        "role": "assistant",
+                        "content": "PESQUISA DE PREÇOS CONCLUÍDA",
+                    },
+                    "finish_reason": "stop",
+                }
+            ]
+        }
+
+
 class _ReasoningAcrossToolRouter:
     """Provider double for the real AGY reasoning/tool continuation seam."""
 
@@ -1852,6 +1897,17 @@ class _NativeReasoningConversation:
             trajectory_id="main",
             step_index=0,
         )
+        # Real 0.1.23 steps retain the cumulative snapshot after the delta.
+        yield SimpleNamespace(
+            type="THINKING",
+            status="DONE",
+            source="MODEL",
+            target="TARGET_USER",
+            thinking="native reasoning",
+            thinking_delta="",
+            trajectory_id="main",
+            step_index=0,
+        )
         yield SimpleNamespace(
             type="TEXT_RESPONSE",
             status="DONE",
@@ -2033,14 +2089,15 @@ async def test_real_agy_reasoning_delta_arrives_before_delayed_tool_boundary(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("sdk_version, listener_count", [("0.2.0", 0), ("0.1.23", 1)])
 async def test_newer_agy_harness_uses_native_reasoning_without_bridge_fallback(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, sdk_version, listener_count
 ):
     monkeypatch.setattr(
         "app.services.maestro_agent.settings.AGY_STORAGE_DIR", str(tmp_path / "agy")
     )
     monkeypatch.setattr("app.services.maestro_agent.settings.DATABASE_URL", "sqlite://")
-    monkeypatch.setattr(maestro_agent_module, "_AGY_SDK_VERSION", "0.2.0")
+    monkeypatch.setattr(maestro_agent_module, "_AGY_SDK_VERSION", sdk_version)
     bridge = _ManualReasoningBridge()
     runtime = WorkspaceAgentRuntime(
         _ContractRouter(),
@@ -2059,7 +2116,7 @@ async def test_newer_agy_harness_uses_native_reasoning_without_bridge_fallback(
 
     events = [event async for event in runtime.stream_run(context)]
 
-    assert bridge.listener_set_count == 0
+    assert bridge.listener_set_count == listener_count
     assert [
         event.payload.get("text")
         for event in events
@@ -2445,6 +2502,187 @@ async def test_real_agy_recovers_premature_terminal_until_explicit_same_turn_ste
 
 
 @pytest.mark.asyncio
+async def test_real_agy_does_not_treat_user_prompt_as_terminal_price_research_response(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(
+        "app.services.maestro_agent.settings.AGY_STORAGE_DIR", str(tmp_path / "agy")
+    )
+    monkeypatch.setattr("app.services.maestro_agent.settings.DATABASE_URL", "sqlite://")
+    monkeypatch.setattr("app.services.maestro_agent.EXPLICIT_TURN_CONTINUATION_LIMIT", 1)
+    router = _PriceResearchTerminalSynthesisRouter()
+    runtime = WorkspaceAgentRuntime(router)
+    syntheses = []
+    cancel_calls = []
+
+    original_cancel = AgyConversation.cancel
+
+    async def record_cancel(conversation):
+        cancel_calls.append(conversation)
+        await original_cancel(conversation)
+
+    monkeypatch.setattr(AgyConversation, "cancel", record_cancel)
+
+    def registrar_sintese_pesquisa_precos() -> dict:
+        """Persist the terminal synthesis required by price research."""
+        syntheses.append("done")
+        return {"canonical_finding_ids": []}
+
+    context = AgentInputContext(
+        workspace_id="harness-price-research-terminal-source",
+        workspace_type="pesquisa_precos",
+        descricao_necessidade="objeto",
+        criterios={},
+        maestro_instructions="",
+        user_message="Conclua a pesquisa de preços.",
+        tools=[registrar_sintese_pesquisa_precos],
+        metadata={
+            "system_prompt": "Conclua a pesquisa usando a ferramenta canônica.",
+            "investigation_id": "investigation-price-terminal-source",
+            "investigation_primary_capability": "pesquisa_precos",
+            "deep_analysis_enabled": False,
+        },
+    )
+    control = TurnControl(
+        context.workspace_id,
+        "turn-price-research-terminal-source",
+    )
+
+    events = [
+        event
+        async for event in runtime.stream_run(context, turn_control=control)
+    ]
+
+    assert len(router.calls) == 2
+    assert syntheses == ["done"]
+    assert cancel_calls == []
+    assert any(
+        event.event_type is AgentEventType.MESSAGE
+        and event.payload.get("text") == "PESQUISA DE PREÇOS CONCLUÍDA"
+        for event in events
+    )
+    assert any(
+        event.event_type is AgentEventType.PIPELINE_STEP
+        and event.payload == {"step": "agent_run", "status": "completed"}
+        for event in events
+    )
+
+
+@pytest.mark.asyncio
+async def test_real_agy_explicit_terminal_continuation_does_not_cancel_completed_turn(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(
+        "app.services.maestro_agent.settings.AGY_STORAGE_DIR", str(tmp_path / "agy")
+    )
+    monkeypatch.setattr("app.services.maestro_agent.settings.DATABASE_URL", "sqlite://")
+
+    class PrematureTerminalRouter:
+        def __init__(self):
+            self.calls = []
+
+        async def astream_raw(self, messages, **_kwargs):
+            self.calls.append(messages)
+            if len(self.calls) == 1:
+                yield {
+                    "choices": [
+                        {
+                            "delta": {
+                                "role": "assistant",
+                                "content": "Encerrando cedo sem registrar a síntese.",
+                            },
+                            "finish_reason": "stop",
+                        }
+                    ]
+                }
+                return
+            if len(self.calls) == 2:
+                yield {
+                    "choices": [
+                        {
+                            "delta": {
+                                "role": "assistant",
+                                "tool_calls": [
+                                    {
+                                        "index": 0,
+                                        "id": "call-summary-after-continuation",
+                                        "type": "function",
+                                        "function": {
+                                            "name": "registrar_sintese_pesquisa_precos",
+                                            "arguments": "{}",
+                                        },
+                                    }
+                                ],
+                            },
+                            "finish_reason": "tool_calls",
+                        }
+                    ]
+                }
+                return
+            yield {
+                "choices": [
+                    {
+                        "delta": {
+                            "role": "assistant",
+                            "content": "Pesquisa concluída.",
+                        },
+                        "finish_reason": "stop",
+                    }
+                ]
+            }
+
+    router = PrematureTerminalRouter()
+    runtime = WorkspaceAgentRuntime(router)
+    syntheses = []
+    cancel_calls = []
+    original_cancel = AgyConversation.cancel
+
+    async def record_cancel(conversation):
+        cancel_calls.append(conversation)
+        await original_cancel(conversation)
+
+    monkeypatch.setattr(AgyConversation, "cancel", record_cancel)
+
+    def registrar_sintese_pesquisa_precos() -> dict:
+        syntheses.append("done")
+        return {"canonical_finding_ids": []}
+
+    context = AgentInputContext(
+        workspace_id="harness-price-research-explicit-continuation",
+        workspace_type="pesquisa_precos",
+        descricao_necessidade="objeto",
+        criterios={},
+        maestro_instructions="",
+        user_message="Conclua a pesquisa de preços.",
+        tools=[registrar_sintese_pesquisa_precos],
+        metadata={
+            "system_prompt": "Conclua a pesquisa usando a ferramenta canônica.",
+            "investigation_id": "investigation-price-explicit-continuation",
+            "investigation_primary_capability": "pesquisa_precos",
+            "deep_analysis_enabled": False,
+        },
+    )
+    control = TurnControl(
+        context.workspace_id,
+        "turn-price-research-explicit-continuation",
+    )
+
+    events = [
+        event
+        async for event in runtime.stream_run(context, turn_control=control)
+    ]
+
+    assert len(router.calls) == 3
+    assert syntheses == ["done"]
+    assert cancel_calls == []
+    assert any(
+        event.event_type is AgentEventType.MESSAGE
+        and event.payload.get("text") == "Pesquisa concluída."
+        for event in events
+    )
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("user_request", "expected_calls"),
     [
@@ -2631,6 +2869,126 @@ async def test_explicit_tool_reservation_is_released_when_sdk_never_starts_the_c
     )
 
 
+@pytest.mark.asyncio
+async def test_local_tool_completion_is_published_before_later_model_output(
+    tmp_path, monkeypatch
+):
+    """A completed local tool must stop looking active while the AGY turn continues."""
+    monkeypatch.setattr(
+        "app.services.maestro_agent.settings.AGY_STORAGE_DIR", str(tmp_path / "agy")
+    )
+    monkeypatch.setattr("app.services.maestro_agent.settings.DATABASE_URL", "sqlite://")
+
+    class Bridge:
+        model = "router-maestro"
+        base_url = "http://127.0.0.1:1234/v1"
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return None
+
+    class PublishingControl(TurnControl):
+        def __init__(self):
+            super().__init__("harness-live-tool-result", "turn-live-tool-result")
+            self.tool_started = asyncio.Event()
+
+        async def publish_event(self, event):
+            await super().publish_event(event)
+            if event.event_type is AgentEventType.TOOL_CALL:
+                self.tool_started.set()
+
+    control = PublishingControl()
+    completion_recorded = asyncio.Event()
+
+    class Conversation:
+        async def receive_steps(self):
+            yield SimpleNamespace(
+                type="TOOL_CALL",
+                status="ACTIVE",
+                source="MODEL",
+                target="ENVIRONMENT",
+                trajectory_id="main",
+                step_index=1,
+                tool_calls=[
+                    agy_types.ToolCall(
+                        name="ferramenta_simples",
+                        id="call-live-tool-result",
+                        args={},
+                    )
+                ],
+            )
+            await completion_recorded.wait()
+            yield SimpleNamespace(
+                type="TEXT_RESPONSE",
+                status="DONE",
+                source="MODEL",
+                target="TARGET_USER",
+                trajectory_id="main",
+                step_index=2,
+                content="CONTINUOU APÓS A FERRAMENTA",
+                content_delta="",
+            )
+
+    class FakeAgent:
+        conversation_id = "l" * 32
+
+        def __init__(self, config):
+            self.config = config
+            self.conversation = Conversation()
+            self.completion_task = None
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_):
+            if self.completion_task is not None:
+                await self.completion_task
+            return None
+
+        async def chat(self, _prompt):
+            async def complete_after_public_start():
+                await control.tool_started.wait()
+                await self.config.local_tool_completion_callback(
+                    "ferramenta_simples", "call-live-tool-result", "completed"
+                )
+                completion_recorded.set()
+
+            self.completion_task = asyncio.create_task(complete_after_public_start())
+            return _HarnessResponse()
+
+    def ferramenta_simples():
+        return {"ok": True}
+
+    runtime = WorkspaceAgentRuntime(
+        object(), bridge_factory=lambda **_: Bridge(), agent_factory=FakeAgent
+    )
+    context = AgentInputContext(
+        workspace_id="harness-live-tool-result",
+        workspace_type="pesquisa_precos",
+        descricao_necessidade="objeto",
+        criterios={},
+        maestro_instructions="",
+        user_message="Use a ferramenta e continue o trabalho.",
+        tools=[ferramenta_simples],
+        metadata={"system_prompt": "Execute a ferramenta e depois responda."},
+    )
+
+    events = [
+        event
+        async for event in runtime.stream_run(context, turn_control=control)
+    ]
+    relevant = [
+        event.event_type
+        for event in events
+        if event.event_type
+        in {AgentEventType.TOOL_CALL, AgentEventType.TOOL_RESULT, AgentEventType.MESSAGE}
+    ]
+
+    assert relevant.index(AgentEventType.TOOL_RESULT) < relevant.index(AgentEventType.MESSAGE)
+
+
 class _PromptDirectedDeepAnalysisRouter:
     """Deterministic provider double for the Railway case-11 orchestration seam."""
 
@@ -2809,46 +3167,6 @@ class _CandidateSelectingDeepAnalysisRouter(_PromptDirectedDeepAnalysisRouter):
             yield chunk
 
 
-class _RepeatingChildExtractionRouter(_CandidateSelectingDeepAnalysisRouter):
-    """Provider double that repeats the same expensive child extraction."""
-
-    def __init__(self, parallel=False):
-        super().__init__()
-        self.extraction_attempts = 0
-        self.parallel = parallel
-
-    async def astream_raw(self, messages, **kwargs):
-        tool_names = self._tool_names(kwargs)
-        if "invoke_subagent" not in tool_names and "extrair_tabela_de_precos" in tool_names:
-            if self.extraction_attempts < 3:
-                self.extraction_attempts += 1
-                self.decisions.append("extrair_tabela_de_precos")
-                chunk = self._tool_chunk(
-                    "extrair_tabela_de_precos",
-                    f"call-child-extract-{self.extraction_attempts}",
-                    {
-                        "candidate_id": "cand-1",
-                        "arquivo": "compra__1",
-                        "price_basis": "estimated",
-                    },
-                )
-                if self.parallel:
-                    calls = chunk["choices"][0]["delta"]["tool_calls"]
-                    calls.extend([
-                        {**calls[0], "index": index, "id": f"parallel-{index}"}
-                        for index in (1, 2)
-                    ])
-                    self.extraction_attempts = 3
-                yield chunk
-                return
-            self.decisions.append("child_final")
-            yield self._text_chunk("Achado limitado: extração sem preço verificável.")
-            return
-
-        async for chunk in super().astream_raw(messages, **kwargs):
-            yield chunk
-
-
 class _ParentChildSessionOverlapRouter:
     """Keep a child tool commit open while the parent emits a visible response."""
 
@@ -2886,11 +3204,11 @@ class _ParentChildSessionOverlapRouter:
             )
             return
 
-        if "salvar_analise" in tool_names:
+        if "ler_documento" in tool_names:
             if not self.child_tool_requested:
                 self.child_tool_requested = True
                 yield _PromptDirectedDeepAnalysisRouter._tool_chunk(
-                    "salvar_analise", "call-child-save", {}
+                    "ler_documento", "call-child-save", {}
                 )
                 return
             yield _PromptDirectedDeepAnalysisRouter._text_chunk("achado filho")
@@ -2948,7 +3266,9 @@ async def test_real_agy_parent_events_do_not_share_the_child_tool_database_sessi
             release_commit.wait(timeout=2)
 
     def fake_create_scoped_domain_tools(session_factory, *_args, **_kwargs):
-        def salvar_analise():
+        # Use an admitted child tool. The old fixture executed a filtered-out
+        # parent tool in 0.1.8, which is not available to the child in 0.1.23.
+        def ler_documento():
             db = session_factory()
             created_sessions.append(db)
             db.execute(text("SELECT 1"))
@@ -2956,7 +3276,7 @@ async def test_real_agy_parent_events_do_not_share_the_child_tool_database_sessi
             db.commit()
             return {"status": "salvo"}
 
-        return [salvar_analise]
+        return [ler_documento]
 
     monkeypatch.setattr(
         "app.services.maestro_agent.create_scoped_domain_tools",
@@ -3000,7 +3320,7 @@ async def test_real_agy_parent_events_do_not_share_the_child_tool_database_sessi
         request_session.close()
         engine.dispose()
 
-    assert commit_started.is_set()
+    assert commit_started.is_set(), [(item.event_type.value, item.payload) for item in events]
     assert any(
         item.event_type is AgentEventType.PIPELINE_STEP
         and item.payload == {"step": "agent_run", "status": "completed"}
@@ -3059,70 +3379,6 @@ async def test_real_agy_case12_child_is_attributed_after_parent_candidate_select
         event.event_type is AgentEventType.MESSAGE
         and "Achado: preço verificado" in event.payload.get("text", "")
         for event in child_events
-    )
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("parallel", [False, True])
-async def test_real_agy_case12_executes_identical_child_price_extraction_once_per_turn(
-    tmp_path, monkeypatch, parallel
-):
-    monkeypatch.setattr(
-        "app.services.maestro_agent.settings.AGY_STORAGE_DIR", str(tmp_path / "agy")
-    )
-    monkeypatch.setattr("app.services.maestro_agent.settings.DATABASE_URL", "sqlite://")
-    router = _RepeatingChildExtractionRouter(parallel=parallel)
-    extraction_executions = []
-
-    def listar_candidatos():
-        return [{"id": "cand-1", "potencial": 0.95}]
-
-    def obter_detalhes_candidato(candidate_id: str):
-        return {"id": candidate_id, "arquivos": ["compra__1"]}
-
-    def extrair_tabela_de_precos(
-        candidate_id: str,
-        arquivo: str | None = None,
-        price_basis: str | None = None,
-    ):
-        extraction_executions.append((candidate_id, arquivo, price_basis))
-        if parallel:
-            # Keep the real SDK's batch calls in flight together.
-            import time
-            time.sleep(0.1)
-        return {
-            "status": "sucesso",
-            "candidate_id": candidate_id,
-            "itens": [],
-            "todos_verificados": False,
-        }
-
-    context = AgentInputContext(
-        workspace_id="harness-case12-repeat-extraction",
-        workspace_type="pesquisa_precos",
-        descricao_necessidade="aquisição de materiais",
-        criterios={},
-        maestro_instructions="",
-        user_message="Faça análise profunda de um candidato e mostre o progresso da trajetória filha.",
-        tools=[listar_candidatos, obter_detalhes_candidato, extrair_tabela_de_precos],
-    )
-    context.metadata["system_prompt"] = MaestroAgentService(router).build_system_prompt(context)
-
-    events = await asyncio.wait_for(
-        _collect(WorkspaceAgentRuntime(router).stream_run(context)), timeout=15
-    )
-
-    assert router.extraction_attempts == 3
-    assert extraction_executions == [("cand-1", "compra__1", "estimated")]
-    assert not any(
-        event.event_type is AgentEventType.MESSAGE
-        and "denied by pre-tool hook" in event.payload.get("text", "")
-        for event in events
-    ), "Repeated extraction must reuse its result without leaking an SDK denial into the answer"
-    assert any(
-        event.event_type is AgentEventType.MESSAGE
-        and "extração sem preço verificável" in event.payload.get("text", "")
-        for event in events
     )
 
 

@@ -525,12 +525,17 @@ Seed a successor with the latest checkpoint plus current trusted Workspace state
 admitted evidence. The successor is not presented as the same physical agent; UI may
 show “continuação” / “nova perspectiva” through safe metadata.
 
-The currently pinned `google-antigravity==0.1.8` integration exposes public
-`START_SUBAGENT` launch behavior in this repository but no application-level
-addressable “send message to child trajectory X” operation. #94 must therefore keep
+The integration pins `google-antigravity==0.1.23` and uses the canonical public
+`INVOKE_SUBAGENT` launch name (`START_SUBAGENT` remains an SDK alias). The application
+adapter still has no addressable “send message to child trajectory X” operation. #94 must therefore keep
 the resume capability behind the provider adapter and support checkpoint-based
 successors as the reliable fallback instead of depending on private AGY storage
 details.
+
+The 2026-11-11 upgrade is validated locally; see the current handoff for deployment
+status and [the upgrade evidence](../research/2026-11-11-agy-sdk-upgrade.md).
+Version-specific observations in the dated consolidation evidence below describe
+0.1.8 and do not set the current dependency pin.
 
 ## 9. Checkpoint and compaction policy
 
@@ -580,16 +585,17 @@ Admission follows the owning capability.
 
 ### Pesquisa de Preços
 
-Use existing scoped Price Research operations. `extrair_tabela_de_precos` may remain
-available only insofar as it crosses the Price Research verification/admission seam
-and produces immutable Price Observations with the active revision and price basis.
-Existing `evidence_quote` and `evidence_locator` semantics remain authoritative.
+Use the scoped Price Research source/admission operations. `ler_documento` returns bounded
+source passages and a durable `source_ref`; Maestro or the child interprets those passages
+and `registrar_observacao_preco` admits one immutable Price Observation at a time. The
+admission path validates real passage references, source version and explicit price basis.
 
 `salvar_analise` and legacy candidate JSON are working/compatibility analysis state,
 not a Research Ledger and not completion evidence. The new child capability set must
 not treat generic `salvar_analise` as a route to establish findings. Likewise,
-`comparar_candidato` output is advisory unless/until its capability-owned domain
-operation records a revisioned supported assessment.
+Candidate-wide compatibility output is not Price Research evidence. Canonical comparison
+is `registrar_comparabilidade_preco` against a confirmed `reference_target_key`; child and
+main runtime use `consultar_pesquisa_precos` to resume the same ledger state.
 
 ### Benchmarking
 

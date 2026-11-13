@@ -56,6 +56,19 @@ def startup_event():
     # persistent volume configured.
     validate_agy_storage_configuration()
     inicializar_banco()
+    from app.db.session import SessionLocal
+    from app.services.turn_activity import TurnActivityService
+
+    recovery_db = SessionLocal()
+    try:
+        reconciled_turns = TurnActivityService(recovery_db).reconcile_orphaned_turns()
+    finally:
+        recovery_db.close()
+    if reconciled_turns:
+        logger.warning(
+            "Reconciled %d orphaned workspace turn(s) after process restart.",
+            reconciled_turns,
+        )
     if os.environ.get("E2E_TEST_MODE", "").strip().lower() not in {"1", "true", "yes", "on"}:
         scheduler.wake(reason="startup")
         initial_discovery_waker.wake_pending()

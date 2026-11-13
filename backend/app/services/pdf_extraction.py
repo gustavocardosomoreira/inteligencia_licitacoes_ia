@@ -2,9 +2,18 @@ import os
 import io
 import zipfile
 import logging
+import hashlib
 from typing import Dict, Any, Optional, List
 
 logger = logging.getLogger(__name__)
+
+# pdf2image materializes every requested page as a full raster image. Keeping a
+# document-sized list of those images can exceed the backend cgroup memory
+# before OCR even starts. Bound both the batch size and pathological raster
+# dimensions while preserving the normal 200-DPI path and OCR engine.
+OCR_RENDER_BATCH_PAGES = 4
+OCR_RENDER_DPI = 200
+OCR_RENDER_MAX_PIXELS_PER_PAGE = 12_000_000
 
 # Magic bytes for common file formats
 _MAGIC_PDF = b'%PDF'
@@ -47,16 +56,45 @@ def detectar_formato_by_bytes(data: bytes) -> str:
     return 'desconhecido'
 
 
-def extrair_de_arquivo(filepath: str, max_pages: int = 100) -> Dict[str, Any]:
+def extrair_de_arquivo(filepath: str, max_pages: int = 100, *, first_page: int = 1) -> Dict[str, Any]:
     """
     Ponto de entrada universal para extração de texto.
     Detecta automaticamente o formato e delega para o extrator adequado.
-    Suporta: PDF, ZIP (com PDFs internos), RAR, 7Z.
+    Suporta: PDF, ZIP (com PDFs internos), RAR, 7Z. ``first_page`` é uma
+    página PDF física (1-indexed); ``max_pages`` limita o tamanho da faixa.
+    Arquivos compactados não têm uma numeração global de páginas.
     """
+    before = _source_file_hash(filepath)
+    result = _extrair_de_arquivo(filepath, max_pages=max_pages, first_page=first_page)
+    after = _source_file_hash(filepath)
+    if before is not None and before == after:
+        return {**result, "source_hash": before}
+    if result.get("texto"):
+        return {"texto": "", "paginas_processadas": 0, "ocr_aplicado": False, "metodo": "erro_fonte_alterada"}
+    return result
+
+
+def _source_file_hash(filepath: str) -> Optional[str]:
+    """Bind a range extraction to the same bytes later frozen as its proof."""
+    try:
+        with open(filepath, "rb") as stream:
+            return hashlib.file_digest(stream, "sha256").hexdigest()
+    except OSError:
+        return None
+
+
+def _extrair_de_arquivo(filepath: str, max_pages: int, *, first_page: int) -> Dict[str, Any]:
+    if type(first_page) is not int or first_page < 1 or type(max_pages) is not int or max_pages < 1:
+        raise ValueError("first_page and max_pages must be positive integers")
     formato = detectar_formato(filepath)
 
     if formato == 'pdf':
+        if first_page != 1:
+            return extrair_texto_pdf(filepath, max_pages=max_pages, first_page=first_page)
         return extrair_texto_pdf(filepath, max_pages=max_pages)
+
+    if first_page != 1 and formato in ('zip', 'rar', '7z'):
+        raise ValueError("page ranges require an individual PDF, not an archive")
 
     if formato == 'zip':
         return extrair_de_zip(filepath, max_pages=max_pages)
@@ -66,7 +104,7 @@ def extrair_de_arquivo(filepath: str, max_pages: int = 100) -> Dict[str, Any]:
 
     # Fallback: tenta como PDF
     logger.warning(f"Formato desconhecido para {filepath}, tentando como PDF...")
-    return extrair_texto_pdf(filepath, max_pages=max_pages)
+    return extrair_texto_pdf(filepath, max_pages=max_pages, **({"first_page": first_page} if first_page != 1 else {}))
 
 
 def extrair_de_zip(filepath: str, max_pages: int = 100) -> Dict[str, Any]:
@@ -246,7 +284,7 @@ def extrair_de_arquivo_comprimido(filepath: str, formato: str = "rar", max_pages
         "arquivos_no_archive": arquivos_processados,
     }
 
-def extrair_texto_pdf(filepath: str, max_pages: int = 100) -> Dict[str, Any]:
+def extrair_texto_pdf(filepath: str, max_pages: int = 100, *, first_page: int = 1) -> Dict[str, Any]:
     """
     Extrai o conteúdo textual de um arquivo PDF local.
     
@@ -263,6 +301,8 @@ def extrair_texto_pdf(filepath: str, max_pages: int = 100) -> Dict[str, Any]:
     - 'ocr_aplicado': bool indicando se usou OCR
     - 'metodo': 'pdfplumber', 'gcp_vision', ou 'tesseract'
     """
+    if type(first_page) is not int or first_page < 1 or type(max_pages) is not int or max_pages < 1:
+        raise ValueError("first_page and max_pages must be positive integers")
     if not os.path.exists(filepath):
         logger.error(f"Arquivo PDF não encontrado: {filepath}")
         return {"texto": "", "paginas_processadas": 0, "ocr_aplicado": False, "metodo": "erro_arquivo_nao_encontrado"}
@@ -276,12 +316,21 @@ def extrair_texto_pdf(filepath: str, max_pages: int = 100) -> Dict[str, Any]:
         import pdfplumber
         with pdfplumber.open(filepath) as pdf:
             total_paginas = len(pdf.pages)
-            limite = min(total_paginas, max_pages)
+            inicio = first_page - 1
+            fim = min(total_paginas, inicio + max_pages)
+            limite = max(0, fim - inicio)
             
-            for i in range(limite):
+            for i in range(inicio, fim):
                 page = pdf.pages[i]
-                txt = page.extract_text() or ""
-                paginas_texto.append(txt)
+                try:
+                    txt = page.extract_text() or ""
+                    paginas_texto.append(txt)
+                finally:
+                    # pdfplumber/pdfminer cache layout and object graphs on each
+                    # Page.  Keeping every processed page cached until PDF.close()
+                    # makes RSS grow roughly with the whole document.  Release
+                    # those caches as soon as their text has been captured.
+                    page.close()
             
             texto_compilado = "\n".join(paginas_texto).strip()
             
@@ -296,8 +345,9 @@ def extrair_texto_pdf(filepath: str, max_pages: int = 100) -> Dict[str, Any]:
                     "paginas_processadas": limite,
                     "paginas_total": total_paginas,
                     "limite_paginas": max_pages,
+                    "pagina_inicial": first_page,
                     "paginas": [
-                        {"pagina": i + 1, "texto": text}
+                        {"pagina": first_page + i, "texto": text}
                         for i, text in enumerate(paginas_texto)
                     ],
                     "ocr_aplicado": False,
@@ -309,15 +359,15 @@ def extrair_texto_pdf(filepath: str, max_pages: int = 100) -> Dict[str, Any]:
 
     # 2. Se OCR for necessário, tenta GCP Vision primeiro
     if ocr_necessario:
-        gcp_res = _extrair_ocr_gcp_vision(filepath, max_pages=max_pages)
+        gcp_res = _extrair_ocr_gcp_vision(filepath, max_pages=max_pages, first_page=first_page)
         if gcp_res and gcp_res.get("texto"):
-            gcp_res.update(paginas_total=total_paginas, limite_paginas=max_pages)
+            gcp_res.update(paginas_total=total_paginas, limite_paginas=max_pages, pagina_inicial=first_page)
             return gcp_res
         
         # Fallback para Tesseract
-        tess_res = _extrair_ocr_tesseract(filepath, max_pages=max_pages)
+        tess_res = _extrair_ocr_tesseract(filepath, max_pages=max_pages, first_page=first_page)
         if tess_res:
-            tess_res.update(paginas_total=total_paginas, limite_paginas=max_pages)
+            tess_res.update(paginas_total=total_paginas, limite_paginas=max_pages, pagina_inicial=first_page)
             return tess_res
 
     # Se tudo falhar, retorna o texto nativo (mesmo que parcial/vazio)
@@ -326,13 +376,14 @@ def extrair_texto_pdf(filepath: str, max_pages: int = 100) -> Dict[str, Any]:
         "paginas_processadas": len(paginas_texto),
         "paginas_total": total_paginas,
         "limite_paginas": max_pages,
-        "paginas": [{"pagina": i + 1, "texto": text} for i, text in enumerate(paginas_texto)],
+        "pagina_inicial": first_page,
+        "paginas": [{"pagina": first_page + i, "texto": text} for i, text in enumerate(paginas_texto)],
         "ocr_aplicado": False,
         "metodo": "pdfplumber_parcial"
     }
 
 
-def _extrair_ocr_gcp_vision(filepath: str, max_pages: int = 20) -> Optional[Dict[str, Any]]:
+def _extrair_ocr_gcp_vision(filepath: str, max_pages: int = 20, *, first_page: int = 1) -> Optional[Dict[str, Any]]:
     """Tenta realizar OCR via Google Cloud Vision API se credenciais estiverem disponíveis."""
     try:
         from google.cloud import vision
@@ -343,27 +394,31 @@ def _extrair_ocr_gcp_vision(filepath: str, max_pages: int = 20) -> Optional[Dict
 
         client = vision.ImageAnnotatorClient()
         
-        # Converte páginas do PDF para imagens
-        from pdf2image import convert_from_path
-        images = convert_from_path(filepath, first_page=1, last_page=max_pages)
-        
         textos_ocr = []
-        for img in images:
-            import io
-            buf = io.BytesIO()
-            img.save(buf, format="JPEG")
-            content = buf.getvalue()
-            
-            image = vision.Image(content=content)
-            response = client.text_detection(image=image)
-            
-            if response.text_annotations:
-                textos_ocr.append(response.text_annotations[0].description)
+        paginas_texto = []
+        paginas_processadas = 0
+        for images in _iter_pdf_image_batches(filepath, max_pages=max_pages, first_page=first_page):
+            try:
+                for img in images:
+                    with io.BytesIO() as buf:
+                        img.save(buf, format="JPEG")
+                        content = buf.getvalue()
+
+                    image = vision.Image(content=content)
+                    response = client.text_detection(image=image)
+                    paginas_processadas += 1
+
+                    text = response.text_annotations[0].description if response.text_annotations else ""
+                    textos_ocr.append(text)
+                    paginas_texto.append({"pagina": first_page + paginas_processadas - 1, "texto": text})
+            finally:
+                _close_rendered_images(images)
 
         if textos_ocr:
             return {
                 "texto": "\n".join(textos_ocr).strip(),
-                "paginas_processadas": len(images),
+                "paginas_processadas": paginas_processadas,
+                "paginas": paginas_texto,
                 "ocr_aplicado": True,
                 "metodo": "gcp_vision"
             }
@@ -373,22 +428,40 @@ def _extrair_ocr_gcp_vision(filepath: str, max_pages: int = 20) -> Optional[Dict
     return None
 
 
-def _extrair_ocr_tesseract(filepath: str, max_pages: int = 20) -> Optional[Dict[str, Any]]:
+def _extrair_ocr_tesseract(filepath: str, max_pages: int = 20, *, first_page: int = 1) -> Optional[Dict[str, Any]]:
     """Fallback local para OCR usando pytesseract e pdf2image."""
     try:
         import pytesseract
-        from pdf2image import convert_from_path
+        available_languages = set(pytesseract.get_languages(config=""))
+        if "por" in available_languages:
+            ocr_language = "por"
+        elif "eng" in available_languages:
+            ocr_language = "eng"
+            logger.warning(
+                "Tesseract sem dados de idioma português; usando inglês como fallback."
+            )
+        else:
+            logger.error("Tesseract não possui idioma OCR utilizável instalado.")
+            return None
         
-        images = convert_from_path(filepath, first_page=1, last_page=max_pages)
         textos_ocr = []
-        
-        for img in images:
-            txt = pytesseract.image_to_string(img, lang="por")
-            textos_ocr.append(txt)
+        paginas_texto = []
+        paginas_processadas = 0
+
+        for images in _iter_pdf_image_batches(filepath, max_pages=max_pages, first_page=first_page):
+            try:
+                for img in images:
+                    txt = pytesseract.image_to_string(img, lang=ocr_language)
+                    textos_ocr.append(txt)
+                    paginas_texto.append({"pagina": first_page + paginas_processadas, "texto": txt})
+                    paginas_processadas += 1
+            finally:
+                _close_rendered_images(images)
             
         return {
             "texto": "\n".join(textos_ocr).strip(),
-            "paginas_processadas": len(images),
+            "paginas_processadas": paginas_processadas,
+            "paginas": paginas_texto,
             "ocr_aplicado": True,
             "metodo": "tesseract"
         }
@@ -396,3 +469,81 @@ def _extrair_ocr_tesseract(filepath: str, max_pages: int = 20) -> Optional[Dict[
         logger.error(f"Tesseract OCR falhou para {filepath}: {e}")
     
     return None
+
+
+def _iter_pdf_image_batches(filepath: str, *, max_pages: int, first_page: int = 1):
+    """Yield bounded pdf2image batches and stop cleanly at the document EOF."""
+    from pdf2image import convert_from_path
+
+    page_sizes = _pdf_page_sizes_points(filepath, max_pages=max_pages, first_page=first_page)
+
+    stop_page = first_page + max_pages - 1
+    for batch_first_page in range(first_page, stop_page + 1, OCR_RENDER_BATCH_PAGES):
+        last_page = min(batch_first_page + OCR_RENDER_BATCH_PAGES - 1, stop_page)
+        batch_page_sizes = page_sizes[batch_first_page - first_page:last_page - first_page + 1]
+        render_dpi = _bounded_ocr_render_dpi(batch_page_sizes)
+        if render_dpi < OCR_RENDER_DPI:
+            logger.info(
+                "Limitando rasterização OCR de %s para %s DPI nas páginas %s-%s de %s",
+                OCR_RENDER_DPI,
+                render_dpi,
+                batch_first_page,
+                last_page,
+                filepath,
+            )
+        images = convert_from_path(
+            filepath,
+            first_page=batch_first_page,
+            last_page=last_page,
+            dpi=render_dpi,
+        )
+        if not images:
+            break
+        yield images
+        if len(images) < (last_page - batch_first_page + 1):
+            break
+
+
+def _pdf_page_sizes_points(filepath: str, *, max_pages: int, first_page: int = 1) -> List[tuple[float, float]]:
+    """Read page geometry cheaply so OCR raster size can be bounded before Poppler runs."""
+    try:
+        import pdfplumber
+
+        with pdfplumber.open(filepath) as pdf:
+            sizes: List[tuple[float, float]] = []
+            for page in pdf.pages[first_page - 1:first_page - 1 + max_pages]:
+                width = float(getattr(page, "width", 0) or 0)
+                height = float(getattr(page, "height", 0) or 0)
+                if width > 0 and height > 0:
+                    sizes.append((width, height))
+                else:
+                    sizes.append((0.0, 0.0))
+            return sizes
+    except Exception as exc:
+        logger.debug("Não foi possível ler geometria das páginas para limitar OCR: %s", exc)
+        return []
+
+
+def _bounded_ocr_render_dpi(page_sizes: List[tuple[float, float]]) -> int:
+    """Keep normal PDFs at 200 DPI while capping pathological page rasters."""
+    valid_areas = [width * height for width, height in page_sizes if width > 0 and height > 0]
+    if not valid_areas:
+        return OCR_RENDER_DPI
+
+    largest_area_points = max(valid_areas)
+    projected_pixels = largest_area_points * (OCR_RENDER_DPI / 72) ** 2
+    if projected_pixels <= OCR_RENDER_MAX_PIXELS_PER_PAGE:
+        return OCR_RENDER_DPI
+
+    bounded_dpi = int(
+        (OCR_RENDER_MAX_PIXELS_PER_PAGE * 72 * 72 / largest_area_points) ** 0.5
+    )
+    return max(1, min(OCR_RENDER_DPI, bounded_dpi))
+
+
+def _close_rendered_images(images) -> None:
+    """Release PIL raster buffers as soon as an OCR batch is consumed."""
+    for image in images:
+        close = getattr(image, "close", None)
+        if callable(close):
+            close()

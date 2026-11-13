@@ -44,6 +44,38 @@ def test_get_router_for_tier_filtering(test_db, monkeypatch):
     assert len(router_any.models_config) == 3
 
 
+def test_get_router_for_tier_preserves_provider_runtime_config(test_db, monkeypatch):
+    provider = LLMProvider(
+        name="Configured Maestro",
+        model="openrouter/test/model",
+        tier="maestro",
+        priority=1,
+        enabled=True,
+        timeout=77,
+        input_token_limit=12345,
+        output_token_limit=6789,
+        retries=2,
+        max_retries=4,
+        base_backoff_seconds=2.5,
+        api_base="https://example.invalid/v1",
+    )
+    test_db.add(provider)
+    test_db.commit()
+
+    monkeypatch.setattr("app.db.session.SessionLocal", lambda: test_db)
+
+    router = get_router_for_tier("maestro")
+    config = router.models_config[0]
+
+    assert config["timeout"] == 77
+    assert config["input_token_limit"] == 12345
+    assert config["output_token_limit"] == 6789
+    assert config["retries"] == 2
+    assert config["max_retries"] == 4
+    assert config["base_backoff_seconds"] == 2.5
+    assert config["api_base"] == "https://example.invalid/v1"
+
+
 def test_get_router_for_tier_fallback(test_db, monkeypatch):
     # Setup only worker and any providers (no maestro provider)
     p1 = LLMProvider(name="Gemini Flash", model="gemini/gemini-1.5-flash", tier="worker", priority=1, enabled=True)

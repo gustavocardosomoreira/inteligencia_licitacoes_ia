@@ -16,6 +16,7 @@ from app.services.report_service import ReportService
 from app.services.candidate_decision_service import CandidateDecisionService
 from app.services.price_evidence_service import PriceEvidenceService
 from app.db.session import get_db
+from app.workspace_core.referential import ReferentialRevisionService
 
 test_engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool)
 TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=test_engine)
@@ -341,6 +342,18 @@ def test_default_report_omits_new_user_exclusions_but_explicit_sample_can_includ
             "rev-1",
         )
 
+        ws.criterios_json = json.dumps({
+            "entry_reference": {
+                "comparison_scope": "integrated_scope",
+                "unidade": "UN",
+                "quantidade": 1,
+            }
+        })
+        target_key = "rev-1:scope"
+        ReferentialRevisionService(CandidateDecisionService()).confirm_revision(
+            db, ws.id, "rev-1", actor="test",
+        )
+
         evidence = PriceEvidenceService()
         for candidate, value in (
             (kept, 100.0),
@@ -366,17 +379,20 @@ def test_default_report_omits_new_user_exclusions_but_explicit_sample_can_includ
                 referential_revision="rev-1",
                 score=95,
                 rationale="Mesmo objeto e unidade.",
+                reference_target_key=target_key,
             )
 
         report_service = ReportService(price_evidence_service=evidence)
-        default_sample = report_service.compilar_dados_candidatos(db, ws.id)
+        default_sample = report_service.compilar_dados_candidatos(
+            db, ws.id, reference_target_key=target_key,
+        )
         assert [candidate.id for candidate in default_sample["candidatos"]] == [
             kept.id,
             other_candidate.id,
         ]
 
         explicit_sample = report_service.compilar_dados_candidatos(
-            db, ws.id, candidate_ids=[excluded.id]
+            db, ws.id, candidate_ids=[excluded.id], reference_target_key=target_key,
         )
         assert [candidate.id for candidate in explicit_sample["candidatos"]] == [excluded.id]
 
@@ -404,12 +420,22 @@ def test_report_endpoints(mock_sintese_fn):
         # Create dummy workspace & candidates
         ws = Workspace(
             descricao_necessidade="Licenciamento de software antivírus corporativo",
-            criterios_json=json.dumps({"objeto": "antivírus"}),
+            criterios_json=json.dumps({
+                "entry_reference": {
+                    "comparison_scope": "integrated_scope",
+                    "unidade": "UN",
+                    "quantidade": 100,
+                }
+            }),
             status="ready"
         )
         db.add(ws)
         db.commit()
         db.refresh(ws)
+        target_key = "rev-report-test:scope"
+        ReferentialRevisionService(CandidateDecisionService()).confirm_revision(
+            db, ws.id, "rev-report-test", actor="test",
+        )
 
         cand = WorkspaceCandidate(
             workspace_id=ws.id,
@@ -454,12 +480,13 @@ def test_report_endpoints(mock_sintese_fn):
             referential_revision="rev-report-test",
             score=95,
             rationale="Item e unidade compatíveis com a necessidade.",
+            reference_target_key=target_key,
         )
 
         # 1. Test Preview Endpoint
         resp_prev = client.post(
             f"/api/workspace/{ws.id}/relatorio/preview",
-            json={"metrica_referencia": "mediana"}
+            json={"metrica_referencia": "mediana", "reference_target_key": target_key}
         )
         assert resp_prev.status_code == 200
         prev_data = resp_prev.json()
@@ -474,7 +501,8 @@ def test_report_endpoints(mock_sintese_fn):
         # 2. Test Export Excel Endpoint
         resp_excel = client.post(
             f"/api/workspace/{ws.id}/relatorio/export",
-            json={"format": "excel", "metrica_referencia": "mediana"}
+            json={"format": "excel", "metrica_referencia": "mediana",
+                  "reference_target_key": target_key}
         )
         assert resp_excel.status_code == 200
         assert "spreadsheetml" in resp_excel.headers["content-type"]
@@ -483,7 +511,8 @@ def test_report_endpoints(mock_sintese_fn):
         # 3. Test Export PDF Endpoint
         resp_pdf = client.post(
             f"/api/workspace/{ws.id}/relatorio/export",
-            json={"format": "pdf", "metrica_referencia": "mediana"}
+            json={"format": "pdf", "metrica_referencia": "mediana",
+                  "reference_target_key": target_key}
         )
         assert resp_pdf.status_code == 200
         assert resp_pdf.headers["content-type"] == "application/pdf"
@@ -492,7 +521,8 @@ def test_report_endpoints(mock_sintese_fn):
         # 4. Test Export JSON Endpoint
         resp_json = client.post(
             f"/api/workspace/{ws.id}/relatorio/export",
-            json={"format": "json", "metrica_referencia": "mediana"}
+            json={"format": "json", "metrica_referencia": "mediana",
+                  "reference_target_key": target_key}
         )
         assert resp_json.status_code == 200
         assert resp_json.headers["content-type"] == "application/json"

@@ -13,6 +13,7 @@ from langchain_core.messages import BaseMessage, AIMessage
 from langchain_core.outputs import ChatResult, ChatGeneration
 from langchain_core.callbacks.manager import CallbackManagerForLLMRun, AsyncCallbackManagerForLLMRun
 from pydantic import Field
+from litellm.exceptions import Timeout as ProviderTimeout
 
 from app.llm.circuit_breaker import circuit_breaker
 from app.llm.reasoning import displayable_reasoning_parts
@@ -22,6 +23,10 @@ logger = logging.getLogger(__name__)
 # Global concurrency lock to guarantee strictly 1 call at a time for Ollama models
 OLLAMA_LOCK = threading.Lock()
 ASYNC_OLLAMA_LOCK = asyncio.Lock()
+
+
+class LocalCompletionDeadlineExceeded(ProviderTimeout):
+    """The app's wall-clock budget expired, independently of provider health."""
 
 
 def _completion_with_hard_timeout(litellm_module, *, timeout, **kwargs):
@@ -40,7 +45,9 @@ def _completion_with_hard_timeout(litellm_module, *, timeout, **kwargs):
     if timeout_seconds > 0:
         from litellm.timeout import timeout as enforce_timeout
 
-        completion = enforce_timeout(timeout_seconds)(completion)
+        completion = enforce_timeout(
+            timeout_seconds, exception_to_raise=LocalCompletionDeadlineExceeded
+        )(completion)
     return completion(timeout=timeout, **kwargs)
 
 
@@ -466,10 +473,14 @@ class RouterLLM(BaseChatModel):
                 model_params.pop("input_token_limit", None)
                 model_params.pop("output_token_limit", None)
                 model_params.pop("retries", None)
-                max_retries = model_params.pop("max_retries", 3)
-                base_backoff = model_params.pop("base_backoff_seconds", 1.0)
+                configured_max_retries = model_params.pop("max_retries", 3)
+                configured_base_backoff = model_params.pop("base_backoff_seconds", 1.0)
 
                 merged_params = {**model_params, **kwargs}
+                max_retries = int(merged_params.pop("max_retries", configured_max_retries))
+                base_backoff = float(
+                    merged_params.pop("base_backoff_seconds", configured_base_backoff)
+                )
                 merged_params["num_retries"] = 0
                 timeout = merged_params.pop("timeout", 30)
 
@@ -530,6 +541,19 @@ class RouterLLM(BaseChatModel):
                         )
                         return ChatResult(generations=[ChatGeneration(message=ai_message)])
                         
+                    except LocalCompletionDeadlineExceeded as e:
+                        # A local operation deadline is not evidence that the
+                        # shared provider is unavailable to other workloads.
+                        # Provider timeouts and HTTP errors retain their normal
+                        # circuit-breaker policy below.
+                        last_exception = e
+                        self._update_log_entry(
+                            log_id,
+                            status="failed",
+                            error=f"{type(e).__name__}: {str(e)}",
+                            latency=time.time() - start_time,
+                        )
+                        break
                     except RETRYABLE_EXCEPTIONS as e:
                         if retry < max_retries:
                             delay = min(base_backoff * (2 ** min(retry, 6)) + random.uniform(0.0, 0.5), 60.0)
@@ -655,10 +679,14 @@ class RouterLLM(BaseChatModel):
             model_params.pop("input_token_limit", None)
             model_params.pop("output_token_limit", None)
             model_params.pop("retries", None)
-            max_retries = model_params.pop("max_retries", 3)
-            base_backoff = model_params.pop("base_backoff_seconds", 1.0)
+            configured_max_retries = model_params.pop("max_retries", 3)
+            configured_base_backoff = model_params.pop("base_backoff_seconds", 1.0)
 
             merged_params = {**model_params, **kwargs}
+            max_retries = int(merged_params.pop("max_retries", configured_max_retries))
+            base_backoff = float(
+                merged_params.pop("base_backoff_seconds", configured_base_backoff)
+            )
             merged_params["num_retries"] = 0
             timeout = merged_params.pop("timeout", 30)
 

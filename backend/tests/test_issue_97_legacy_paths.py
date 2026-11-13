@@ -10,7 +10,9 @@ from app.db.models import Base
 from app.db.workspace_models import Workspace, WorkspaceCandidate
 from app.domain.agent_contract import AgentInputContext
 from app.domain.tools import create_domain_tools
+from app.services.candidate_decision_service import CandidateDecisionService
 from app.services.maestro_agent import MaestroAgentService
+from app.workspace_core.referential import ReferentialRevisionService
 
 
 def test_domain_tools_do_not_construct_a_legacy_router():
@@ -134,15 +136,19 @@ def test_legacy_report_values_are_not_report_evidence():
         session.add_all([workspace, candidate])
         session.commit()
 
+        referentials = ReferentialRevisionService(CandidateDecisionService())
+        referentials.confirm_revision(session, workspace.id, "rev-1", actor="test")
+
         tools = {
             tool.__name__: tool
             for tool in create_domain_tools(
                 db=session, workspace_id=workspace.id, router_llm=object()
             )
         }
-        report = tools["gerar_relatorio_art23"]()
+        report = tools["gerar_relatorio_art23"](referential_revision="rev-1")
 
         assert report["total_analisados"] == 0
-        assert report["price_evidence"] is None
+        assert report["reference_target_key"] == "rev-1:scope"
+        assert report["price_evidence"]["observations"] == []
     finally:
         session.close()

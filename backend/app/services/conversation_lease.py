@@ -2,7 +2,8 @@
 
 import asyncio
 import contextlib
-from typing import AsyncIterator, Callable, TypeVar
+import logging
+from typing import AsyncIterator, Callable, TypeVar, cast
 import uuid
 
 from sqlalchemy.orm import Session, sessionmaker
@@ -11,6 +12,8 @@ from app.workspace_core import ConversationCases, ExecutionContext
 
 
 T = TypeVar("T")
+logger = logging.getLogger(__name__)
+_background_event_tasks: set[asyncio.Task[None]] = set()
 
 
 class ConversationLeaseBusyError(ValueError):
@@ -104,19 +107,46 @@ def acquire_workspace_lease(
 async def leased_event_stream(
     lease: ConversationLease, events: AsyncIterator[T]
 ) -> AsyncIterator[T]:
-    """Wrap an async event stream with renewal and guaranteed release."""
-    await lease.start()
-    try:
-        async for event in events:
-            yield event
-    finally:
-        # Closing an async generator from the outside does not implicitly
-        # close the generator consumed by ``async for``. The workspace stream
-        # owns turn finalization in that inner generator, so close it before
-        # releasing the lease when a client disconnects mid-response.
+    """Run an event source independently from the lifetime of its SSE subscriber."""
+    queue: asyncio.Queue[tuple[str, object]] = asyncio.Queue()
+    subscriber_active = True
+
+    async def consume_events() -> None:
+        nonlocal subscriber_active
         try:
-            close_events = getattr(events, "aclose", None)
-            if callable(close_events):
-                await close_events()
+            await lease.start()
+            async for event in events:
+                if subscriber_active:
+                    queue.put_nowait(("event", event))
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            if subscriber_active:
+                queue.put_nowait(("error", exc))
+            else:
+                logger.exception("Detached workspace event stream failed after SSE disconnect")
         finally:
-            await lease.close()
+            try:
+                close_events = getattr(events, "aclose", None)
+                if callable(close_events):
+                    await close_events()
+            finally:
+                await lease.close()
+                if subscriber_active:
+                    queue.put_nowait(("done", None))
+
+    task = asyncio.create_task(consume_events())
+    _background_event_tasks.add(task)
+    task.add_done_callback(_background_event_tasks.discard)
+    try:
+        while True:
+            kind, item = await queue.get()
+            if kind == "event":
+                yield cast(T, item)
+            elif kind == "error":
+                raise cast(Exception, item)
+            else:
+                return
+    finally:
+        # The SSE connection observes the turn; it does not own turn lifetime.
+        subscriber_active = False
