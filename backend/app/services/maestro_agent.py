@@ -693,10 +693,10 @@ class WorkspaceAgentRuntime:
             "ler_fonte_referencial",
             "obter_detalhes_candidato",
             "ler_documento",
-            "extrair_tabela_de_precos",
+            "registrar_observacao_preco",
+            "consultar_pesquisa_precos",
             "registrar_comparabilidade_preco",
             "transformar_base_preco",
-            "comparar_candidato",
             "buscar_evidencias_preco",
         }
         if resolved_capability is ResearchCapability.BENCHMARKING:
@@ -776,11 +776,15 @@ class WorkspaceAgentRuntime:
                 "a partir de cobertura parcial. Toda afirmação deve ter origem "
                 "verificável da fonte e do texto; informe página, OCR ou outro locator somente "
                 "quando esse locator tiver sido comprovado pela ferramenta. "
-                "Extraia apenas evidências verificáveis "
-                "com extrair_tabela_de_precos, informando o price_basis explícito "
-                "da fonte e a referential_revision confirmada. Para cada Price Observation "
+                "Consulte consultar_pesquisa_precos para conhecer os alvos confirmados, "
+                "suas descrições/unidades e os observation_ids já persistidos. Interprete "
+                "os trechos devolvidos por ler_documento e registre uma observação por "
+                "chamada de registrar_observacao_preco, usando source_ref e passage_ids "
+                "reais. Informe price_basis explícito da fonte; não há outra LLM na "
+                "operação de registro. Para cada Price Observation "
                 "relevante, decida semanticamente a price_basis_relation e registre-a com "
-                "registrar_comparabilidade_preco. Use same_basis para equivalência comercial; "
+                "registrar_comparabilidade_preco com reference_target_key, score_percent "
+                "0–100, unit_understood e price_basis_relation explícitos. Use same_basis para equivalência comercial; "
                 "derived_from_global somente quando quantidade/período/composição necessários "
                 "estiverem evidenciados; converted_basis quando houver mudança da base comercial; "
                 "unclear quando faltar evidência. Quando a relação exigir aritmética, identifique "
@@ -789,14 +793,15 @@ class WorkspaceAgentRuntime:
                 "preserve evidence_quote e página/trecho da fonte para auditoria. "
                 "converted_basis pode ser proposto e exibido, mas não deve ser tratado como "
                 "admitido em estatística antes do aceite explícito do usuário. Use "
-                "comparar_candidato apenas para a comparação geral do candidato. "
+                "a consulta do estado canônico para reconciliar os preços e a amostra por alvo. "
                 "Não use salvar_analise para estabelecer verdade canônica. Em Benchmarking, "
                 "antes da capacidade possuir seu ledger próprio, retorne apenas síntese "
                 "conversacional, hipóteses e fontes verificáveis, sem inventar Findings canônicos. "
-                "Para a mesma combinação de candidato e "
-                "arquivo, chame extrair_tabela_de_precos no máximo uma vez por "
-                "turno; se o resultado vier vazio, não verificado ou com erro, "
-                "registre a limitação e prossiga sem repetir a extração. Retorne "
+                "Se o registro retornar needs_more_evidence, leia o cabeçalho, outra página "
+                "ou um trecho novo e corrija somente a proposta pendente, preservando as "
+                "observações já registradas. Não preencha unidade ou quantidade ausente "
+                "com UN ou 1. Use source_ref para continuar a leitura sem reextrair o PDF. "
+                "Não repita uma falha sem adquirir informação nova. Retorne "
                 "achados estruturados e limitações; "
                 "não inicie subagentes adicionais."
             ) + focused_instructions,
@@ -977,29 +982,6 @@ class WorkspaceAgentRuntime:
                 raise
             except Exception as exc:
                 raise TrajectoryResumeUnavailable(str(exc)) from exc
-        # Reuse completed extraction results within this turn. Rejecting a
-        # duplicate in AGY's decision hook emits a technical denial as assistant
-        # text and leaves the model without the result it is trying to recover.
-        def reuse_price_extraction(tool):
-            results = {}
-            signature = inspect.signature(tool)
-
-            @functools.wraps(tool)
-            def cached(*args, **kwargs):
-                bound = signature.bind(*args, **kwargs)
-                bound.apply_defaults()
-                key = json.dumps(bound.arguments, sort_keys=True, ensure_ascii=False)
-                if key not in results:
-                    results[key] = copy.deepcopy(tool(*args, **kwargs))
-                return copy.deepcopy(results[key])
-
-            return cached
-
-        tools = [
-            reuse_price_extraction(tool)
-            if getattr(tool, "__name__", None) == "extrair_tabela_de_precos" else tool
-            for tool in tools
-        ]
         local_tool_names = {
             name
             for tool in tools
@@ -2984,103 +2966,3 @@ class MaestroAgentService:
         })
 
         return history
-
-    async def run_candidate_evaluation(
-        self,
-        db: Session,
-        workspace_id: str,
-        candidate_ids: List[int],
-        criterios: Optional[Dict[str, Any]] = None,
-    ) -> Dict[str, Any]:
-        """
-        Run HITL evaluation loop for up to 15 candidates.
-        For each candidate: extract data → compare → generate score.
-        Returns aggregate report when all candidates are evaluated.
-        """
-        from app.services.hitl_aggregate import HITLAggregateStrategy
-
-        if len(candidate_ids) > 15:
-            return {"erro": "Máximo de 15 candidatos por avaliação", "status": "erro"}
-
-        session_factory = self._scoped_session_factory(db)
-        tools = create_scoped_domain_tools(
-            session_factory,
-            workspace_id,
-            router_llm=self.llm,
-            execution_context=ExecutionContext.system(
-                workspace_id,
-                subject="maestro-evaluation",
-                origin=ExecutionOrigin.AGENT_TOOL,
-            ),
-            authorization_policy=self._authorization_policy,
-        )
-        tool_dict = {fn.__name__: fn for fn in tools}
-        comparar_fn = tool_dict.get("comparar_candidato")
-
-        # Evaluate each candidate
-        avaliacoes = []
-        for cid in candidate_ids:
-            try:
-                if comparar_fn:
-                    result = comparar_fn(
-                        candidate_id=cid,
-                        criterios_atuais=criterios,
-                    )
-                    if result.get("status") != "erro":
-                        avaliacoes.append({
-                            "candidate_id": cid,
-                            "title": result.get("candidate_title", f"Candidato {cid}"),
-                            "similaridade": result.get("score", 0),
-                            "conformidade": len(result.get("especificacoes_atendidas", [])) * 10,
-                            "completude": 100 - len(result.get("especificacoes_nao_atendidas", [])) * 10,
-                            "confianca": 0.8 if result.get("score", 0) > 50 else 0.5,
-                            "tipo_objeto": "bem",  # Default; could be extracted from candidate metadata
-                            "especificacoes_atendidas": result.get("especificacoes_atendidas", []),
-                            "especificacoes_nao_atendidas": result.get("especificacoes_nao_atendidas", []),
-                            "justificativa": result.get("justificativa", ""),
-                        })
-            except Exception as e:
-                logger.warning(f"Erro ao avaliar candidato {cid}: {e}")
-                avaliacoes.append({
-                    "candidate_id": cid,
-                    "title": f"Candidato {cid}",
-                    "similaridade": 0,
-                    "conformidade": 0,
-                    "completude": 0,
-                    "confianca": 0.0,
-                    "tipo_objeto": "desconhecido",
-                    "especificacoes_atendidas": [],
-                    "especificacoes_nao_atendidas": [],
-                    "justificativa": f"Erro na avaliação: {e}",
-                })
-
-        # Generate aggregate report
-        strategy = HITLAggregateStrategy(llm=self.llm)
-        report = strategy.calcular_agregado(avaliacoes, criterios=criterios)
-
-        return {
-            "status": "sucesso",
-            "total_avaliados": report.total_avaliados,
-            "ranking": [
-                {
-                    "candidate_id": r.candidate_id,
-                    "title": r.title,
-                    "score": r.score_sintetico,
-                    "similaridade": r.similaridade_score,
-                    "conformidade": r.conformidade_score,
-                    "especificacoes_atendidas": r.especificacoes_atendidas,
-                    "especificacoes_nao_atendidas": r.especificacoes_nao_atendidas,
-                }
-                for r in report.ranking
-            ],
-            "especificacoes_comuns": report.especificacoes_comuns,
-            "outliers": report.outliers,
-            "alertas": report.alertas,
-            "resumo_executivo": report.resumo_executivo,
-            "recomendacao": {
-                "candidate_id": report.recomendacao.candidate_id,
-                "title": report.recomendacao.title,
-                "score": report.recomendacao.score,
-                "justificativa": report.recomendacao.justificativa,
-            } if report.recomendacao else None,
-        }

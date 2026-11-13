@@ -10,8 +10,10 @@ from sqlalchemy.pool import StaticPool
 
 from app.db.models import Base
 from app.db.workspace_models import Workspace, WorkspaceCandidate
+from app.services.candidate_decision_service import CandidateDecisionService
 from app.services.price_evidence_service import PriceEvidenceService
 from app.services.report_service import ReportService
+from app.workspace_core.referential import ReferentialRevisionService
 
 
 TEST_ENGINE = create_engine(
@@ -81,6 +83,20 @@ def record(
         verification_state=verification,
         admission_operation_id=operation_id,
     )
+
+
+def confirm_integrated_scope(db, workspace, revision: str) -> str:
+    workspace.criterios_json = json.dumps({
+        "entry_reference": {
+            "comparison_scope": "integrated_scope",
+            "unidade": "UN",
+            "quantidade": 1,
+        }
+    })
+    ReferentialRevisionService(CandidateDecisionService()).confirm_revision(
+        db, workspace.id, revision, actor="test",
+    )
+    return f"{revision}:scope"
 
 
 def test_observation_is_item_level_and_does_not_use_candidate_estimate(db):
@@ -993,6 +1009,7 @@ def test_report_adapter_uses_only_revisioned_observations_and_keeps_partial_visi
         report_service.compilar_dados_candidatos(session, workspace.id)
 
     service = PriceEvidenceService()
+    target_key = confirm_integrated_scope(session, workspace, "rev-1")
     direct = record(service, session, workspace, candidates[0], source="authority-direct")
     partial = record(service, session, workspace, candidates[1], source="authority-partial")
     service.assess_comparability(
@@ -1002,6 +1019,7 @@ def test_report_adapter_uses_only_revisioned_observations_and_keeps_partial_visi
         referential_revision="rev-1",
         score=90,
         rationale="Fonte homologada e unidade conferida.",
+        reference_target_key=target_key,
     )
     service.assess_comparability(
         session,
@@ -1010,10 +1028,12 @@ def test_report_adapter_uses_only_revisioned_observations_and_keeps_partial_visi
         referential_revision="rev-1",
         score=65,
         rationale="Pequena divergência documentada.",
+        reference_target_key=target_key,
     )
 
     compiled = report_service.compilar_dados_candidatos(
-        session, workspace.id, referential_revision="rev-1"
+        session, workspace.id, referential_revision="rev-1",
+        reference_target_key=target_key,
     )
     assert "valores_para_estatistica" not in compiled
     assert compiled["price_evidence"]["primary_values"] == [4500.0]
@@ -1024,6 +1044,7 @@ def test_report_adapter_uses_only_revisioned_observations_and_keeps_partial_visi
 def test_report_adapter_preserves_distinct_source_primary_sample_after_candidate_filter(db):
     session, workspace, candidates = db
     service = PriceEvidenceService()
+    target_key = confirm_integrated_scope(session, workspace, "rev-shared-source")
     first = record(
         service,
         session,
@@ -1048,6 +1069,7 @@ def test_report_adapter_preserves_distinct_source_primary_sample_after_candidate
             referential_revision="rev-shared-source",
             score=95,
             rationale="Mesma fonte, itens distintos; apenas uma observação pode compor a amostra.",
+            reference_target_key=target_key,
         )
 
     compiled = ReportService().compilar_dados_candidatos(
@@ -1055,6 +1077,7 @@ def test_report_adapter_preserves_distinct_source_primary_sample_after_candidate
         workspace.id,
         candidate_ids=[candidates[0].id, candidates[1].id],
         referential_revision="rev-shared-source",
+        reference_target_key=target_key,
     )
 
     assert compiled["price_evidence"]["collection"]["direct_observations"] == 1

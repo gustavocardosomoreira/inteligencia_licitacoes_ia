@@ -10,6 +10,16 @@ export function ReportModal() {
     setReportModalOpen,
     isFetchingReportPreview,
     reportPreviewData,
+    reportPreviewRequest,
+    reportPreviewError,
+    reportExportError,
+    reportTargets,
+    reportTargetsWorkspaceId,
+    reportTargetsError,
+    isFetchingReportTargets,
+    fetchReportTargets,
+    invalidateReportPreview,
+    clearReportState,
     fetchReportPreview,
     exportReport
   } = useWorkspaceStore();
@@ -17,19 +27,20 @@ export function ReportModal() {
   const [selectedIds, setSelectedIds] = useState([]);
   const [metricaRef, setMetricaRef] = useState('mediana');
   const [observacoes, setObservacoes] = useState('');
-  const [researchQuantity, setResearchQuantity] = useState('');
+  const [targetSelection, setTargetSelection] = useState(null);
   const [isExporting, setIsExporting] = useState(false);
   const [isClosing, setIsClosing] = useState(false);
   const isClosingRef = useRef(false);
   const handleClose = useCallback(() => {
     if (isClosingRef.current) return;
+    clearReportState();
     if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
       setReportModalOpen(false);
       return;
     }
     isClosingRef.current = true;
     setIsClosing(true);
-  }, [setReportModalOpen]);
+  }, [setReportModalOpen, clearReportState]);
   useEffect(() => {
     if (!isClosing) return undefined;
     if (!isReportModalOpen) {
@@ -46,6 +57,21 @@ export function ReportModal() {
   }, [isClosing, isReportModalOpen, setReportModalOpen]);
   const dialogRef = useDialogFocusTrap(isReportModalOpen, handleClose);
 
+  const workspaceId = currentWorkspace?.id;
+  const targetsReady = reportTargetsWorkspaceId === workspaceId;
+  const availableTargets = targetsReady ? reportTargets.filter(target => target.included) : [];
+  const selectedTarget = availableTargets.find(target => (
+    targetSelection?.workspaceId === workspaceId && target.key === targetSelection.key
+  )) || availableTargets[0] || null;
+
+  useEffect(() => {
+    if (!isReportModalOpen || !workspaceId) return undefined;
+    setTargetSelection(null);
+    setIsExporting(false);
+    fetchReportTargets();
+    return () => clearReportState();
+  }, [isReportModalOpen, workspaceId, fetchReportTargets, clearReportState]);
+
   // Exclusions are a reversible user decision. Machine triage remains
   // advisory and must not silently remove candidates from the default sample.
   useEffect(() => {
@@ -59,18 +85,16 @@ export function ReportModal() {
 
   // Recarrega a prévia quando os selecionados ou a métrica mudam
   useEffect(() => {
-    if (isReportModalOpen && currentWorkspace) {
-      const parsedQuantity = Number(researchQuantity);
+    if (isReportModalOpen && !isClosing && workspaceId && selectedTarget) {
       fetchReportPreview(
         selectedIds,
         metricaRef,
         observacoes,
-        researchQuantity !== '' && Number.isFinite(parsedQuantity) && parsedQuantity > 0
-          ? parsedQuantity
-          : null
+        selectedTarget.key
       );
     }
-  }, [isReportModalOpen, selectedIds, metricaRef, researchQuantity]);
+  }, [isReportModalOpen, isClosing, workspaceId, selectedTarget?.key, selectedIds,
+    metricaRef, observacoes, fetchReportPreview]);
 
   if (!isReportModalOpen) return null;
 
@@ -89,29 +113,29 @@ export function ReportModal() {
   };
 
   const handleExport = async (format) => {
+    if (!canExport) return;
     setIsExporting(true);
-    const parsedQuantity = Number(researchQuantity);
-    await exportReport(
-      selectedIds,
-      metricaRef,
-      observacoes,
-      format,
-      researchQuantity !== '' && Number.isFinite(parsedQuantity) && parsedQuantity > 0
-        ? parsedQuantity
-        : null
-    );
-    setIsExporting(false);
+    try {
+      await exportReport(selectedIds, metricaRef, observacoes, format, selectedTarget.key);
+    } finally {
+      setIsExporting(false);
+    }
   };
 
-  const stats = reportPreviewData?.estatisticas || {
-    quantidade_amostras: 0,
-    media: 0,
-    mediana: 0,
-    percentil_25: 0,
-    percentil_75: 0,
-    desvio_padrao: 0,
-    referencia_recomendada: 0
-  };
+  // Match the rendered form as well as the server response. This also hides the
+  // old sample during the render before the next request effect starts.
+  const request = reportPreviewRequest;
+  const previewIsCurrent = selectedTarget && request?.workspaceId === workspaceId
+    && request.body.reference_target_key === selectedTarget.key
+    && reportPreviewData?.reference_target_key === selectedTarget.key
+    && request.body.metrica_referencia === metricaRef
+    && request.body.observacoes_usuario === observacoes
+    && JSON.stringify(request.body.candidate_ids) === JSON.stringify(selectedIds);
+  const previewData = previewIsCurrent ? reportPreviewData : null;
+  const stats = previewData?.estatisticas || {};
+  const targetsLoading = isFetchingReportTargets || (!targetsReady && !reportTargetsError);
+  const canExport = Boolean(previewData && !isFetchingReportPreview
+    && !reportPreviewError && !reportTargetsError && !isExporting && !isClosing && selectedIds.length);
 
   return (
     <div className={`fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-sm p-4 overflow-y-auto report-modal-overlay${isClosing ? ' is-closing' : ''}`}>
@@ -147,11 +171,53 @@ export function ReportModal() {
           
           {/* Quadro Sintético de Estatísticas Art. 23 */}
           <div>
+            <div className="mb-4 space-y-2">
+              <label htmlFor="report-research-target" className="block text-xs font-bold text-slate-700 uppercase">
+                Alvo da pesquisa
+              </label>
+              <select
+                id="report-research-target"
+                value={selectedTarget?.key || ''}
+                disabled={targetsLoading || !availableTargets.length || isExporting}
+                onChange={event => {
+                  invalidateReportPreview();
+                  setTargetSelection({ workspaceId, key: event.target.value });
+                }}
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+              >
+                {!availableTargets.length && <option value="">Selecione um alvo confirmado</option>}
+                {targetsReady && reportTargets.map(target => (
+                  <option key={target.key} value={target.key} disabled={!target.included}>
+                    {target.description || target.key}{!target.included ? ' (fora da pesquisa)' : ''}
+                  </option>
+                ))}
+              </select>
+              {selectedTarget && (
+                <p className="text-xs text-slate-600">Unidade do alvo: {selectedTarget.unit || 'não informada'}</p>
+              )}
+            </div>
             <h3 className="text-sm font-bold text-slate-700 uppercase tracking-wider mb-3 flex items-center gap-2">
               Quadro Estatístico Apurado
             </h3>
             
-            {isFetchingReportPreview ? (
+            {reportTargetsError ? (
+              <div role="alert" className="p-3 rounded-xl bg-red-50 text-sm text-red-800">
+                {reportTargetsError}
+                <button onClick={fetchReportTargets} className="ml-3 underline">Tentar novamente</button>
+              </div>
+            ) : targetsLoading ? (
+              <p role="status">Carregando alvos confirmados da pesquisa...</p>
+            ) : !selectedTarget ? (
+              <p role="status">Nenhum alvo confirmado está incluído na pesquisa.</p>
+            ) : reportPreviewError ? (
+              <div role="alert" className="p-3 rounded-xl bg-red-50 text-sm text-red-800">
+                {reportPreviewError}
+                <button
+                  onClick={() => fetchReportPreview(selectedIds, metricaRef, observacoes, selectedTarget.key)}
+                  className="ml-3 underline"
+                >Tentar novamente</button>
+              </div>
+            ) : isFetchingReportPreview || !previewData ? (
               <div className="p-8 text-center bg-slate-50 rounded-xl border border-slate-200 text-slate-500 animate-pulse">
                 Calculando estatísticas e sintetizando dados da amostra...
               </div>
@@ -185,6 +251,18 @@ export function ReportModal() {
               </div>
             )}
 
+            {previewData?.collection && (
+              <div role="status" className="mt-3 p-3 rounded-xl border border-amber-200 bg-amber-50 text-xs text-slate-800">
+                <p className="font-semibold">
+                  {previewData.collection.below_minimum ? 'Amostra insuficiente'
+                    : previewData.collection.limitation_required ? 'Mínimo atingido com limitação'
+                      : previewData.collection.target_met ? 'Meta de coleta atingida' : 'Coleta em andamento'}
+                </p>
+                <p>{previewData.collection.direct_observations} observações de fontes distintas · Mínimo: {previewData.collection.minimum_direct_observations} · Meta: {previewData.collection.target_direct_observations}</p>
+                {previewData.limitation && <p>{previewData.limitation}</p>}
+              </div>
+            )}
+
             {/* Seleção de Métrica de Referência */}
             <div className="mt-4 bg-slate-50 p-4 rounded-xl border border-slate-200 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 report-metric-row">
               <span className="text-xs font-bold text-slate-700 uppercase">Preço de Referência Escolhido:</span>
@@ -198,7 +276,7 @@ export function ReportModal() {
                     onChange={() => setMetricaRef('mediana')}
                     className="accent-teal-600 w-4 h-4"
                   />
-                  <span>Mediana (Recomendada Art. 23)</span>
+                  <span>Mediana</span>
                 </label>
 
                 <label className="flex items-center gap-2 cursor-pointer">
@@ -216,23 +294,16 @@ export function ReportModal() {
             </div>
 
             <div className="mt-3 bg-slate-50 p-4 rounded-xl border border-slate-200 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
-              <label htmlFor="report-research-quantity" className="text-xs font-bold text-slate-700 uppercase">
-                Quantidade requerida da pesquisa
-              </label>
+              <span className="text-xs font-bold text-slate-700 uppercase">
+                Quantidade confirmada no Referencial
+              </span>
               <div className="flex items-center gap-3">
-                <input
-                  id="report-research-quantity"
-                  type="number"
-                  min="0.000001"
-                  step="any"
-                  value={researchQuantity}
-                  onChange={(e) => setResearchQuantity(e.target.value)}
-                  placeholder="Ex.: 100"
-                  className="w-32 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-right"
-                />
-                {reportPreviewData?.estimated_total != null && (
+                <span className="text-sm font-semibold text-slate-800">
+                  {selectedTarget?.quantity != null ? selectedTarget.quantity : 'não informada'}
+                </span>
+                {previewData?.estimated_total != null && (
                   <span className="text-xs font-semibold text-slate-700">
-                    Total estimado: R$ {Number(reportPreviewData.estimated_total).toLocaleString('pt-BR', {
+                    Total estimado: R$ {Number(previewData.estimated_total).toLocaleString('pt-BR', {
                       minimumFractionDigits: 2,
                       maximumFractionDigits: 2
                     })}
@@ -319,14 +390,14 @@ export function ReportModal() {
           </div>
 
           {/* Prévia da Síntese Executiva / Parecer */}
-          {reportPreviewData && (
+          {previewData && (
             <div className="space-y-3">
               <div>
                 <h4 className="text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">
                   📝 Síntese Executiva Gerada pelo Maestro LLM
                 </h4>
                 <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-700 leading-relaxed max-h-32 overflow-y-auto">
-                  {reportPreviewData.sintese_executiva}
+                  {previewData.sintese_executiva}
                 </div>
               </div>
 
@@ -335,7 +406,7 @@ export function ReportModal() {
                   ⚖️ Parecer Técnico Auditável (Art. 23)
                 </h4>
                 <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-700 leading-relaxed max-h-32 overflow-y-auto">
-                  {reportPreviewData.parecer_tecnico_auditavel}
+                  {previewData.parecer_tecnico_auditavel}
                 </div>
               </div>
             </div>
@@ -353,6 +424,7 @@ export function ReportModal() {
               className="w-full text-xs p-3 border border-slate-200 rounded-xl focus:ring-2 focus:ring-teal-500 focus:border-transparent outline-none resize-none h-20"
             />
           </div>
+          {reportExportError && <p role="alert" className="text-sm text-red-800">{reportExportError}</p>}
         </div>
 
         {/* Modal Footer / Download Actions */}
@@ -366,7 +438,7 @@ export function ReportModal() {
 
           <div className="flex flex-wrap items-center gap-2 report-modal-actions">
             <button
-              disabled={isExporting || selectedIds.length === 0}
+              disabled={!canExport}
               onClick={() => handleExport('json')}
               className="px-3 py-2 text-xs font-bold text-slate-700 bg-white border border-slate-300 rounded-xl hover:bg-slate-100 disabled:opacity-50 transition-colors flex items-center gap-1.5"
             >
@@ -374,7 +446,7 @@ export function ReportModal() {
             </button>
 
             <button
-              disabled={isExporting || selectedIds.length === 0}
+              disabled={!canExport}
               onClick={() => handleExport('pdf')}
               className="px-3 py-2 text-xs font-bold text-red-700 bg-red-50 border border-red-200 rounded-xl hover:bg-red-100 disabled:opacity-50 transition-colors flex items-center gap-1.5"
             >
@@ -382,7 +454,7 @@ export function ReportModal() {
             </button>
 
             <button
-              disabled={isExporting || selectedIds.length === 0}
+              disabled={!canExport}
               onClick={() => handleExport('excel')}
               className="px-4 py-2 text-xs font-bold text-white bg-emerald-700 hover:bg-emerald-800 rounded-xl shadow-sm disabled:opacity-50 transition-colors flex items-center gap-2"
             >

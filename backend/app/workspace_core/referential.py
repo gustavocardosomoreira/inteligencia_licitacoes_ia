@@ -63,6 +63,70 @@ class ReferentialRevisionService:
             .first()
         )
 
+    def targets(
+        self, db: Session, workspace_id: str, revision: str
+    ) -> list[dict]:
+        """Describe targets from the immutable confirmed Home snapshot.
+
+        Keys use row positions within this revision, never source item keys or
+        descriptions. Equal descriptions and excluded rows retain their places.
+        ``entry_reference.comparison_scope = integrated_scope`` is the explicit
+        confirmed opt-in for comparing the whole object. No semantic grouping
+        is inferred from descriptions, quantities, or procurement categories.
+        """
+        snapshot = self.get_revision(db, workspace_id, revision)
+        if snapshot is None:
+            raise ValueError(f"Referential revision {revision} não encontrada no workspace")
+        criteria = self._criteria_payload(snapshot.criterios_json)
+        criteria = criteria if isinstance(criteria, dict) else {}
+        reference = criteria.get("entry_reference") or {}
+        items = reference.get("itens") or []
+        targets = []
+        for index, item in enumerate(items, start=1):
+            description = item.get("descricao") or ""
+            # Older confirmed Home rows kept the technical specification apart.
+            specification = item.get("especificacao")
+            if specification:
+                description = f"{description}\n\n{specification}"
+            targets.append({
+                "key": f"{revision}:item:{index}",
+                "description": description,
+                "unit": item.get("unidade"),
+                "quantity": item.get("quantidade"),
+                "kind": "item",
+                "included": bool(item.get("incluir_na_pesquisa", item.get("pesquisar", True))),
+                "numero": item.get("numero"),
+            })
+        if not items or reference.get("comparison_scope") == "integrated_scope":
+            scope = {
+                "key": f"{revision}:scope",
+                "description": snapshot.descricao_necessidade,
+                "unit": reference.get("unidade"),
+                "quantity": reference.get("quantidade"),
+                "kind": "integrated_scope",
+                "included": bool(reference.get("incluir_na_pesquisa", reference.get("pesquisar", True)))
+                and (not targets or any(target["included"] for target in targets)),
+                "numero": reference.get("numero"),
+            }
+            if targets:
+                scope["items"] = targets
+            return [scope]
+        return targets
+
+    def require_target(
+        self, db: Session, workspace_id: str, revision: str, key: str
+    ) -> dict:
+        """Resolve an exact participating target without inferring a new one."""
+        target = next(
+            (target for target in self.targets(db, workspace_id, revision) if target["key"] == key),
+            None,
+        )
+        if target is None:
+            raise ValueError(f"reference_target_key {key} não pertence à revisão {revision}")
+        if not target["included"]:
+            raise ValueError(f"Alvo {key} não está incluído na pesquisa")
+        return target
+
     def _next_sequence(self, db: Session, workspace_id: str) -> int:
         current = (
             db.query(func.max(ResearchReferentialRevision.sequence))

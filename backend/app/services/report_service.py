@@ -4,6 +4,7 @@ import json
 import logging
 from datetime import datetime
 from typing import List, Dict, Any, Optional
+from xml.sax.saxutils import escape
 
 from sqlalchemy.orm import Session
 from openpyxl import Workbook
@@ -24,6 +25,8 @@ from app.services.price_evidence_service import (
     PRICE_METHODOLOGICAL_GROUP_LABELS,
     PriceEvidenceService,
 )
+from app.workspace_core.referential import ReferentialRevisionService
+from app.price_research.search_state import PriceSearchState
 
 logger = logging.getLogger(__name__)
 
@@ -52,6 +55,7 @@ class ReportService:
         objective_referential_revision: Optional[str] = None,
         evidence_metric: Optional[str] = None,
         research_quantity: Optional[float] = None,
+        reference_target_key: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Busca os candidatos do workspace e compila itens e citações/evidências.
@@ -68,6 +72,11 @@ class ReportService:
             frozen_price_report = self.price_evidence_service.get_frozen_sample(
                 db, workspace_id, frozen_report_id
             )
+            if (
+                reference_target_key is not None
+                and frozen_price_report.get("reference_target_key") != reference_target_key
+            ):
+                raise ValueError("reference_target_key não corresponde à amostra congelada")
             referential_revision = (
                 referential_revision or frozen_price_report["referential_revision"]
             )
@@ -110,6 +119,12 @@ class ReportService:
                 raise ValueError(
                     "Relatório congelado sem projeção estatística completa não é suportado"
                 )
+            frozen_key = frozen_price_report.get("reference_target_key")
+            if frozen_key is not None:
+                target = ReferentialRevisionService(self.decision_service).require_target(
+                    db, workspace_id, frozen_price_report["referential_revision"], frozen_key
+                )
+                evidence_projection = {**evidence_projection, "reference_target": target}
             return self._compile_price_evidence_report(
                 candidatos,
                 evidence_projection,
@@ -118,8 +133,21 @@ class ReportService:
 
         if not revision:
             raise ValueError("Relatório de preços exige uma revisão referencial ativa")
-        if not observations:
-            raise ValueError("Relatório de preços exige observações de preço revisionadas")
+        if reference_target_key is None:
+            raise ValueError("Relatório atual exige reference_target_key confirmado")
+
+        target = ReferentialRevisionService(self.decision_service).require_target(
+            db, workspace_id, revision, reference_target_key
+        )
+        if not target.get("included", True):
+            raise ValueError("O alvo não participa da pesquisa confirmada")
+        # Current reports derive policy state exclusively from persisted domain
+        # state. Caller-provided fallbacks/quantities are compatibility inputs,
+        # never authority.
+        research_quantity = target.get("quantity")
+        homologated_search_exhausted = PriceSearchState.homologated_exhausted(
+            db, workspace_id, revision, reference_target_key
+        )
 
         evidence_projection = self.price_evidence_service.report_projection(
             db,
@@ -132,7 +160,9 @@ class ReportService:
             metric=evidence_metric,
             candidate_ids=allowed_candidates,
             research_quantity=research_quantity,
+            reference_target_key=reference_target_key,
         )
+        evidence_projection["reference_target"] = target
         return self._compile_price_evidence_report(
             candidatos,
             evidence_projection,
@@ -199,6 +229,7 @@ class ReportService:
                 "price_basis": observation.get("price_basis"),
                 "price_origin": observation.get("price_origin"),
                 "referential_revision": assessment.get("referential_revision"),
+                "reference_target_key": assessment.get("reference_target_key"),
                 "verification_state": observation.get("verification_state"),
                 "evidence_status": assessment.get("comparability_status", "unassessed"),
                 "report_visibility": assessment.get("report_visibility", "hidden"),
@@ -240,6 +271,7 @@ class ReportService:
                     "candidate_id": candidate_id,
                     "observation_id": item_row["observation_id"],
                     "source_identity": observation.get("source_identity"),
+                    "reference_target_key": assessment.get("reference_target_key"),
                     "numero_controle_pncp": item_row["numero_controle_pncp"],
                     "orgao_nome": item_row["orgao_nome"],
                     "uf": item_row["uf"],
@@ -295,6 +327,11 @@ class ReportService:
         """
         Executa o Maestro LLM para produzir a síntese executiva e o parecer técnico auditável.
         """
+        factual = self._factual_narrative(descricao_necessidade, estatisticas, limitation)
+        # A limited working sample has a factual outcome, never an automatic
+        # approval from prose. Its table is useful even without remote synthesis.
+        if limitation:
+            return factual
         prompt_skill = _load_skill_prompt("gerar_relatorio")
         if not prompt_skill:
             prompt_skill = "Você é o Orquestrador de Pesquisa de Mercado (Art. 23, Lei 14.133/2021)."
@@ -371,7 +408,7 @@ class ReportService:
 # TAREFA
 Responda ESTRITAMENTE em formato JSON com as chaves:
 1. "sintese_executiva": texto resumido (2-3 parágrafos) apresentando a pesquisa e a amplitude da amostragem.
-2. "parecer_tecnico_auditavel": parecer fundamentado aprovando o valor de referência adotado perante o Art. 23 da Lei 14.133/2021, justificando a aceitação das amostragens e atestando a exequibilidade.
+2. "parecer_tecnico_auditavel": descrição factual do cálculo e de suas limitações. Não aprove a pesquisa, ateste exequibilidade ou ofereça garantias jurídicas/orçamentárias. A validação técnica depende de revisão humana.
 3. "boas_praticas_alertas": lista de strings contendo 3 a 5 recomendações práticas ou alertas de risco (ex: variação de preços entre UFs, regimes de execução).
 """
 
@@ -392,22 +429,51 @@ Responda ESTRITAMENTE em formato JSON com as chaves:
                 clean_str = "\n".join(lines).strip()
 
             parsed = json.loads(clean_str)
+            if not isinstance(parsed, dict):
+                raise ValueError("síntese auxiliar deve ser um objeto JSON")
+
+            executive_summary = parsed.get("sintese_executiva")
+            if not isinstance(executive_summary, str) or not executive_summary.strip():
+                executive_summary = factual["sintese_executiva"]
+
+            alerts = parsed.get("boas_praticas_alertas")
+            if not isinstance(alerts, list) or not all(
+                isinstance(item, str) and item.strip() for item in alerts
+            ):
+                alerts = factual["boas_praticas_alertas"]
             return {
-                "sintese_executiva": parsed.get("sintese_executiva", "Síntese não gerada."),
-                "parecer_tecnico_auditavel": parsed.get("parecer_tecnico_auditavel", "Parecer não gerado."),
-                "boas_praticas_alertas": parsed.get("boas_praticas_alertas", ["Pesquisa realizada conforme Art. 23 da Lei 14.133/2021."])
+                "sintese_executiva": executive_summary,
+                "parecer_tecnico_auditavel": factual["parecer_tecnico_auditavel"],
+                "boas_praticas_alertas": alerts,
             }
         except Exception as e:
             logger.warning(f"Erro ao chamar LLM para parecer do relatório: {e}. Usando texto determinístico fallback.")
-            med_fmt = f"R$ {estatisticas.get('referencia_recomendada'):,.2f}"
-            return {
-                "sintese_executiva": f"Pesquisa de mercado consolidada para o objeto '{descricao_necessidade}'. A amostra compreende {estatisticas.get('quantidade_amostras')} contratações válidas no PNCP e Atas RP.",
-                "parecer_tecnico_auditavel": f"Com base no Art. 23 da Lei 14.133/2021, o valor de referência estimado de {med_fmt} ({estatisticas.get('metrica_referencia', 'mediana').upper()}) reflete a justa medida praticada pela Administração Pública, garantindo exequibilidade e segurança orçamentária.",
-                "boas_praticas_alertas": [
-                    "Acompanhar eventuais atualizações de preços em registros de atas públicas.",
-                    "Certificar o enquadramento fiscal e de encargos trabalhistas dos fornecedores da região."
-                ]
-            }
+            return factual
+
+    @staticmethod
+    def _factual_narrative(
+        description: str, statistics: Dict[str, Any], limitation: Optional[str],
+    ) -> Dict[str, Any]:
+        count = statistics.get("quantidade_amostras", 0)
+        value = float(statistics.get("referencia_recomendada") or 0)
+        metric = statistics.get("metrica_referencia", "mediana")
+        status = limitation or "A meta de coleta é avaliada no quadro de acompanhamento da amostra."
+        return {
+            "sintese_executiva": (
+                f"Relatório de trabalho para '{description}', com {count} observações na "
+                f"estatística primária. {status}"
+            ),
+            "parecer_tecnico_auditavel": (
+                f"O cálculo unitário da amostra resulta em R$ {value:,.2f} ({metric}). "
+                f"{status} O valor calculado é uma referência de trabalho sujeita à revisão "
+                "técnica das fontes, bases comerciais e limitações registradas. "
+                "A validação da pesquisa e da adequação ao caso cabe ao responsável."
+            ),
+            "boas_praticas_alertas": [
+                status,
+                "Conferir as fontes, exclusões e transformações antes de adotar a referência.",
+            ],
+        }
 
     async def obter_dados_relatorio_consolidado(
         self,
@@ -423,6 +489,7 @@ Responda ESTRITAMENTE em formato JSON com as chaves:
         objective_threshold: Optional[float] = None,
         objective_referential_revision: Optional[str] = None,
         research_quantity: Optional[float] = None,
+        reference_target_key: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Compila todos os dados, realiza os cálculos determinísticos e obtém a análise do Maestro LLM.
@@ -447,8 +514,12 @@ Responda ESTRITAMENTE em formato JSON com as chaves:
             # selection.
             evidence_metric=metrica_ref if objective == "neutral" else None,
             research_quantity=research_quantity,
+            reference_target_key=reference_target_key,
         )
         price_projection = dados_compilados.get("price_evidence") or {}
+        target = price_projection.get("reference_target")
+        if target is not None:
+            descricao_necessidade = target["description"]
         estatisticas = price_projection.get("primary_statistics")
         if not estatisticas:
             raise ValueError(
@@ -460,35 +531,53 @@ Responda ESTRITAMENTE em formato JSON com as chaves:
         if db.in_transaction():
             db.rollback()
 
-        sintese_llm = await self.gerar_sintese_maestro(
-            descricao_necessidade=descricao_necessidade,
-            estatisticas=estatisticas,
-            itens_tabela=dados_compilados["itens_tabela"],
-            evidencias=dados_compilados["evidencias_citacoes"],
-            observacoes_usuario=observacoes_usuario,
-            objective=(dados_compilados.get("price_evidence") or {}).get(
-                "objective", objective
-            ),
-            objective_threshold=(dados_compilados.get("price_evidence") or {}).get(
-                "objective_threshold", objective_threshold
-            ),
-            sensitivity_analysis=(dados_compilados.get("price_evidence") or {}).get(
-                "sensitivity_analysis"
-            ),
-            limitation=(dados_compilados.get("price_evidence") or {}).get("limitation"),
-            research_quantity=price_projection.get("research_quantity"),
-            estimated_total=price_projection.get("estimated_total"),
+        try:
+            sintese_llm = await self.gerar_sintese_maestro(
+                descricao_necessidade=descricao_necessidade,
+                estatisticas=estatisticas,
+                itens_tabela=dados_compilados["itens_tabela"],
+                evidencias=dados_compilados["evidencias_citacoes"],
+                observacoes_usuario=observacoes_usuario,
+                objective=price_projection.get("objective", objective),
+                objective_threshold=price_projection.get("objective_threshold", objective_threshold),
+                sensitivity_analysis=price_projection.get("sensitivity_analysis"),
+                limitation=price_projection.get("limitation"),
+                research_quantity=price_projection.get("research_quantity"),
+                estimated_total=price_projection.get("estimated_total"),
+            )
+        except Exception as exc:
+            logger.warning("Síntese auxiliar indisponível: %s", exc)
+            sintese_llm = self._factual_narrative(
+                descricao_necessidade, estatisticas, price_projection.get("limitation")
+            )
+
+        collection = price_projection.get("collection") or {}
+        research_result = (
+            "insufficient_sample" if collection.get("below_minimum") or collection.get("minimum_met") is False
+            else "minimum_with_limitation" if collection.get("limitation_required") or price_projection.get("limitation")
+            else "target_met" if collection.get("target_met")
+            else "in_progress"
         )
+        # A caller-supplied auxiliary narrative cannot change the canonical
+        # collection outcome, even when a different synthesis adapter is used.
+        factual = self._factual_narrative(descricao_necessidade, estatisticas, price_projection.get("limitation"))
+        if research_result in {"insufficient_sample", "minimum_with_limitation"}:
+            sintese_llm = factual
 
         relatorio_payload = {
             "workspace_id": workspace_id,
             "descricao_necessidade": descricao_necessidade,
             "data_geracao": datetime.utcnow().strftime("%d/%m/%Y %H:%M:%S"),
             "estatisticas": estatisticas,
+            "referential_revision": collection.get("referential_revision"),
+            "reference_target_key": price_projection.get("reference_target_key"),
+            "reference_target": target,
+            "research_unit": (target or {}).get("unit"),
+            "research_result": research_result,
             "research_quantity": price_projection.get("research_quantity"),
             "estimated_total": price_projection.get("estimated_total"),
             "sintese_executiva": sintese_llm["sintese_executiva"],
-            "parecer_tecnico_auditavel": sintese_llm["parecer_tecnico_auditavel"],
+            "parecer_tecnico_auditavel": factual["parecer_tecnico_auditavel"],
             "boas_praticas_alertas": sintese_llm["boas_praticas_alertas"],
             "itens_tabela": dados_compilados["itens_tabela"],
             "evidencias_citacoes": dados_compilados["evidencias_citacoes"],
@@ -605,6 +694,21 @@ Responda ESTRITAMENTE em formato JSON com as chaves:
             stat_rows.append(
                 ("VALOR TOTAL ESTIMADO DA PESQUISA", relatorio_data.get("estimated_total"), True)
             )
+        target = relatorio_data.get("reference_target")
+        if target:
+            stat_rows.extend([
+                ("Chave do alvo confirmado", target["key"], False),
+                ("Unidade do alvo", target.get("unit") or "Não informada", False),
+            ])
+        collection = relatorio_data.get("collection") or {}
+        if collection:
+            stat_rows.extend([
+                ("Fontes distintas na amostra", collection.get("distinct_sources"), False),
+                ("Mínimo de coleta", collection.get("minimum_direct_observations"), False),
+                ("Meta de coleta", collection.get("target_direct_observations"), False),
+            ])
+        if relatorio_data.get("limitation"):
+            stat_rows.append(("Limitação da amostra", relatorio_data["limitation"], False))
 
         row_idx = 7
         for label, val, is_currency in stat_rows:
@@ -614,6 +718,9 @@ Responda ESTRITAMENTE em formato JSON com as chaves:
             c_val = ws1.cell(row=row_idx, column=4, value=val)
             c_val.font = font_bold if "REFERÊNCIA" in label else font_normal
             c_val.alignment = align_right
+            if isinstance(val, str):
+                c_val.alignment = align_left
+                ws1.row_dimensions[row_idx].height = max(30, 15 * (len(val) // 40 + 1))
             ws1.merge_cells(start_row=row_idx, start_column=4, end_row=row_idx, end_column=5)
 
             if is_currency:
@@ -939,6 +1046,23 @@ Responda ESTRITAMENTE em formato JSON com as chaves:
         # Objeto e Data
         elements.append(Paragraph(f"<b>Objeto da Pesquisa:</b> {relatorio_data.get('descricao_necessidade', '')}", body_style))
         elements.append(Paragraph(f"<b>Data de Emissão:</b> {relatorio_data.get('data_geracao', '')}", body_style))
+        target = relatorio_data.get("reference_target")
+        if target:
+            elements.append(Paragraph(f"<b>Alvo confirmado:</b> {escape(target['key'])}", body_style))
+            unit = target.get("unit") or "Não informada"
+            elements.append(Paragraph(f"<b>Unidade do alvo:</b> {escape(str(unit))}", body_style))
+        collection = relatorio_data.get("collection") or {}
+        if collection:
+            elements.append(Paragraph(
+                f"<b>Fontes distintas:</b> {collection.get('distinct_sources')} · "
+                f"<b>Mínimo de coleta:</b> {collection.get('minimum_direct_observations')} · "
+                f"<b>Meta de coleta:</b> {collection.get('target_direct_observations')}",
+                body_style,
+            ))
+        if relatorio_data.get("limitation"):
+            elements.append(Paragraph(
+                f"<b>Limitação da amostra:</b> {escape(relatorio_data['limitation'])}", body_style
+            ))
         elements.append(Spacer(1, 10))
 
         # Quadro Estatístico

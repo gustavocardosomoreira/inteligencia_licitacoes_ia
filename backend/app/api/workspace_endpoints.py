@@ -2816,16 +2816,12 @@ def download_candidate_files_zip(
 # Schemas para Relatório de Síntese Consolidado (Fase 3 - Art. 23)
 class ReportPreviewRequest(BaseModel):
     candidate_ids: Optional[List[int]] = None
+    reference_target_key: Optional[str] = Field(default=None, min_length=1)
     metrica_referencia: str = Field(default="mediana", description="mediana ou media")
     observacoes_usuario: Optional[str] = None
-    research_quantity: Optional[float] = Field(default=None, gt=0)
     frozen_report_id: Optional[str] = None
     referential_revision: Optional[str] = Field(
         default=None, description="Revisão referencial das avaliações de comparabilidade"
-    )
-    homologated_search_exhausted: bool = Field(
-        default=False,
-        description="Permite fallback explícito para preços estimados após esgotar homologados",
     )
     objective: str = Field(
         default="neutral",
@@ -2836,17 +2832,13 @@ class ReportPreviewRequest(BaseModel):
 
 class ReportExportRequest(BaseModel):
     candidate_ids: Optional[List[int]] = None
+    reference_target_key: Optional[str] = Field(default=None, min_length=1)
     metrica_referencia: str = Field(default="mediana", description="mediana ou media")
     observacoes_usuario: Optional[str] = None
-    research_quantity: Optional[float] = Field(default=None, gt=0)
     format: str = Field(default="excel", description="excel, pdf, ou json")
     frozen_report_id: Optional[str] = None
     referential_revision: Optional[str] = Field(
         default=None, description="Revisão referencial das avaliações de comparabilidade"
-    )
-    homologated_search_exhausted: bool = Field(
-        default=False,
-        description="Permite fallback explícito para preços estimados após esgotar homologados",
     )
     objective: str = Field(
         default="neutral",
@@ -2873,11 +2865,10 @@ async def report_preview(
             observacoes_usuario=req.observacoes_usuario,
             frozen_report_id=req.frozen_report_id,
             referential_revision=req.referential_revision,
-            homologated_search_exhausted=req.homologated_search_exhausted,
             objective=req.objective,
             objective_threshold=req.objective_threshold,
             objective_referential_revision=req.objective_referential_revision,
-            research_quantity=req.research_quantity,
+            reference_target_key=req.reference_target_key,
         )
     except AuthorizationDenied as e:
         raise HTTPException(status_code=403, detail=str(e)) from e
@@ -2904,11 +2895,10 @@ async def report_export(
             observacoes_usuario=req.observacoes_usuario,
             frozen_report_id=req.frozen_report_id,
             referential_revision=req.referential_revision,
-            homologated_search_exhausted=req.homologated_search_exhausted,
             objective=req.objective,
             objective_threshold=req.objective_threshold,
             objective_referential_revision=req.objective_referential_revision,
-            research_quantity=req.research_quantity,
+            reference_target_key=req.reference_target_key,
         )
         content, media_type, extension = cases.render_report_export(
             context, workspace_id, data, req.format

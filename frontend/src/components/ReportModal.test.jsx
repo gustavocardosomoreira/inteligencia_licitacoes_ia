@@ -1,58 +1,185 @@
 // @vitest-environment jsdom
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, fireEvent, render, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react';
 import { ReportModal } from './ReportModal';
 import { useWorkspaceStore } from '../store/workspaceStore';
 
-describe('ReportModal candidate decision semantics', () => {
-  const fetchReportPreview = vi.fn();
+const initialState = useWorkspaceStore.getState();
+const targets = [
+  { key: 'rev-1:item:1', description: 'Manutenção dos elevadores', unit: 'MÊS/CONJUNTO', quantity: 30, included: true },
+  { key: 'rev-1:item:2', description: 'Limpeza predial', unit: 'm²', quantity: null, included: true },
+  { key: 'rev-1:item:3', description: 'Item excluído', unit: 'UN', quantity: 1, included: false },
+];
+const jsonResponse = data => ({ ok: true, json: async () => data });
+const preview = (target, price) => ({
+  workspace_id: 'workspace-1', reference_target_key: target.key, reference_target: target,
+  estatisticas: { quantidade_amostras: 1, media: price, mediana: price },
+  collection: { below_minimum: true, direct_observations: 1, minimum_direct_observations: 3, target_direct_observations: 5 },
+  limitation: 'Amostra insuficiente: 1 observação, mínimo de 3.',
+  research_quantity: target.quantity, estimated_total: target.quantity ? 96000 : null,
+  sintese_executiva: `Síntese: ${target.description}`, parecer_tecnico_auditavel: 'Pesquisa em andamento.',
+});
 
-  afterEach(() => vi.useRealTimers());
+describe('ReportModal confirmed research targets', () => {
+  let requests;
+  let respondPreview;
 
   beforeEach(() => {
-    fetchReportPreview.mockReset();
+    requests = [];
+    respondPreview = body => Promise.resolve(jsonResponse(preview(
+      body.reference_target_key === targets[1].key ? targets[1] : targets[0],
+      body.reference_target_key === targets[1].key ? 12 : 3200,
+    )));
+    vi.stubGlobal('fetch', vi.fn(async (url, options = {}) => {
+      if (url.endsWith('/price-evidence/targets')) {
+        return jsonResponse({ status: 'sucesso', referential_revision: 'rev-1', targets });
+      }
+      const body = JSON.parse(options.body);
+      requests.push({ url, body });
+      if (url.endsWith('/relatorio/export')) return { ok: true, blob: async () => new Blob(['{}']) };
+      if (url.endsWith('/relatorio/preview')) return respondPreview(body);
+      throw new Error(`Unexpected request: ${url}`);
+    }));
+    vi.stubGlobal('alert', vi.fn());
+    window.URL.createObjectURL = vi.fn(() => 'blob:report');
+    window.URL.revokeObjectURL = vi.fn();
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
     useWorkspaceStore.setState({
-      currentWorkspace: { id: 'workspace-1' },
-      isReportModalOpen: true,
+      ...initialState, currentWorkspace: { id: 'workspace-1' }, isReportModalOpen: true,
       candidates: [
         { id: 1, title: 'Priorizado', user_disposition: 'prioritized', semantic_triage: 'MATCH' },
         { id: 2, title: 'Excluído', user_disposition: 'excluded', semantic_triage: 'MATCH' },
         { id: 3, title: 'Revisão automática', user_disposition: 'neutral', semantic_triage: 'DISCARD' },
       ],
-      fetchReportPreview,
-      reportPreviewData: null,
-      isFetchingReportPreview: false,
-      exportReport: vi.fn(),
-      setReportModalOpen: vi.fn(),
     });
   });
 
-  it('omits only reversible user exclusions from the default report sample', async () => {
-    render(<ReportModal />);
-
-    await waitFor(() => {
-      expect(fetchReportPreview).toHaveBeenCalledWith([1, 3], 'mediana', '', null);
-    });
+  afterEach(() => {
+    cleanup();
+    useWorkspaceStore.getState().setReportModalOpen(false);
+    useWorkspaceStore.setState(initialState);
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
   });
 
-  it('sends the research quantity separately from collected observation quantities', async () => {
-    const { getByLabelText } = render(<ReportModal />);
+  it('defaults to a confirmed target, switches without stale prices and exports that target', async () => {
+    const view = render(<ReportModal />);
+    const select = await view.findByLabelText('Alvo da pesquisa');
+    await waitFor(() => expect(view.getAllByText('R$ 3.200,00')).toHaveLength(2));
+    expect(select.value).toBe(targets[0].key);
+    expect(view.getByText('Quantidade confirmada no Referencial')).toBeTruthy();
+    expect(view.getByText('30')).toBeTruthy();
+    expect(view.getByText(/Unidade do alvo: MÊS\/CONJUNTO/)).toBeTruthy();
+    expect(view.getByText(/Amostra insuficiente: 1 observação/)).toBeTruthy();
+    expect(requests.at(-1).body).toMatchObject({ candidate_ids: [1, 3], reference_target_key: targets[0].key });
+    expect(requests.at(-1).body).not.toHaveProperty('research_quantity');
 
-    fireEvent.change(getByLabelText('Quantidade requerida da pesquisa'), {
-      target: { value: '25' },
+    let resolveSecond;
+    respondPreview = () => new Promise(resolve => { resolveSecond = resolve; });
+    fireEvent.change(select, { target: { value: targets[1].key } });
+    expect(view.queryByText('R$ 3.200,00')).toBeNull();
+    expect(view.getByRole('button', { name: /JSON/ }).disabled).toBe(true);
+    await waitFor(() => expect(resolveSecond).toBeTypeOf('function'));
+    await act(async () => resolveSecond(jsonResponse(preview(targets[1], 12))));
+    await waitFor(() => expect(view.getAllByText('R$ 12,00')).toHaveLength(2));
+    expect(view.getByText('não informada')).toBeTruthy();
+    await waitFor(() => expect(view.getByRole('button', { name: /JSON/ }).disabled).toBe(false));
+    fireEvent.click(view.getByRole('button', { name: /JSON/ }));
+    await waitFor(() => expect(requests.at(-1).url).toMatch(/relatorio\/export$/));
+    expect(requests.at(-1).body).toMatchObject({
+      reference_target_key: targets[1].key, candidate_ids: [1, 3], format: 'json',
     });
+    expect(requests.at(-1).body).not.toHaveProperty('research_quantity');
+    expect(view.queryByText('R$ 3.200,00')).toBeNull();
+  });
 
-    await waitFor(() => {
-      expect(fetchReportPreview).toHaveBeenLastCalledWith([1, 3], 'mediana', '', 25);
+  it('keeps the newest target visible when an older preview resolves later', async () => {
+    const pending = new Map();
+    respondPreview = body => new Promise(resolve => pending.set(body.reference_target_key, resolve));
+    const view = render(<ReportModal />);
+    await waitFor(() => expect(pending.has(targets[0].key)).toBe(true));
+    fireEvent.change(view.getByLabelText('Alvo da pesquisa'), { target: { value: targets[1].key } });
+    await waitFor(() => expect(pending.has(targets[1].key)).toBe(true));
+    await act(async () => pending.get(targets[1].key)(jsonResponse(preview(targets[1], 12))));
+    await waitFor(() => expect(view.getAllByText('R$ 12,00')).toHaveLength(2));
+    await act(async () => pending.get(targets[0].key)(jsonResponse(preview(targets[0], 3200))));
+    expect(view.queryByText('R$ 3.200,00')).toBeNull();
+    expect(view.getByRole('button', { name: /JSON/ }).disabled).toBe(false);
+  });
+
+  it('shows a preview error and keeps export disabled until the selected target can be retried', async () => {
+    const view = render(<ReportModal />);
+    await waitFor(() => expect(view.getAllByText('R$ 3.200,00')).toHaveLength(2));
+    respondPreview = async () => ({ ok: false, json: async () => ({ detail: 'Falha ao carregar o alvo' }) });
+    fireEvent.change(view.getByLabelText('Alvo da pesquisa'), { target: { value: targets[1].key } });
+    await view.findByText('Falha ao carregar o alvo');
+    expect(view.queryByText('R$ 3.200,00')).toBeNull();
+    expect(view.getByRole('button', { name: /JSON/ }).disabled).toBe(true);
+    respondPreview = async () => jsonResponse(preview(targets[1], 12));
+    fireEvent.click(view.getByRole('button', { name: 'Tentar novamente' }));
+    await waitFor(() => expect(view.getAllByText('R$ 12,00')).toHaveLength(2));
+    expect(view.getByRole('button', { name: /JSON/ }).disabled).toBe(false);
+  });
+
+  it('shows a target loading error without issuing an unfiltered preview', async () => {
+    fetch.mockRejectedValueOnce(new Error('Falha ao carregar alvos'));
+    const view = render(<ReportModal />);
+    await view.findByText('Falha ao carregar alvos');
+    expect(requests).toEqual([]);
+    expect(view.getByRole('button', { name: /JSON/ }).disabled).toBe(true);
+    fireEvent.click(view.getByRole('button', { name: 'Tentar novamente' }));
+    await waitFor(() => expect(view.getAllByText('R$ 3.200,00')).toHaveLength(2));
+  });
+
+  it('shows minimum-with-limitation and export errors from the server', async () => {
+    respondPreview = async () => jsonResponse({
+      ...preview(targets[0], 3200),
+      collection: { below_minimum: false, minimum_met: true, target_met: false, limitation_required: true,
+        direct_observations: 3, minimum_direct_observations: 3, target_direct_observations: 5 },
+      limitation: 'A amostra contém três fontes e não atingiu a meta de cinco.',
     });
+    const view = render(<ReportModal />);
+    await view.findByText('Mínimo atingido com limitação');
+    await view.findByText('A amostra contém três fontes e não atingiu a meta de cinco.');
+    fetch.mockResolvedValueOnce({ ok: false, json: async () => ({ detail: 'Serviço de exportação indisponível' }) });
+    fireEvent.click(view.getByRole('button', { name: /JSON/ }));
+    await view.findByText(/Falha ao exportar relatório: Serviço de exportação indisponível/);
+  });
+
+  it('ignores a preview from the former workspace even if its target key is identical', async () => {
+    let resolveOld;
+    respondPreview = () => new Promise(resolve => { resolveOld = resolve; });
+    const view = render(<ReportModal />);
+    await waitFor(() => expect(resolveOld).toBeTypeOf('function'));
+    respondPreview = async () => jsonResponse({ ...preview(targets[0], 6400), workspace_id: 'workspace-2' });
+    act(() => useWorkspaceStore.setState({ currentWorkspace: { id: 'workspace-2' } }));
+    expect(view.queryByText('R$ 3.200,00')).toBeNull();
+    await waitFor(() => expect(view.getAllByText('R$ 6.400,00')).toHaveLength(2));
+    await act(async () => resolveOld(jsonResponse(preview(targets[0], 3200))));
+    expect(view.getAllByText('R$ 6.400,00')).toHaveLength(2);
+    expect(view.queryByText('R$ 3.200,00')).toBeNull();
+    fireEvent.click(view.getByRole('button', { name: /JSON/ }));
+    await waitFor(() => expect(requests.at(-1).url).toMatch(/workspace-2\/relatorio\/export$/));
+  });
+
+  it('discards pending previews when closed and reopened', async () => {
+    let resolveOld;
+    respondPreview = () => new Promise(resolve => { resolveOld = resolve; });
+    const view = render(<ReportModal />);
+    await waitFor(() => expect(resolveOld).toBeTypeOf('function'));
+    act(() => useWorkspaceStore.getState().setReportModalOpen(false));
+    respondPreview = async () => jsonResponse(preview(targets[0], 6400));
+    act(() => useWorkspaceStore.getState().setReportModalOpen(true));
+    await waitFor(() => expect(view.getAllByText('R$ 6.400,00')).toHaveLength(2));
+    await act(async () => resolveOld(jsonResponse(preview(targets[0], 3200))));
+    expect(view.queryByText('R$ 3.200,00')).toBeNull();
+    expect(view.getAllByText('R$ 6.400,00')).toHaveLength(2);
   });
 
   it('keeps the report dialog present for its closing transition before releasing the modal state', () => {
     vi.useFakeTimers();
-    useWorkspaceStore.setState({
-      setReportModalOpen: vi.fn(open => useWorkspaceStore.setState({ isReportModalOpen: open })),
-    });
     render(<ReportModal />);
 
     const dialog = document.querySelector('.report-modal');
@@ -66,14 +193,12 @@ describe('ReportModal candidate decision semantics', () => {
   it('closes immediately when reduced motion is enabled', () => {
     const originalMatchMedia = window.matchMedia;
     window.matchMedia = vi.fn(() => ({ matches: true }));
-    const setReportModalOpen = vi.fn(open => useWorkspaceStore.setState({ isReportModalOpen: open }));
-    useWorkspaceStore.setState({ setReportModalOpen });
 
     try {
       render(<ReportModal />);
       fireEvent.click(document.querySelector('.report-modal-close'));
 
-      expect(setReportModalOpen).toHaveBeenCalledWith(false);
+      expect(useWorkspaceStore.getState().isReportModalOpen).toBe(false);
       expect(document.querySelector('[role="dialog"]')).toBeNull();
     } finally {
       window.matchMedia = originalMatchMedia;

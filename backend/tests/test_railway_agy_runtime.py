@@ -3167,46 +3167,6 @@ class _CandidateSelectingDeepAnalysisRouter(_PromptDirectedDeepAnalysisRouter):
             yield chunk
 
 
-class _RepeatingChildExtractionRouter(_CandidateSelectingDeepAnalysisRouter):
-    """Provider double that repeats the same expensive child extraction."""
-
-    def __init__(self, parallel=False):
-        super().__init__()
-        self.extraction_attempts = 0
-        self.parallel = parallel
-
-    async def astream_raw(self, messages, **kwargs):
-        tool_names = self._tool_names(kwargs)
-        if "invoke_subagent" not in tool_names and "extrair_tabela_de_precos" in tool_names:
-            if self.extraction_attempts < 3:
-                self.extraction_attempts += 1
-                self.decisions.append("extrair_tabela_de_precos")
-                chunk = self._tool_chunk(
-                    "extrair_tabela_de_precos",
-                    f"call-child-extract-{self.extraction_attempts}",
-                    {
-                        "candidate_id": "cand-1",
-                        "arquivo": "compra__1",
-                        "price_basis": "estimated",
-                    },
-                )
-                if self.parallel:
-                    calls = chunk["choices"][0]["delta"]["tool_calls"]
-                    calls.extend([
-                        {**calls[0], "index": index, "id": f"parallel-{index}"}
-                        for index in (1, 2)
-                    ])
-                    self.extraction_attempts = 3
-                yield chunk
-                return
-            self.decisions.append("child_final")
-            yield self._text_chunk("Achado limitado: extração sem preço verificável.")
-            return
-
-        async for chunk in super().astream_raw(messages, **kwargs):
-            yield chunk
-
-
 class _ParentChildSessionOverlapRouter:
     """Keep a child tool commit open while the parent emits a visible response."""
 
@@ -3419,70 +3379,6 @@ async def test_real_agy_case12_child_is_attributed_after_parent_candidate_select
         event.event_type is AgentEventType.MESSAGE
         and "Achado: preço verificado" in event.payload.get("text", "")
         for event in child_events
-    )
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("parallel", [False, True])
-async def test_real_agy_case12_executes_identical_child_price_extraction_once_per_turn(
-    tmp_path, monkeypatch, parallel
-):
-    monkeypatch.setattr(
-        "app.services.maestro_agent.settings.AGY_STORAGE_DIR", str(tmp_path / "agy")
-    )
-    monkeypatch.setattr("app.services.maestro_agent.settings.DATABASE_URL", "sqlite://")
-    router = _RepeatingChildExtractionRouter(parallel=parallel)
-    extraction_executions = []
-
-    def listar_candidatos():
-        return [{"id": "cand-1", "potencial": 0.95}]
-
-    def obter_detalhes_candidato(candidate_id: str):
-        return {"id": candidate_id, "arquivos": ["compra__1"]}
-
-    def extrair_tabela_de_precos(
-        candidate_id: str,
-        arquivo: str | None = None,
-        price_basis: str | None = None,
-    ):
-        extraction_executions.append((candidate_id, arquivo, price_basis))
-        if parallel:
-            # Keep the real SDK's batch calls in flight together.
-            import time
-            time.sleep(0.1)
-        return {
-            "status": "sucesso",
-            "candidate_id": candidate_id,
-            "itens": [],
-            "todos_verificados": False,
-        }
-
-    context = AgentInputContext(
-        workspace_id="harness-case12-repeat-extraction",
-        workspace_type="pesquisa_precos",
-        descricao_necessidade="aquisição de materiais",
-        criterios={},
-        maestro_instructions="",
-        user_message="Faça análise profunda de um candidato e mostre o progresso da trajetória filha.",
-        tools=[listar_candidatos, obter_detalhes_candidato, extrair_tabela_de_precos],
-    )
-    context.metadata["system_prompt"] = MaestroAgentService(router).build_system_prompt(context)
-
-    events = await asyncio.wait_for(
-        _collect(WorkspaceAgentRuntime(router).stream_run(context)), timeout=15
-    )
-
-    assert router.extraction_attempts == 3
-    assert extraction_executions == [("cand-1", "compra__1", "estimated")]
-    assert not any(
-        event.event_type is AgentEventType.MESSAGE
-        and "denied by pre-tool hook" in event.payload.get("text", "")
-        for event in events
-    ), "Repeated extraction must reuse its result without leaking an SDK denial into the answer"
-    assert any(
-        event.event_type is AgentEventType.MESSAGE
-        and "extração sem preço verificável" in event.payload.get("text", "")
-        for event in events
     )
 
 

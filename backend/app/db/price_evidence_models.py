@@ -12,7 +12,7 @@ from __future__ import annotations
 import uuid
 
 from sqlalchemy import Boolean, Column, DateTime, Float, ForeignKey, Index, Integer, String, Text, UniqueConstraint, event
-from sqlalchemy.orm import synonym
+from sqlalchemy.orm import relationship, synonym
 
 from app.db.base import _utcnow
 from app.db.models import Base
@@ -102,6 +102,12 @@ class PriceComparabilityAssessment(Base):
             "workspace_id",
             "referential_revision",
         ),
+        Index(
+            "ix_price_assessments_workspace_revision_target",
+            "workspace_id",
+            "referential_revision",
+            "reference_target_key",
+        ),
     )
 
     id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
@@ -115,6 +121,9 @@ class PriceComparabilityAssessment(Base):
         index=True,
     )
     referential_revision = Column(String, nullable=False)
+    # Historical assessments remain unscoped. Source observations never own
+    # this interpretation-specific link to a confirmed reference item/scope.
+    reference_target_key = Column(String, nullable=True)
     score = Column(Float, nullable=False)
     comparability_status = Column(String, nullable=False)  # direct | partial | incompatible | ineligible
     report_visibility = Column(String, nullable=False)  # primary | partial | hidden
@@ -128,6 +137,25 @@ class PriceComparabilityAssessment(Base):
     rationale = Column(Text, nullable=False)
     promotion_actor = Column(String, nullable=True)
     promotion_rationale = Column(Text, nullable=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=_utcnow)
+
+
+class PriceSearchReceipt(Base):
+    """Server-produced result of one bounded source expansion for one target."""
+
+    __tablename__ = "price_search_receipts"
+    __table_args__ = (
+        Index("ix_price_search_receipts_target", "workspace_id", "referential_revision", "reference_target_key"),
+    )
+
+    id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
+    workspace_id = Column(String, ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False)
+    referential_revision = Column(String, nullable=False)
+    reference_target_key = Column(String, nullable=False)
+    query_text = Column(Text, nullable=False)
+    result_status = Column(String, nullable=False)
+    homologated_search_exhausted = Column(Boolean, nullable=False, default=False)
+    recorded_by = Column(String, nullable=False)
     created_at = Column(DateTime(timezone=True), nullable=False, default=_utcnow)
 
 
@@ -209,6 +237,13 @@ class PriceBasisTransformation(Base):
         nullable=False,
         index=True,
     )
+    assessment = relationship("PriceComparabilityAssessment", lazy="joined", viewonly=True)
+
+    @property
+    def reference_target_key(self):
+        """The immutable assessment owns the target; do not duplicate storage."""
+        return self.assessment.reference_target_key
+
     referential_revision = Column(String, nullable=False)
     relation = Column(String, nullable=False)
     source_basis = Column(String, nullable=False)
@@ -265,6 +300,7 @@ def _reject_immutable_delete(mapper, connection, target) -> None:
 for _immutable_model in (
     PriceObservation,
     PriceResearchFinding,
+    PriceSearchReceipt,
     PriceComparabilityAssessment,
     FrozenPriceObservation,
 ):

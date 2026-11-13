@@ -1,7 +1,7 @@
 # Domain Tools Catalog, Art. 23 & HITL Protocol
 
 `date`: `2026-08-26`
-`updated`: `2026-09-12`
+`updated`: `2026-11-12`
 `status`: `ACTIVE CANONICAL REFERENCE`
 
 > **Canonical Technical Reference** detailing the Domain Tool Catalog (`tools.py`), dual-payload JSON schemas, Art. 23 market research protocol, and the Stateless Suspension HITL Protocol for **Inteligência de Licitações IA**.
@@ -12,19 +12,23 @@
 
 The platform exposes the following canonical domain tools created via `create_domain_tools(db: Session, workspace_id: str) -> list[Callable]`:
 
-1. `extrair_tabela_de_precos(candidate_id: int, arquivo: str | int = None, price_basis: str = None, referential_revision: str = None) -> dict`: Extracts item/lot prices from a candidate document with `_verificar_evidencia` gating and appends only explicitly sourced, verified `PriceObservation` rows. A missing basis or confirmed revision leaves the result visible but does not create evidence.
-2. `comparar_candidato(candidate_id: int, criterios_atuais: dict = None, referential_revision: str = None) -> dict`: Compares candidate observations against the active referential and appends revisioned `PriceComparabilityAssessment` rows; private Chain-of-Thought is neither required nor persisted.
-3. `ler_documento(candidate_id: int, pergunta: str, arquivo: str | int = None, estrategia: str = "auto") -> dict`: Grounded single-file retrieval; `full_context` returns bounded source text to the extraction boundary and never a legacy model answer.
-4. AGY child-trajectory capability (current compatibility profile `deep-document-analysis`): Maestro uses it adaptively for long or multi-step Investigations. A trajectory receives a bounded Focus Packet and document/evidence tools, may be resumed while useful, and cannot start nested children initially. More than one trajectory may advance an Investigation when Maestro explicitly needs replacement, specialization, independent verification, or bounded fan-out.
-5. `salvar_aprendizado(insight: str, categoria: str) -> dict`: Existing compatibility interface for Workspace learning persistence. Under ADR-015, arbitrary model text must first become a provenance-bearing Learning Proposal; only an explicit user confirmation promotes it to Experiential Memory. The direct append implementation remains transitional.
-6. `listar_candidatos(potencial, status, situacao, exclude_descartados, limit=50, offset=0) -> list[dict]`: Bounded/paginated candidate-state refresh, capped at 50 rows per call. The complete compact Workspace Directory is already injected into each Maestro turn, so this tool must not duplicate the full population merely for discovery. Legacy candidate status remains compatibility metadata and is not a report-evidence count.
-7. `obter_detalhes_candidato(candidate_id) -> dict`: Full candidate metadata, PNCP line items, attachment files with `tipo_documento_nome`, and cached extractions.
-8. `salvar_analise(candidate_id, analise_dict) -> dict`: Persists structured analysis JSON into `WorkspaceCandidate.analise_profunda_json` with evidence quotes and file paths.
-9. `solicitar_decisao_usuario(pergunta, opcoes) -> dict`: Triggers a blocking Research Decision Request only when a material choice is required to continue. Approximately fifteen evaluations is a configurable review heuristic, not a mandatory checkpoint.
-10. `gerar_relatorio_art23(referential_revision: str) -> dict`: Calculates the Art. 23 statistical report (Mean, Median, P25, P75) over directly eligible, revisioned item/lot observations from distinct sources. Legacy candidate estimated/deep-analysis values are excluded.
-11. `buscar_pncp(query: str) -> dict`: Domain tool for expanding PNCP candidate search when workspace pool is exhausted.
-12. `buscar_evidencias_preco(query: str, referential_revision: str = None) -> dict`: Executes bounded homologated-first expansion and only then supplements with explicitly labelled published estimates. Search candidates remain subject to document grounding and revisioned evidence assessment.
-13. UI side effect helpers (`destacar_candidato`, `rolar_para_card`, `filtrar_lista`).
+1. `ler_documento(...) -> dict`: Resolves one canonical candidate document and returns bounded source text, durable `source_ref`, real `passage_ids`, coverage and continuation state. It does not call a hidden LLM.
+2. `registrar_observacao_preco(source_ref, observacao) -> dict`: Deterministically admits one Maestro/child-interpreted price observation after validating source/version, passages, scope and canonical fields.
+3. `consultar_pesquisa_precos(reference_target_key=None, ...) -> dict`: Returns a compact target-scoped projection of observations, assessments, transformations, collection progress and gaps for resumption.
+4. `registrar_comparabilidade_preco(observation_id, reference_target_key, score_percent, ...) -> dict`: Persists the revisioned relation between one observation and one confirmed target; score uses 0–100 and price-basis relation is explicit.
+5. `transformar_base_preco(...) -> dict`: Performs auditable arithmetic over an admitted observation without overwriting the source value; converted bases retain the established acceptance rule.
+6. AGY child-trajectory capability (`deep-document-analysis`): Maestro uses it adaptively for long or multi-step Investigations. Main and child receive the same source/admission interfaces; the child cannot start nested children initially.
+7. `salvar_aprendizado(insight: str, categoria: str) -> dict`: Compatibility interface for Workspace learning persistence. Under ADR-015, arbitrary model text does not become Experiential Memory without explicit promotion.
+8. `listar_candidatos(...) -> list[dict]`: Bounded/paginated candidate-state refresh. The complete compact Workspace Directory is already injected into each Maestro turn.
+9. `obter_detalhes_candidato(candidate_id) -> dict`: Canonical candidate detail projection, including available document identities.
+10. `salvar_analise(candidate_id, analise_dict) -> dict`: Compatibility analysis persistence; it is not a Price Research evidence-admission path.
+11. `gerar_relatorio_art23(...) -> dict`: Calculates the target-scoped Art. 23 projection over the canonical evidence population. Confirmed target quantity and persisted search state prevail over model-authored narrative.
+12. `buscar_pncp(query: str) -> dict` and `buscar_evidencias_preco(...) -> dict`: Expand the candidate/evidence search while preserving homologated-first policy and durable search receipts.
+13. Investigation coverage/synthesis tools and UI side-effect helpers retain their existing responsibilities; they cannot manufacture Price Observations or comparability assessments.
+
+`extrair_tabela_de_precos` and `comparar_candidato` are retired from the canonical
+Pesquisa de Preços catalog. Historical caches/analyses remain readable but do not form a
+second evidence ledger. ADR-005 defines the source/interpretation/admission seam.
 
 ---
 
@@ -75,11 +79,13 @@ The complete active flow is defined in [maestro_workspace_intelligence.md](./mae
    - A directly valid observation has explicit verified evidence and structured comparability score $\ge 80\%$ under the active referential revision.
    - Similarity, price existence, source distinctness, and report eligibility are checked separately.
 2. **Target five; minimum three**:
-   - Maestro targets **5 directly valid observations from distinct sources** to preserve room for justified exclusions.
-   - A final sample of 3 or 4 may be used with an explicit limitation. Five is an acquisition target, not a universal legal-quorum claim.
-   - Below 3, Maestro continues bounded search expansion and eventually requests direction after reasonable routes are exhausted. The user may always request more searching.
+   - Maestro targets **5 directly valid observations from distinct sources for each confirmed Reference Target** to preserve room for justified exclusions.
+   - A final sample of 3 or 4 for a Reference Target may be used with an explicit limitation. Five is an acquisition target, not a universal legal-quorum claim.
+   - Below 3 for a Reference Target, Maestro continues bounded search expansion and eventually requests direction after reasonable routes are exhausted. The user may always request more searching.
+   - Completing one Reference Target does not complete another target in the same Referential Revision.
 3. **Homologated-first evidence policy**:
    - Maestro extends the search for comparable homologated prices before supplementing with officially published estimated prices.
+   - Estimated-price fallback is unlocked only by the persisted receipt of an actual bounded homologated search for that Reference Target and Referential Revision; a model declaration alone is insufficient.
    - Homologated and estimated bases remain separate and auditable; any combined methodology discloses its composition.
    - Homologation documents and records are potential primary evidence and are never skipped solely by type.
 4. **Directional intent cannot change validity**:
@@ -87,7 +93,7 @@ The complete active flow is defined in [maestro_workspace_intelligence.md](./mae
    - They never alter the comparison score, suppress contrary valid evidence, or turn a desired threshold into the answer.
 5. **Audit safety and no hallucination**:
    - If source material contains no explicit price, the observation is absent; a model must not invent one.
-   - Current behavior does not divide, average, aggregate, or otherwise homogenize prices. A future normalization capability must create a separately auditable derived observation and preserve the source value.
+   - Price-basis transformations preserve the source observation and create a separately auditable deterministic result under ADR-012 and `price_basis_transformation_spec.md`; `converted_basis` requires explicit acceptance before primary-statistics admission.
 
 ---
 

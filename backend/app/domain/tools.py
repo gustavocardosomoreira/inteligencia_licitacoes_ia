@@ -6,7 +6,7 @@ import re
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timezone
 from types import SimpleNamespace
-from typing import List, Dict, Any, Optional, Union, Callable, TYPE_CHECKING, TypedDict
+from typing import List, Dict, Any, Optional, Union, Callable, TYPE_CHECKING, TypedDict, Literal
 from sqlalchemy.orm import Session
 
 from app.domain.research_capability import (
@@ -102,6 +102,7 @@ from app.procurement import (
 )
 from app.candidate_dossier import CandidateDossierCases, CandidateDossierNotFound
 from app.price_research import PriceResearchCases
+from app.price_research.source_observations import PriceObservationProposal
 from app.services.price_evidence_service import PriceEvidenceService
 from app.workspace_core.referential_sources import ReferentialSourceCases, ReferentialSourceError
 from app.services.candidate_decision_service import CandidateDecisionService
@@ -127,17 +128,14 @@ def create_domain_tools(
     execution_context: Optional[ExecutionContext] = None,
     authorization_policy: Optional[AuthorizationPolicy] = None,
     investigation_context: Optional[InvestigationToolContext] = None,
+    document_source_store: Optional[Any] = None,
 ) -> List[Any]:
     """
     Factory that returns domain tools bound to a specific database session and workspace_id.
     Fulfills the canonical D2 specification.
     """
-    # The model is owned by the AGY turn runtime and injected here.  Domain
-    # tools must never construct a provider router (which would create a
-    # second, non-durable orchestration path).  Direct callers that need
-    # model-backed extraction/comparison receive a clear result when no model
-    # is provided.
-    llm = router_llm
+    # AGY owns interpretation. router_llm remains a factory compatibility
+    # argument; none of these domain operations performs model inference.
     ingestion_svc = IngestionService(db_session=db)
     procurement_files = ProcurementFileService()
     procurement_documents = ProcurementDocumentService()
@@ -176,6 +174,7 @@ def create_domain_tools(
         referentials,
         discovery=procurement_discovery,
         workspace_core=workspace_core_svc,
+        document_sources=document_source_store,
     )
     candidate_dossier_cases = CandidateDossierCases(
         policy=policy,
@@ -188,6 +187,14 @@ def create_domain_tools(
         price_research_cases=price_research_cases,
     )
     document_extraction_cache: Dict[tuple[int, str, str], Dict[str, Any]] = {}
+
+    def document_sources():
+        nonlocal document_source_store
+        if document_source_store is None:
+            from app.procurement.document_sources import DocumentSourceStore
+
+            document_source_store = DocumentSourceStore()
+        return document_source_store
     investigation_context = investigation_context or InvestigationToolContext()
     current_investigation_id = str(investigation_context.investigation_id or "").strip() or None
 
@@ -956,13 +963,21 @@ def create_domain_tools(
                     "erro": str(exc) if not isinstance(exc, OSError) else "Arquivo da fonte indisponível."}
 
     def ler_documento(
-        candidate_id: Union[int, List[int]],
-        pergunta: str,
+        candidate_id: Optional[Union[int, List[int]]] = None,
+        pergunta: str = "",
         arquivo: Optional[Union[str, int]] = None,
-        estrategia: str = "auto"
+        estrategia: str = "auto",
+        source_ref: Optional[str] = None,
+        cursor: Optional[str] = None,
+        paginas: Optional[List[int]] = None,
+        busca_literal: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
-        Realiza Q&A qualitativa sobre os documentos do candidato.
+        Lê a fonte e devolve trechos identificados; Maestro/filho interpreta.
+
+        Na primeira leitura, informe candidato/arquivo. Use o source_ref
+        retornado para outras páginas, busca literal ou continuidade por cursor,
+        sem reextrair o PDF. Referencie passage_id ao registrar um preço.
 
         Pipeline de duas fases:
         - Fase 1 (Get): parse file ID → resolver candidato → download PDF →
@@ -974,6 +989,34 @@ def create_domain_tools(
         import os
         from dataclasses import dataclass, asdict
         from app.services.pdf_extraction import extrair_texto_pdf
+        from app.procurement.document_sources import DocumentSourceError
+
+        if source_ref is not None:
+            if estrategia not in {"auto", "full_context"}:
+                return {"status": "nao_implementado", "erro": "Estratégia não implementada."}
+            workspace_cases.get(db, tool_context, workspace_id)
+            if db.in_transaction():
+                db.rollback()
+            try:
+                read = document_sources().read(
+                    source_ref, workspace_id=workspace_id, cursor=cursor,
+                    paginas=paginas, busca_literal=busca_literal,
+                )
+            except DocumentSourceError as exc:
+                return {"status": "erro", "code": exc.code, "erro": str(exc)}
+            read_candidate = read.get("candidate_id")
+            requested_candidate = (candidate_id[0] if isinstance(candidate_id, list)
+                                   else candidate_id)
+            if requested_candidate is not None and int(requested_candidate) != read_candidate:
+                return {"status": "erro", "code": "source_candidate_mismatch"}
+            if read_candidate is None or workspace_cases.get_candidate(
+                db, tool_context, workspace_id, read_candidate
+            ) is None:
+                return {"status": "erro", "code": "source_unavailable"}
+            return read
+        if candidate_id is None or candidate_id == []:
+            return {"status": "erro", "code": "document_identity_required",
+                    "erro": "Informe source_ref ou candidate_id e arquivo."}
 
         # ── DocumentBundle dataclass ─────────────────────────────────────
         @dataclass
@@ -1069,12 +1112,12 @@ def create_domain_tools(
             extraction = extrair_de_arquivo(file_path)
             document_extraction_cache[extraction_key] = extraction
         texto = extraction.get("texto", "")
-        paginas = extraction.get("paginas_processadas", 0)
+        paginas_processadas = extraction.get("paginas_processadas", 0)
         ocr = extraction.get("ocr_aplicado", False)
         metodo = extraction.get("metodo", "desconhecido")
 
         # Structural verification
-        verificacao = _verificar_estrutura_pdf(texto, paginas, file_path)
+        verificacao = _verificar_estrutura_pdf(texto, paginas_processadas, file_path)
 
         # Persist raw text
         raw_path = None
@@ -1091,7 +1134,7 @@ def create_domain_tools(
             source_document_name=document_ref.name,
             file_id=file_id,
             texto=texto,
-            paginas_processadas=paginas,
+            paginas_processadas=paginas_processadas,
             ocr_aplicado=ocr,
             metodo_extracao=metodo,
             verificacao_ok=verificacao["ok"],
@@ -1103,7 +1146,28 @@ def create_domain_tools(
         )
 
         # ── Phase 2: Query (strategy dispatch) ───────────────────────────
-        return _dispatch_strategy(bundle, pergunta, estrategia)
+        result = _dispatch_strategy(bundle, pergunta, estrategia)
+        if result.get("status") != "sucesso":
+            return result
+        try:
+            snapshot = document_sources().publish(
+                workspace_id=workspace_id, candidate_id=cand_id,
+                source={
+                    "source_identity": document_ref.source_identity,
+                    "arquivo_id": file_id, "source_type": source_type,
+                    "source_entity_id": document_ref.source_entity_id,
+                    "source_document_name": document_ref.name,
+                    "numero_controle_pncp": cand.numero_controle_pncp,
+                },
+                extraction=extraction, pdf_path=file_path,
+            )
+            read = document_sources().read(
+                snapshot["source_ref"], workspace_id=workspace_id,
+                cursor=cursor, paginas=paginas, busca_literal=busca_literal,
+            )
+        except DocumentSourceError as exc:
+            return {"status": "erro", "code": exc.code, "erro": str(exc)}
+        return {**result, **read}
 
     def _verificar_estrutura_pdf(texto: str, paginas: int, file_path: str) -> Dict[str, Any]:
         """Verificação estrutural do PDF: texto vazio, corrompido, etc."""
@@ -1251,19 +1315,35 @@ def create_domain_tools(
         """
         return {"tool_name": "destacar_candidato", "arguments": {"candidate_id": str(candidate_id)}}
 
+    def price_research_target(revision, target_key):
+        state = price_research_cases.research_targets(
+            db, tool_context, workspace_id,
+            referential_revision=revision or default_referential_revision,
+        )
+        if state["status"] != "sucesso":
+            return None, state
+        targets = [target for target in state["targets"] if target["included"]]
+        if target_key:
+            selected = next((target for target in targets if target["key"] == target_key), None)
+            if selected is None:
+                return None, {"status": "rejected", "code": "invalid_reference_target", "targets": targets}
+        elif len(targets) == 1:
+            selected = targets[0]
+        else:
+            return None, {"status": "needs_target", "targets": targets}
+        return selected, state
+
     def gerar_relatorio_art23(
         referential_revision: Optional[str] = None,
-        homologated_search_exhausted: bool = False,
         objective: str = "neutral",
-        research_quantity: Optional[float] = None,
+        reference_target_key: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
-        Project the Art. 23 report from revisioned PriceObservations only.
+        Return a compact canonical report for one confirmed research target.
 
-        This compatibility wrapper is retained for callers that still import
-        the historical tool name, but it no longer treats candidate cards or
-        legacy estimated fields as report evidence.  The canonical HTTP
-        report endpoints use the same Price Research projection.
+        Read target keys with consultar_pesquisa_precos. Quantity, sample
+        sufficiency and estimated-price fallback are derived from the confirmed
+        Referential, persisted assessments and search receipts.
         """
         price_research_cases.revalidate_scope(
             db,
@@ -1271,27 +1351,16 @@ def create_domain_tools(
             workspace_id,
             action="price_research.tool.report",
         )
-        candidates = workspace_cases.list_candidates(
-            db,
-            tool_context,
-            workspace_id,
-            limit=100_000,
-            offset=0,
+        target, state = price_research_target(referential_revision, reference_target_key)
+        if target is None:
+            return state
+        revision = state["referential_revision"]
+        projection = price_research_cases.report_projection(
+            db, tool_context, workspace_id,
+            referential_revision=revision,
+            reference_target_key=target["key"],
+            objective=objective,
         )
-        revision = referential_revision or price_research_cases.latest_referential_revision(
-            db, tool_context, workspace_id
-        )
-        projection = None
-        if revision:
-            projection = price_research_cases.report_projection(
-                db,
-                tool_context,
-                workspace_id,
-                referential_revision=revision,
-                homologated_search_exhausted=homologated_search_exhausted,
-                objective=objective,
-                research_quantity=research_quantity,
-            )
 
         statistics_payload = (projection or {}).get("primary_statistics") or {
             "quantidade_amostras": 0,
@@ -1311,10 +1380,43 @@ def create_domain_tools(
             "limitation_required": False,
             "below_minimum": True,
         }
+        rows = [{
+            "observation_id": row["id"],
+            "assessment_id": row["assessment"]["id"],
+            "candidate_id": row["candidate_id"],
+            "source_identity": row["source_identity"],
+            "description": row["description"],
+            "source_unit": row["source_unit"],
+            "comparable_unit": row["comparable_unit"],
+            "comparable_value": row["comparable_value"],
+            "statistical_value": row["statistical_value"],
+            "primary_sample": row["primary_sample"],
+            "price_basis": row["price_basis"],
+            "score_percent": row["assessment"]["score"],
+        } for row in projection["observations"]]
+        compact_projection = {
+            key: projection[key] for key in (
+                "primary_statistics", "collection", "research_quantity", "estimated_total",
+                "recommended_estimate", "estimator", "limitation", "reference_target_key",
+            )
+        }
+        compact_projection["observations"] = rows
+        # Candidate membership belongs to Workspace Core. Keep this agent adapter
+        # on the owner interface instead of reaching through to Workspace ORM.
+        total_candidates = len(workspace_cases.list_candidates(
+            db,
+            tool_context,
+            workspace_id,
+            limit=100_000,
+        ))
         return {
+            "status": ("ready" if collection["target_met"] else
+                       "ready_with_limitation" if collection["minimum_met"] else "insufficient_sample"),
             "workspace_id": workspace_id,
             "referential_revision": revision,
-            "total_candidatos": len(candidates),
+            "reference_target_key": target["key"],
+            "target": target,
+            "total_candidatos": total_candidates,
             "total_analisados": collection.get("direct_observations", 0),
             "media": statistics_payload.get("media", 0.0),
             "mediana": statistics_payload.get("mediana", 0.0),
@@ -1325,7 +1427,9 @@ def create_domain_tools(
             "quorum_alcançado": bool(collection.get("minimum_met", False)),
             "meta_alcancada": bool(collection.get("target_met", False)),
             "collection": collection,
-            "price_evidence": projection,
+            "limitation": projection["limitation"],
+            "observations": rows,
+            "price_evidence": compact_projection,
         }
 
     def buscar_pncp(
@@ -1478,6 +1582,7 @@ def create_domain_tools(
         referential_revision: Optional[str] = None,
         objective: str = "neutral",
         search_limit: int = 20,
+        reference_target_key: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Expand price research in an auditable homologated-first order.
 
@@ -1486,247 +1591,78 @@ def create_domain_tools(
         ``homologated_search_exhausted`` flag.  Search results are candidates
         for document extraction only; they are never PriceObservations.
         """
+        target, state = price_research_target(referential_revision, reference_target_key)
+        if target is None:
+            return state
         return price_research_cases.expand_evidence(
             db,
             tool_context,
             workspace_id,
             query=query,
             referential_revision=(
-                referential_revision or default_referential_revision
+                state["referential_revision"]
             ),
+            reference_target_key=target["key"],
             objective=objective,
             search_limit=search_limit,
         )
 
-    def _extract_price_table_deep(
-        candidate_id: int,
-        arquivo: Optional[Union[str, int]] = None,
-        criterios_atuais: Optional[Dict[str, Any]] = None,
-        contexto_maestro: Optional[str] = None,
-    ) -> Dict[str, Any]:
-        """
-        Extrai itens e preços de um documento de licitação usando estruturação avançada
-        e verificação rigorosa contra alucinação.
-        """
-        from app.domain.verification import _verificar_evidencia, ItemExtraido
 
-        # 1. Obter texto via ler_documento
-        resultado_leitura = ler_documento(
+
+    def registrar_observacao_preco(
+        source_ref: str,
+        observacao: PriceObservationProposal,
+    ) -> Dict[str, Any]:
+        """Record one explicit source price interpreted by Maestro or its AGY child.
+
+        Use source_ref and passage_ids returned by ler_documento. Unknown
+        quantity, unit or price stays null; a pending field requests further
+        reading without discarding other recorded observations. No LLM runs here.
+        """
+        return price_research_cases.admit_source_observation(
+            db, tool_context, workspace_id,
+            source_ref=source_ref,
+            proposal=observacao,
+            referential_revision=default_referential_revision,
+            document_sources=document_sources(),
+        )
+
+    def consultar_pesquisa_precos(
+        reference_target_key: Optional[str] = None,
+        candidate_id: Optional[int] = None,
+        observation_id: Optional[str] = None,
+        cursor: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Read confirmed targets, recorded observation IDs and sample gaps.
+
+        Reuse persisted evidence across conversations. Detail is paginated;
+        collections are evaluated separately for each confirmed research target.
+        """
+        return _json_safe(price_research_cases.research_state(
+            db, tool_context, workspace_id,
+            referential_revision=default_referential_revision,
+            reference_target_key=reference_target_key,
             candidate_id=candidate_id,
-            pergunta="Ler documento para extração de preços",
-            arquivo=arquivo,
-            estrategia="full_context"
-        )
-        
-        if resultado_leitura.get("status") != "sucesso":
-            return resultado_leitura
-            
-        extraction_key = (
-            candidate_id,
-            resultado_leitura.get("source_identity"),
-            resultado_leitura.get("pdf_path"),
-        )
-        extraction = document_extraction_cache.get(extraction_key, resultado_leitura)
-        texto_pdf = extraction.get("texto", "")
-        if not texto_pdf:
-            return {"status": "erro", "erro": "Documento não possui texto extraível."}
-        if llm is None:
-            return {
-                "status": "erro",
-                "erro": "A extração estruturada deve ser executada dentro do runtime AGY.",
-            }
-
-        # The document snapshot is now in memory. Do not retain an ORM
-        # transaction while waiting for model inference.
-        if db.in_transaction():
-            db.rollback()
-            
-        pages = _document_pages(extraction, resultado_leitura.get("pdf_path", ""))
-        selected, pending, source_context = _select_document_passages(pages, 15_000, prefer_prices=True)
-        coverage = _document_coverage(extraction, pages, selected, pending, source_context, 15_000)
-        coverage_summary = _coverage_summary(coverage)
-
-        # 2. Extração via LLM com schema enforcing
-        prompt = (
-            "Extraia a tabela de preços do documento abaixo. Para cada item, forneça a descrição exata, "
-            "quantidade, unidade, valor_unitario, valor_total, modo_adjudicacao (Por Item ou Por Lote) e "
-            "uma evidence_quote com a citação exata do documento que comprova os valores.\n"
-            "evidence_quote deve conter somente texto literal da fonte, sem Markdown, rótulos de página ou caminho. "
-            "A página e o arquivo serão associados programaticamente à citação.\n"
-            "Se não encontrar preços nos trechos fornecidos, retorne itens: []; não conclua ausência no documento.\n"
-            "ATENÇÃO: se um preço estiver ambíguo ou parcialmente informado, use null no campo numérico "
-            "correspondente e cite o texto exato em evidence_quote; nunca invente zero.\n\n"
-            "Se a unidade não estiver informada nos trechos, use null em unidade; não presuma UN.\n\n"
-            + coverage_summary + "\nOrçamento de fonte: 15000 caracteres, incluindo rótulos.\n\n"
-            + "Documento:\n" + source_context
-        )
-        
-        from pydantic import BaseModel
-        class ItensList(BaseModel):
-            resumo_contextual: str
-            itens: List[ItemExtraido]
-            
-        max_attempts = 2
-        itens_finais = []
-        todos_falharam = True
-        
-        for attempt in range(max_attempts):
-            itens_extraidos = []
-            try:
-                # Enforce schema using with_structured_output
-                llm_with_tools = llm.with_structured_output(ItensList)
-                resultado = llm_with_tools.invoke([
-                    {"role": "system", "content": "Você é um assistente especializado em extração de preços de editais. Siga estritamente o schema solicitado."},
-                    {"role": "user", "content": prompt}
-                ], max_retries=0)
-                itens_extraidos = [i.model_dump() for i in resultado.itens]
-            except Exception as e:
-                logger.warning(f"Falha no with_structured_output: {e}. Fazendo fallback para raw JSON.")
-                # Tentativa via LLM com parse fallback
-                resposta = llm.invoke([
-                    {"role": "system", "content": "Você é um assistente especializado em extração de preços de editais. Retorne um JSON estrito com uma lista 'itens' contendo: descricao, quantidade, unidade, valor_unitario, valor_total, modo_adjudicacao, e evidence_quote."},
-                    {"role": "user", "content": prompt}
-                ], max_retries=0)
-                
-                texto_resp = resposta.content
-                
-                try:
-                    if "```json" in texto_resp:
-                        texto_resp = texto_resp.split("```json")[1].split("```")[0].strip()
-                    elif "```" in texto_resp:
-                        texto_resp = texto_resp.split("```")[1].split("```")[0].strip()
-                    
-                    parsed_json = json.loads(texto_resp)
-                    itens_extraidos = parsed_json.get("itens", [])
-
-                    for item in itens_extraidos:
-                        if not isinstance(item, dict):
-                            continue
-                        for field in ("quantidade", "valor_unitario", "valor_total"):
-                            item[field] = _normalize_brazilian_number(item.get(field))
-                    
-                    # Enforce schema on fallback
-                    itens_validados = ItensList(
-                        resumo_contextual=parsed_json.get("resumo_contextual", ""),
-                        itens=itens_extraidos,
-                    )
-                    itens_extraidos = [i.model_dump() for i in itens_validados.itens]
-                except Exception as ex:
-                    logger.warning(f"Falha ao parsear JSON fallback da extração: {ex}")
-                    if attempt == max_attempts - 1:
-                        return {"status": "erro", "erro": "Falha na extração estruturada pelo LLM"}
-                    continue
-                
-            # 3. Verificação de Evidências
-            quotes = [i.get("evidence_quote", "") for i in itens_extraidos]
-            page_text = {
-                page["pagina"]: page["texto"]
-                for page in pages
-                if page.get("pagina") is not None
-            }
-            verificacoes = _verificar_evidencia(quotes, page_text or texto_pdf)
-            
-            itens_finais = []
-            algum_passou = False
-            
-            for i, item_raw in enumerate(itens_extraidos):
-                verificacao = verificacoes[i] if i < len(verificacoes) else None
-                is_verified = bool(verificacao and verificacao.verified)
-                pagina = verificacao.pagina if is_verified else None
-                source_page = next(
-                    (page for page in pages if page.get("pagina") == pagina),
-                    None,
-                )
-                
-                if is_verified:
-                    algum_passou = True
-                    
-                item_obj = ItemExtraido(
-                    descricao=item_raw.get("descricao", ""),
-                    quantidade=item_raw.get("quantidade"),
-                    unidade=item_raw.get("unidade"),
-                    valor_unitario=item_raw.get("valor_unitario"),
-                    valor_total=item_raw.get("valor_total"),
-                    modo_adjudicacao=item_raw.get("modo_adjudicacao", "Por Item"),
-                    item_key=item_raw.get("item_key"),
-                    evidence_quote=item_raw.get("evidence_quote", ""),
-                    verificado=is_verified,
-                    pagina=pagina,
-                    pdf_path=resultado_leitura.get("file_path")
-                )
-                itens_finais.append({
-                    **item_obj.model_dump(),
-                    "pdf_path": (
-                        source_page["pdf_path"]
-                        if is_verified and source_page is not None
-                        else resultado_leitura.get("pdf_path") if is_verified else None
-                    ),
-                })
-            
-            # Se a verificação falhar, tenta novamente com prompt mais estrito
-            if not algum_passou and itens_finais and attempt < max_attempts - 1:
-                logger.info("Evidências falharam. Tentando extração com prompt estrito.")
-                prompt += "\n\nATENÇÃO: A extração anterior falhou pois as evidence_quotes inventaram texto. Copie as aspas exatas (ipsis litteris) do documento."
-                continue
-            else:
-                todos_falharam = not algum_passou
-                break
-            
-        summary = f"Encontrados {len(itens_finais)} itens nos trechos fornecidos. {coverage_summary}"
-        return {
-            "status": "sucesso",
-            "candidate_id": candidate_id,
-            "itens": itens_finais,
-            "resumo_contextual": summary,
-            "cobertura": coverage,
-            "trechos_selecionados": [_passage_reference(p) for p in selected],
-            "todos_verificados": not todos_falharam,
-            "_source": resultado_leitura,
-        }
-
-    def extrair_tabela_de_precos(
-        candidate_id: int,
-        arquivo: Optional[Union[str, int]] = None,
-        criterios_atuais: Optional[Dict[str, Any]] = None,
-        contexto_maestro: Optional[str] = None,
-        price_basis: Optional[str] = None,
-        referential_revision: Optional[str] = None,
-    ) -> Dict[str, Any]:
-        """Run the existing deep extractor behind the scoped Price Research case."""
-        return price_research_cases.extract_price_table(
-            db,
-            tool_context,
-            workspace_id,
-            candidate_id,
-            extractor=lambda: _extract_price_table_deep(
-                candidate_id,
-                arquivo=arquivo,
-                criterios_atuais=criterios_atuais,
-                contexto_maestro=contexto_maestro,
-            ),
-            arquivo=arquivo,
-            price_basis=price_basis,
-            referential_revision=(
-                referential_revision or default_referential_revision
-            ),
-        )
+            observation_id=observation_id,
+            cursor=cursor,
+        ))
 
     def registrar_comparabilidade_preco(
         observation_id: str,
+        reference_target_key: str,
         score_percent: float,
         rationale: str,
-        price_basis_relation: str = "same_basis",
+        price_basis_relation: Literal["same_basis", "derived_from_global", "converted_basis", "unclear"],
+        unit_understood: bool,
         referential_revision: Optional[str] = None,
         dimension_scores: Optional[Dict[str, Any]] = None,
         mismatches: Optional[List[str]] = None,
-        evidence_satisfied: Optional[bool] = None,
-        unit_understood: bool = True,
-        price_basis_accepted: bool = True,
     ) -> Dict[str, Any]:
         """Persist the revision-scoped semantic price comparability.
 
         Args:
-            observation_id: ID retornado pela extração de preços.
+            observation_id: ID retornado por registrar_observacao_preco ou pela consulta.
+            reference_target_key: Alvo confirmado retornado por consultar_pesquisa_precos.
             score_percent: Comparabilidade em percentual de 0 a 100. Para 90%,
                 envie 90, nunca 0.90. Não é uma probabilidade entre 0 e 1.
             rationale: Justificativa semântica apoiada na evidência da fonte.
@@ -1745,13 +1681,13 @@ def create_domain_tools(
                 workspace_id,
                 observation_id,
                 referential_revision=revision,
+                reference_target_key=reference_target_key,
                 score=score_percent,
                 rationale=rationale,
                 dimension_scores=dimension_scores or {},
                 mismatches=mismatches or [],
-                evidence_satisfied=evidence_satisfied,
                 unit_understood=unit_understood,
-                price_basis_accepted=price_basis_accepted,
+                price_basis_accepted=True,
                 price_basis_relation=price_basis_relation,
             )
         except (TypeError, ValueError) as exc:
@@ -1798,155 +1734,6 @@ def create_domain_tools(
             }
         return {"status": "sucesso", "transformation": transformation}
 
-    def comparar_candidato(
-        candidate_id: int,
-        criterios_atuais: Optional[Union[Dict[str, Any], List[Dict[str, Any]], str]] = None,
-        contexto_maestro: Optional[str] = None
-    ) -> Dict[str, Any]:
-        """
-        Compara os dados extraídos de um candidato com os requisitos do usuário.
-        Retorna um score de compatibilidade e a lista usable_item_filter.
-        """
-        import json
-        
-        # 1. Snapshot local comparison inputs through the scoped Workspace case.
-        snapshot = workspace_cases.candidate_comparison_snapshot(
-            db, tool_context, workspace_id, candidate_id
-        )
-        if snapshot is None:
-            return {"erro": f"Candidato {candidate_id} não encontrado", "status": "erro"}
-
-        dados_extraidos = ""
-        raw_extractions = snapshot.get("extractions_json")
-        if raw_extractions:
-            try:
-                extracoes = json.loads(raw_extractions) if isinstance(raw_extractions, str) else raw_extractions
-                if isinstance(extracoes, list):
-                    dados_extraidos = "\n".join(str(item) for item in extracoes)
-                elif isinstance(extracoes, dict):
-                    dados_extraidos = json.dumps(extracoes, ensure_ascii=False, indent=2)
-                else:
-                    dados_extraidos = str(extracoes)
-            except (json.JSONDecodeError, TypeError):
-                dados_extraidos = ""
-
-        # 2. Strict cache check
-        if not dados_extraidos or len(dados_extraidos.strip()) < 10:
-            return {
-                "status": "erro",
-                "erro": "Nenhuma extração encontrada. O orquestrador deve chamar extrair_tabela_de_precos primeiro."
-            }
-
-        # 3. Get workspace criteria if not provided
-        criterios = criterios_atuais
-        if not criterios:
-            raw_criteria = snapshot.get("criteria_json")
-            if raw_criteria:
-                try:
-                    criterios = json.loads(raw_criteria) if isinstance(raw_criteria, str) else raw_criteria
-                except (json.JSONDecodeError, TypeError):
-                    criterios = {}
-            else:
-                criterios = {}
-
-        # 4. Build comparison prompt
-        is_transient = criterios_atuais is not None
-        dirigido_flag = criterios.get("dirigido", False) if isinstance(criterios, dict) else False
-        
-        tipo_objeto = criterios.get("tipo_objeto", "Bem") if isinstance(criterios, dict) else "Bem"
-        
-        prompt_parts = [
-            "Você é um avaliador de licitações avaliando a similaridade de um candidato com a especificação original.",
-        ]
-        if tipo_objeto == "Serviço":
-            prompt_parts.append("AVALIE ITEM A ITEM rigorosamente (Chain of Thought) focando em escopo e SLAs.")
-        elif tipo_objeto == "Contratação Integrada":
-            prompt_parts.append("AVALIE O CONJUNTO COMO UM TODO (Chain of Thought) para Contratação Integrada, focando no resultado global.")
-        else:
-            prompt_parts.append("AVALIE ITEM A ITEM (Chain of Thought) antes de dar o score final.")
-
-        prompt_parts.append("ATENÇÃO: NÃO homogeneize estruturas de preço automaticamente. Se as unidades ou embalagens diferirem (Ex: Locação Mensal vs Aquisição Definitiva), atribua um score de similaridade menor e documente a discrepância.")
-        
-        
-        if dirigido_flag:
-            prompt_parts.append("AVISO: Esta é uma licitação 'dirigida'. Não penalize o candidato por baixa disponibilidade ou exclusividade de fornecimento.")
-            
-        if contexto_maestro:
-            prompt_parts.append(f"Contexto do Maestro: {contexto_maestro}\n")
-            
-        prompt_parts.append("## EXTRAÇÕES DO CANDIDATO")
-        prompt_parts.append(dados_extraidos[:15000])  # Truncate for LLM context
-        
-        prompt_parts.append("\n## ESPECIFICAÇÃO / CRITÉRIOS ALVO")
-        if isinstance(criterios, dict):
-            prompt_parts.append(json.dumps(criterios, indent=2, ensure_ascii=False))
-        else:
-            prompt_parts.append(str(criterios))
-            
-        prompt_parts.append("\nRetorne um JSON OBRIGATÓRIO com o seguinte formato:")
-        prompt_parts.append('{"analise_item_a_item": "...", "score": 0 a 100, "usable_item_filter": ["Item 1 -> VALID", "Item 2 -> INVALID"], "justificativa": "..."}')
-
-        prompt = "\n".join(prompt_parts)
-
-        if llm is None:
-            return {
-                "status": "erro",
-                "erro": "A comparação deve ser executada dentro do runtime AGY.",
-                "candidate_id": candidate_id,
-            }
-
-        # The local snapshot is complete. Do not retain a transaction while
-        # waiting for model inference; writes revalidate the scoped child below.
-        if db.in_transaction():
-            db.rollback()
-
-        parsed = None
-        for attempt in range(2):
-            try:
-                resposta = llm.invoke([{"role": "user", "content": prompt}])
-                texto = resposta.content
-                
-                if "```json" in texto:
-                    texto = texto.split("```json")[1].split("```")[0].strip()
-                elif "```" in texto:
-                    texto = texto.split("```")[1].split("```")[0].strip()
-
-                parsed = json.loads(texto)
-                break
-            except Exception as e:
-                logger.warning(f"Erro ao parsear resposta de comparar_candidato (tentativa {attempt+1}): {e}")
-                if attempt == 1:
-                    return {
-                        "status": "erro",
-                        "erro": "Erro no parser do LLM.",
-                        "candidate_id": candidate_id
-                    }
-
-        score = min(100, max(0, parsed.get("score", 50)))
-        
-        # 5. Save to analisar_profunda_json (ONLY if not a transient cross-examination)
-        if not is_transient:
-            try:
-                workspace_cases.save_candidate_comparison(
-                    db,
-                    tool_context,
-                    workspace_id,
-                    candidate_id,
-                    parsed,
-                )
-            except Exception:
-                pass
-
-        return {
-            "status": "sucesso",
-            "candidate_id": candidate_id,
-            "candidate_title": snapshot.get("candidate_title"),
-            "score": score,
-            "auto_approval_candidate": score >= 80,
-            "usable_item_filter": parsed.get("usable_item_filter", []),
-            "justificativa": parsed.get("justificativa", ""),
-            "analise_cot": parsed.get("analise_item_a_item", "")
-        }
 
     canonical_synthesis_available = False
     if current_investigation_id is not None:
@@ -1983,10 +1770,10 @@ def create_domain_tools(
         gerar_relatorio_art23,
         buscar_pncp,
         buscar_evidencias_preco,
-        extrair_tabela_de_precos,
+        registrar_observacao_preco,
+        consultar_pesquisa_precos,
         registrar_comparabilidade_preco,
         transformar_base_preco,
-        comparar_candidato,
         *(
             [
                 preparar_cobertura_investigacao,
@@ -2013,6 +1800,7 @@ def create_scoped_domain_tools(
     execution_context: Optional[ExecutionContext] = None,
     authorization_policy: Optional[AuthorizationPolicy] = None,
     investigation_context: Optional[InvestigationToolContext] = None,
+    document_source_store: Optional[Any] = None,
 ) -> List[Any]:
     """Return AGY callables whose every invocation owns one short ORM session.
 
@@ -2057,6 +1845,7 @@ def create_scoped_domain_tools(
             execution_context=context,
             authorization_policy=policy,
             investigation_context=current_investigation_context(),
+            document_source_store=document_source_store,
         )
         tool_names = [
             name
@@ -2091,6 +1880,7 @@ def create_scoped_domain_tools(
                     execution_context=context,
                     authorization_policy=policy,
                     investigation_context=current_investigation_context(),
+                    document_source_store=document_source_store,
                 )
                 target = next(
                     (

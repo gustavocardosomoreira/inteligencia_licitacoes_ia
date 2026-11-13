@@ -1,12 +1,13 @@
 # Proposta: ferramentas de Pesquisa de Preços com admissão independente da inferência
 
-`status`: **PROPOSTA PARA DISCUSSÃO — NÃO IMPLEMENTADA**
+`status`: **APROVADA PELO USUÁRIO — IMPLEMENTAÇÃO EM ANDAMENTO**
 
 `date`: 2026-11-12
 
-Esta é a arquitetura recomendada solicitada pelo usuário, não uma decisão aceita.
-As ADRs vigentes continuam normativas. Substitui, como proposta em discussão, o
-esboço genérico da pesquisa de padrões; não substitui a ADR-005 por publicação.
+Esta arquitetura foi aprovada pelo usuário para implementação completa com
+testes e documentação. A revisão da ADR-005 acompanha a implementação. Substitui
+o esboço genérico da pesquisa de padrões. Detalhes de implementação e limitações
+verificadas são registrados no handoff; esta aprovação não é um aceite de runtime.
 O estado de implementação continua em [wave2-final-handoff.md](../handoffs/wave2-final-handoff.md).
 
 ## 1. Problema demonstrado e limite da conclusão

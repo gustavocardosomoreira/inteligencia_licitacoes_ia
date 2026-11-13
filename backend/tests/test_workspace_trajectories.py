@@ -266,7 +266,10 @@ async def test_runtime_enables_only_main_start_subagent_and_disables_nested_chil
     def ler_documento():
         pass
 
-    def extrair_tabela_de_precos():
+    def registrar_observacao_preco():
+        pass
+
+    def consultar_pesquisa_precos():
         pass
 
     def buscar_pncp():
@@ -280,7 +283,7 @@ async def test_runtime_enables_only_main_start_subagent_and_disables_nested_chil
         maestro_instructions="",
         user_message="analisar profundamente o candidato 1",
         metadata={"system_prompt": "prompt"},
-        tools=[ler_documento, extrair_tabela_de_precos, buscar_pncp],
+        tools=[ler_documento, registrar_observacao_preco, consultar_pesquisa_precos, buscar_pncp],
     )
     runtime = WorkspaceAgentRuntime(
         MagicMock(), bridge_factory=lambda **_: Bridge(), agent_factory=FakeAgent
@@ -300,7 +303,8 @@ async def test_runtime_enables_only_main_start_subagent_and_disables_nested_chil
     assert child.capabilities.enabled_tools == []
     assert {tool.__name__ for tool in child.tools} == {
         "ler_documento",
-        "extrair_tabela_de_precos",
+        "registrar_observacao_preco",
+        "consultar_pesquisa_precos",
     }
 
 

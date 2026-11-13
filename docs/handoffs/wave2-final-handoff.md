@@ -2,13 +2,85 @@
 
 `updated`: 2026-11-12
 
-## Arquitetura concreta solicitada — proposta para discussão — 2026-11-12
+## Implementação autorizada em andamento — 2026-11-12
+
+O usuário aprovou a arquitetura por ferramenta e pediu implementação, testes e
+documentação completos, permitindo subagentes do mesmo modelo. `/ask-matt` foi
+lido: neste estágio o fluxo é implementação/TDD/revisão, sem nova entrevista.
+A aprovação supersede o estado de proposta não aceita nas seções históricas
+abaixo; não autoriza agrupar os patches candidatos em um merge indiscriminado.
+
+Branch atual `codex/price-research-source-admission`, base `07945e9`, na mesma
+worktree de estabilização. Fonte/admissão/consulta/filho têm testes públicos
+iniciais verdes (10 testes); o catálogo já não expõe os dois inferenciadores
+antigos. Alvos/populações/migração `f176c3d4e5f6` foram implementados por subagente
+e verificaram 68 testes, 1 skip histórico. Leitura documental durável e integração
+de relatório/UI estão sendo integradas; ainda não há aceite da pesquisa completa.
+Nada foi publicado no Railway nem integrado à main nesta implementação.
+
+Próximos passos obrigatórios: concluir comprovante durável da expansão homologada,
+admissão/leitura/relatório por alvo e UI; migrar regressões dos contratos retirados;
+revisar ADRs/specs/glossário; bateria completa, revisão Standards/Spec e aceite DEV
+sem alterar providers/configuração nem interromper turno em execução.
+
+### Checkpoint — regressões legadas migradas para o contrato canônico — 2026-11-12
+
+A suíte completa anterior terminou com 5 falhas, todas em testes que ainda esperavam
+contratos retirados: três relatórios sem alvo referencial confirmado e dois testes do
+`extrair_tabela_de_precos`. Os relatórios foram migrados para revisão/alvo confirmado
+(`rev-1:scope`) e o teste do inferenciador aposentado foi removido; catálogo, filho e
+idempotência do novo caminho já possuem regressões próprias. Revalidação focada: 5/5
+testes verdes. Próximo passo: bateria backend/frontend completa, `diff --check`, revisão
+Standards/Spec e somente então validação DEV/integração autorizada.
+
+### Checkpoint — validação local completa antes da revisão — 2026-11-12
+
+A implementação atual passou a suíte backend completa (1555 passed, 11 skipped),
+a suíte frontend completa (40 arquivos / 439 testes) e `npm run build`. O
+`git diff --check` também passou; os únicos avisos são de conversão LF/CRLF.
+A inspeção arquitetural local confirmou que os adapters protegidos não acessam
+Workspace ORM/PNCP diretamente, o caminho fonte/admissão não contém `RouterLLM`,
+`extrair_tabela_de_precos` e `comparar_candidato` não pertencem ao catálogo
+canônico, `source_ref`/`passage_ids` permanecem vinculados à versão documental e
+as migrações são aditivas sem reclassificação de avaliações históricas. Para um
+alvo confirmado, quantidade e esgotamento da busca homologada são recuperados do
+Referencial/receipt persistido, ignorando flags livres do chamador. O relatório
+LLM continua limitado à prosa auxiliar; amostra, cálculos, suficiência e exports
+são determinísticos.
+
+Próximo gate: revisão independente Standards + Spec do working tree contra
+`07945e9`. Só corrigir achados acionáveis; se a revisão ficar limpa, atualizar
+este handoff com o resultado final antes de integrar/publicar.
+
+### Checkpoint — achados de revisão corrigidos e contrato público simplificado — 2026-11-12
+
+A revisão Spec encontrou três falhas de fronteira: comparabilidade nova sem alvo
+confirmado, política corrente ainda influenciável por quantidade/esgotamento livres
+e `passage_id` fabricável a partir de offsets válidos. As três foram corrigidas na
+origem: alvo confirmado obrigatório para novas avaliações/congelamentos, quantidade
+e esgotamento derivados de Referencial/receipts persistidos, e passages emitidos com
+receipt opaco persistente validado pelo servidor. O frontend e as APIs atuais deixaram
+de enviar quantidade livre; quantidade desconhecida no Referencial permanece
+desconhecida. Regressões focadas: backend 137/137 e frontend 17/17 verdes.
+
+Validação final após esses ajustes: backend completo **1558 passed / 12 skipped**;
+frontend completo **40 arquivos / 439 testes**; `npm run build` verde; e
+`git diff --check` sem erros (somente avisos LF/CRLF). A revisão Standards
+independente terminou sem achados acionáveis. Os quatro testes legados encontrados
+na primeira repetição da suíte completa foram migrados para criar/usar Referencial
+e alvo confirmados, preservando o objetivo original dos testes; a repetição completa
+posterior ficou verde.
+
+Gate local concluído. Próximo passo: integração autorizada na `main` e validação
+no Railway DEV, preservando providers, credenciais, dados e configuração de recursos.
+
+## HISTÓRICO / SUPERSEDED — arquitetura concreta solicitada — proposta para discussão — 2026-11-12
 
 O usuário pediu desenho completo por ferramenta antes de implementar. A proposta
 recomendada está em
 [redesenho das ferramentas de Pesquisa de Preços](../architecture/price_research_tools_redesign_proposal.md),
-explicitamente NÃO IMPLEMENTADA/NÃO ACEITA. Ela substitui o esboço genérico como
-proposta de discussão; as ADRs atuais e o estado de código abaixo permanecem.
+À época desta seção, ela ainda estava NÃO IMPLEMENTADA/NÃO ACEITA. Esse estado foi
+superseded pela aprovação registrada no topo deste handoff e pela ADR-005 aceita.
 
 Propõe retirar `extrair_tabela_de_precos` e `comparar_candidato` do catálogo desse
 fluxo e expor admissão sem inferência (`registrar_observacao_preco`) e consulta
@@ -19,7 +91,7 @@ foi observada no código, mas não é causa comprovada da falha dos elevadores.
 Não executar o desenho por inferência desta documentação; apresentar/discutir a
 mudança da ADR-005 primeiro. Sem código, testes de provider ou deploy nesta etapa.
 
-## Revisão das ADRs — preservar a fronteira de extração vigente — 2026-11-12
+## HISTÓRICO / SUPERSEDED — revisão das ADRs — preservar a fronteira de extração vigente — 2026-11-12
 
 A pedido do usuário, a ADR-005 foi conferida integralmente junto às ADRs 006,
 008, 009, 012 e 014 e à issue #167. A ADR-005 prevê explicitamente inferência
@@ -50,7 +122,7 @@ isso não invalida a extração da ADR-005 nem prova a correção dos casos falh
 Nenhum código/ADR/deploy foi alterado nesta pesquisa. Evidência e alternativas:
 [padrões de extração e orquestração](../research/2026-11-12-extraction-agent-orchestration-patterns.md).
 
-## Extração — comparação de fonte concluída; proposta antes de implementar — 2026-11-12
+## HISTÓRICO / SUPERSEDED — extração — comparação de fonte concluída; proposta antes de implementar — 2026-11-12
 
 > Proposta preliminar suspensa pela revisão das ADRs acima. As evidências da
 > comparação permanecem válidas; não há autorização para alterar a ADR-005.
@@ -75,7 +147,7 @@ caso real e OCR antes de habilitar a fronteira; retirar a inferência interna
 obrigatória somente com evidência. Não adicionar nova camada de retries nem
 implementar RAG por inferência. Evidência detalhada no diagnóstico abaixo.
 
-## Extração — correção local de tolerância e revisão de premissas — 2026-11-12
+## HISTÓRICO / SUPERSEDED — extração — correção local de tolerância e revisão de premissas — 2026-11-12
 
 O usuário autorizou trabalhar na extração e reforçou que a causa-raiz pode estar
 no desenho e nas premissas do fluxo. Há um patch local, ainda sem deploy, que

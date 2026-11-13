@@ -99,6 +99,7 @@ def test_api_exposes_observation_assessment_summary_and_freeze(api_client):
         f"/api/workspace/{workspace.id}/price-observations/{observation_id}/assessments",
         json={
             "referential_revision": "rev-1",
+            "reference_target_key": "rev-1:scope",
             "score": 90,
             "rationale": "Escopo conferido",
             "dimension_scores": {"scope": 90},
@@ -109,7 +110,11 @@ def test_api_exposes_observation_assessment_summary_and_freeze(api_client):
 
     summary = client.get(
         f"/api/workspace/{workspace.id}/price-evidence/summary",
-        params={"referential_revision": "rev-1", "objective": "upper"},
+        params={
+            "referential_revision": "rev-1",
+            "reference_target_key": "rev-1:scope",
+            "objective": "upper",
+        },
     )
     assert summary.status_code == 200
     assert summary.json()["direct_observations"] == 1
@@ -121,6 +126,7 @@ def test_api_exposes_observation_assessment_summary_and_freeze(api_client):
         json={
             "assessment_ids": [assessment_id],
             "referential_revision": "rev-1",
+            "reference_target_key": "rev-1:scope",
             "objective": "upper",
             "objective_threshold": 5000,
         },
@@ -154,6 +160,7 @@ def test_api_exposes_price_basis_transformation_and_explicit_acceptance(api_clie
         f"/api/workspace/{workspace.id}/price-observations/{observation_id}/assessments",
         json={
             "referential_revision": "rev-box",
+            "reference_target_key": "rev-box:scope",
             "score": 92,
             "rationale": "A fonte publica preço por caixa.",
             "price_basis_relation": "converted_basis",
@@ -201,7 +208,10 @@ def test_api_exposes_price_basis_transformation_and_explicit_acceptance(api_clie
 
     before = client.get(
         f"/api/workspace/{workspace.id}/price-evidence/report",
-        params={"referential_revision": "rev-box"},
+        params={
+            "referential_revision": "rev-box",
+            "reference_target_key": "rev-box:scope",
+        },
     )
     assert before.status_code == 200
     assert before.json()["primary_values"] == []
@@ -215,7 +225,10 @@ def test_api_exposes_price_basis_transformation_and_explicit_acceptance(api_clie
 
     after = client.get(
         f"/api/workspace/{workspace.id}/price-evidence/report",
-        params={"referential_revision": "rev-box"},
+        params={
+            "referential_revision": "rev-box",
+            "reference_target_key": "rev-box:scope",
+        },
     )
     assert after.status_code == 200
     assert after.json()["primary_values"] == [5.0]

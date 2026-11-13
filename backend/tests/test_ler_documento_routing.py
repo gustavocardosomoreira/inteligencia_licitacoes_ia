@@ -7,6 +7,7 @@ specifically, source-type inference from enrichment cache columns
 to pncp_client.baixar_arquivo(source_type=...).
 """
 
+import hashlib
 import json
 import pytest
 from types import SimpleNamespace
@@ -25,7 +26,18 @@ CONTRATO_NCP = "80881915000192-1-000020/2026"
 @pytest.fixture(autouse=True)
 def mock_pdf_extraction_and_llm():
     with patch("app.services.pdf_extraction.extrair_de_arquivo") as mock_ext:
-        mock_ext.return_value = {"texto": "A" * 100, "paginas_processadas": 1, "ocr_aplicado": False, "metodo": "fake"}
+        def fake_extraction(filepath, *args, **kwargs):
+            with open(filepath, "rb") as source_file:
+                source_hash = hashlib.sha256(source_file.read()).hexdigest()
+            return {
+                "texto": "A" * 100,
+                "paginas_processadas": 1,
+                "ocr_aplicado": False,
+                "metodo": "fake",
+                "source_hash": source_hash,
+            }
+
+        mock_ext.side_effect = fake_extraction
         yield
 
 
@@ -66,11 +78,14 @@ def bridge_legacy_transport_assertions(monkeypatch, tmp_path):
 
 
 @pytest.fixture
-def db_session():
+def db_session(tmp_path):
     engine = create_engine("sqlite:///:memory:")
     Base.metadata.create_all(bind=engine)
     Session = sessionmaker(bind=engine)
     session = Session()
+    from app.procurement.document_sources import DocumentSourceStore
+
+    session.info["document_source_store"] = DocumentSourceStore(tmp_path)
     yield session
     session.close()
 
@@ -93,7 +108,10 @@ def _make_candidate(db, ws_id, arquivos_json=None, atas_json=None, contratos_jso
 
 
 def _get_tools(db, ws_id):
-    return {t.__name__: t for t in create_domain_tools(db=db, workspace_id=ws_id)}
+    return {t.__name__: t for t in create_domain_tools(
+        db=db, workspace_id=ws_id,
+        document_source_store=db.info["document_source_store"],
+    )}
 
 
 # ── Source-type inference tests ──────────────────────────────────────────

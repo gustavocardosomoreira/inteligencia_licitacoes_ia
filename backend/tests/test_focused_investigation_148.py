@@ -538,16 +538,16 @@ def test_focused_child_has_no_generic_analysis_write_and_keeps_price_admission_t
     def ler_documento():
         return None
 
-    def extrair_tabela_de_precos():
+    def registrar_observacao_preco():
+        return None
+
+    def consultar_pesquisa_precos():
         return None
 
     def registrar_comparabilidade_preco():
         return None
 
     def transformar_base_preco():
-        return None
-
-    def comparar_candidato():
         return None
 
     def salvar_analise():
@@ -557,20 +557,20 @@ def test_focused_child_has_no_generic_analysis_write_and_keeps_price_admission_t
         [
                 obter_detalhes_candidato,
                 ler_documento,
-                extrair_tabela_de_precos,
+                registrar_observacao_preco,
+                consultar_pesquisa_precos,
                 registrar_comparabilidade_preco,
                 transformar_base_preco,
-                comparar_candidato,
                 salvar_analise,
             ]
     )
     child_tool_names = {tool.__name__ for tool in config.tools}
 
     assert "ler_documento" in child_tool_names
-    assert "extrair_tabela_de_precos" in child_tool_names
+    assert "registrar_observacao_preco" in child_tool_names
+    assert "consultar_pesquisa_precos" in child_tool_names
     assert "registrar_comparabilidade_preco" in child_tool_names
     assert "transformar_base_preco" in child_tool_names
-    assert "comparar_candidato" in child_tool_names
     assert "salvar_analise" not in child_tool_names
     assert "fonte" in config.system_instructions.lower()
     assert "verific" in config.system_instructions.lower()

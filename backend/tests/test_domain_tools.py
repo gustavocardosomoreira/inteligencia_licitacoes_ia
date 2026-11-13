@@ -481,6 +481,11 @@ def test_gerar_relatorio_art23_statistics(db_session):
     db_session.add_all(cands)
     db_session.commit()
 
+    from app.workspace_core.referential import ReferentialRevisionService
+
+    referentials = ReferentialRevisionService(CandidateDecisionService())
+    referentials.confirm_revision(db_session, ws.id, "rev-1", actor="test")
+
     evidence_service = PriceEvidenceService()
     for i, (candidate, value) in enumerate(zip(cands, [1000.0, 1200.0, 1500.0, 1800.0, 2000.0])):
         observation = evidence_service.create_observation(
@@ -506,6 +511,7 @@ def test_gerar_relatorio_art23_statistics(db_session):
             referential_revision="rev-1",
             score=90,
             rationale="Evidência conferida",
+            reference_target_key="rev-1:scope",
         )
 
     tools = {t.__name__: t for t in create_domain_tools(db=db_session, workspace_id="ws-1")}
@@ -534,14 +540,20 @@ def test_gerar_relatorio_art23_ignores_candidate_estimates_without_price_evidenc
     db_session.add_all([ws, candidate])
     db_session.commit()
 
+    from app.workspace_core.referential import ReferentialRevisionService
+
+    referentials = ReferentialRevisionService(CandidateDecisionService())
+    referentials.confirm_revision(db_session, ws.id, "rev-1", actor="test")
+
     tools = {t.__name__: t for t in create_domain_tools(db=db_session, workspace_id=ws.id)}
-    report = tools["gerar_relatorio_art23"]()
+    report = tools["gerar_relatorio_art23"](referential_revision="rev-1")
 
     assert report["total_candidatos"] == 1
     assert report["total_analisados"] == 0
     assert report["media"] == 0.0
     assert report["quorum_alcançado"] is False
-    assert report["price_evidence"] is None
+    assert report["reference_target_key"] == "rev-1:scope"
+    assert report["price_evidence"]["observations"] == []
 
 
 def _search_result(numero: str, *, homologated: float | None = None, estimated: float | None = None):

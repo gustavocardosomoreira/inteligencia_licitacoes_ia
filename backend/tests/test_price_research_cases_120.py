@@ -121,6 +121,7 @@ def test_price_research_runs_after_benchmarking_without_converting_capability_st
             workspace.id,
             observation["id"],
             referential_revision="rev-1",
+            reference_target_key="rev-1:scope",
             score=95,
             rationale="Mesmo objeto, unidade e especificação",
         )
@@ -130,6 +131,7 @@ def test_price_research_runs_after_benchmarking_without_converting_capability_st
             workspace.id,
             [assessment["id"]],
             referential_revision="rev-1",
+            reference_target_key="rev-1:scope",
         )
 
         assert db.get(Workspace, workspace.id).modo_operacao == "benchmarking"
@@ -345,6 +347,7 @@ async def test_report_releases_transaction_and_rejects_revision_superseded_durin
             workspace.id,
             observation["id"],
             referential_revision="rev-1",
+            reference_target_key="rev-1:scope",
             score=95,
             rationale="Mesmo objeto, unidade e especificação",
         )
@@ -377,6 +380,7 @@ async def test_report_releases_transaction_and_rejects_revision_superseded_durin
                 context,
                 workspace.id,
                 referential_revision="rev-1",
+                reference_target_key="rev-1:scope",
             )
 
         db.expire_all()

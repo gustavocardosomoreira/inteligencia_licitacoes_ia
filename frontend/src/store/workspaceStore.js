@@ -252,8 +252,31 @@ export const useWorkspaceStore = create((set, get) => ({
   isReportModalOpen: false,
   isFetchingReportPreview: false,
   reportPreviewData: null,
+  reportPreviewError: null,
+  reportExportError: null,
+  reportPreviewRequest: null,
+  reportTargetsRequest: null,
+  reportTargets: [],
+  reportTargetsWorkspaceId: null,
+  reportTargetsError: null,
+  isFetchingReportTargets: false,
+  reportSessionId: 0,
 
-  setReportModalOpen: (open) => set({ isReportModalOpen: open }),
+  invalidateReportPreview: () => set({
+    reportPreviewRequest: null, reportPreviewData: null,
+    reportPreviewError: null, reportExportError: null, isFetchingReportPreview: false,
+  }),
+  clearReportState: () => set(state => ({
+    reportSessionId: state.reportSessionId + 1,
+    reportPreviewRequest: null, reportPreviewData: null, reportPreviewError: null,
+    reportExportError: null, isFetchingReportPreview: false,
+    reportTargetsRequest: null, reportTargets: [], reportTargetsWorkspaceId: null,
+    reportTargetsError: null, isFetchingReportTargets: false,
+  })),
+  setReportModalOpen: (open) => {
+    get().clearReportState();
+    set({ isReportModalOpen: open });
+  },
   toggleCandidateExpansion: (candidateId) => set(state => {
     const nextExpandedCandidateId = state.expandedCandidateId === candidateId ? null : candidateId;
     if (nextExpandedCandidateId === null) {
@@ -1482,40 +1505,80 @@ export const useWorkspaceStore = create((set, get) => ({
     set({ analysisStatus: 'parado', analysisMessage: 'Stopped' });
   },
 
-  fetchReportPreview: async (candidateIds = null, metricaReferencia = 'mediana', observacoesUsuario = '', researchQuantity = null) => {
+  fetchReportTargets: async () => {
     const ws = get().currentWorkspace;
     if (!ws) return null;
-
-    set({ isFetchingReportPreview: true });
+    const request = { workspaceId: ws.id, sessionId: get().reportSessionId };
+    const isCurrent = () => get().reportTargetsRequest === request
+      && get().currentWorkspace?.id === ws.id && get().reportSessionId === request.sessionId;
+    set({ reportTargetsRequest: request, reportTargets: [], reportTargetsWorkspaceId: null,
+      reportTargetsError: null, isFetchingReportTargets: true });
     try {
-      const res = await fetch(`${API_BASE}/workspace/${ws.id}/relatorio/preview`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          candidate_ids: candidateIds,
-          metrica_referencia: metricaReferencia,
-          observacoes_usuario: observacoesUsuario,
-          research_quantity: researchQuantity
-        })
-      });
-
+      const res = await fetch(`${API_BASE}/workspace/${ws.id}/price-evidence/targets`);
       if (!res.ok) {
-        throw new Error(`Erro ao gerar prévia do relatório: ${res.statusText}`);
+        const error = await res.json().catch(() => ({}));
+        throw new Error(error.detail || `Erro ao carregar alvos da pesquisa: ${res.status}`);
       }
-
       const data = await res.json();
-      set({ reportPreviewData: data, isFetchingReportPreview: false });
+      if (data.status !== 'sucesso' || !Array.isArray(data.targets)) {
+        throw new Error('Não foi possível obter os alvos confirmados da pesquisa.');
+      }
+      if (!isCurrent()) return null;
+      set({ reportTargets: data.targets, reportTargetsWorkspaceId: ws.id, isFetchingReportTargets: false });
       return data;
     } catch (err) {
-      console.error('Erro no preview do relatório:', err);
-      set({ isFetchingReportPreview: false });
+      if (isCurrent()) set({ reportTargetsError: err.message, isFetchingReportTargets: false });
       return null;
     }
   },
 
-  exportReport: async (candidateIds = null, metricaReferencia = 'mediana', observacoesUsuario = '', format = 'excel', researchQuantity = null) => {
+  fetchReportPreview: async (candidateIds = null, metricaReferencia = 'mediana', observacoesUsuario = '', referenceTargetKey = null) => {
+    const ws = get().currentWorkspace;
+    if (!ws) return null;
+    const body = {
+      candidate_ids: candidateIds, metrica_referencia: metricaReferencia,
+      observacoes_usuario: observacoesUsuario,
+      ...(referenceTargetKey ? { reference_target_key: referenceTargetKey } : {}),
+    };
+    const request = { workspaceId: ws.id, sessionId: get().reportSessionId, body };
+    const isCurrent = () => get().reportPreviewRequest === request
+      && get().currentWorkspace?.id === ws.id && get().reportSessionId === request.sessionId;
+    set({ isFetchingReportPreview: true, reportPreviewData: null, reportPreviewError: null,
+      reportExportError: null, reportPreviewRequest: request });
+    try {
+      const res = await fetch(`${API_BASE}/workspace/${ws.id}/relatorio/preview`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body)
+      });
+
+      if (!res.ok) {
+        const error = await res.json().catch(() => ({}));
+        throw new Error(error.detail || `Erro ao gerar prévia do relatório: ${res.status}`);
+      }
+
+      const data = await res.json();
+      if (!isCurrent()) return null;
+      if ((referenceTargetKey && data.reference_target_key !== referenceTargetKey)
+        || (data.workspace_id && data.workspace_id !== ws.id)) {
+        throw new Error('A prévia recebida não corresponde ao alvo da pesquisa selecionado.');
+      }
+      set({ reportPreviewData: data, isFetchingReportPreview: false });
+      return data;
+    } catch (err) {
+      if (isCurrent()) set({ reportPreviewData: null, reportPreviewError: err.message, isFetchingReportPreview: false });
+      return null;
+    }
+  },
+
+  exportReport: async (candidateIds = null, metricaReferencia = 'mediana', observacoesUsuario = '', format = 'excel', referenceTargetKey = null) => {
     const ws = get().currentWorkspace;
     if (!ws) return false;
+    const sessionId = get().reportSessionId;
+    const previewRequest = get().reportPreviewRequest;
+    const isCurrent = () => get().currentWorkspace?.id === ws.id && get().reportSessionId === sessionId
+      && get().reportPreviewRequest === previewRequest;
+    set({ reportExportError: null });
 
     try {
       const res = await fetch(`${API_BASE}/workspace/${ws.id}/relatorio/export`, {
@@ -1526,15 +1589,17 @@ export const useWorkspaceStore = create((set, get) => ({
           metrica_referencia: metricaReferencia,
           observacoes_usuario: observacoesUsuario,
           format: format,
-          research_quantity: researchQuantity
+          ...(referenceTargetKey ? { reference_target_key: referenceTargetKey } : {})
         })
       });
 
       if (!res.ok) {
-        throw new Error(`Erro ao exportar relatório: ${res.statusText}`);
+        const error = await res.json().catch(() => ({}));
+        throw new Error(error.detail || `Erro ao exportar relatório: ${res.status}`);
       }
 
       const blob = await res.blob();
+      if (!isCurrent()) return false;
       const url = window.URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
@@ -1550,8 +1615,7 @@ export const useWorkspaceStore = create((set, get) => ({
       window.URL.revokeObjectURL(url);
       return true;
     } catch (err) {
-      console.error('Erro na exportação do relatório:', err);
-      alert(`Falha ao exportar relatório: ${err.message}`);
+      if (isCurrent()) set({ reportExportError: `Falha ao exportar relatório: ${err.message}` });
       return false;
     }
   },

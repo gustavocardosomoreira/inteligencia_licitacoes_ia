@@ -14,28 +14,24 @@
 - **HIPÓTESE** — a seleção pode separar preço e unidade/cabeçalho/condições da
   fonte. Nesse caso, aceitar `unidade: null` corrige a perda do lote de itens,
   mas não recupera a informação necessária para a pesquisa.
-- **PENDENTE** — comparar fonte original, trechos efetivamente selecionados e
-  resposta nos casos falhos antes de decidir entre melhorar seleção/estrutura,
-  recuperação adicional ou simplificar a inferência interna. Não implementar
-  RAG nem aumentar timeouts como conclusão automática dessa hipótese.
-- **HIPÓTESE / proposta do usuário** — ferramentas de acesso às fontes e de
+- **PRÁTICA / diagnóstico concluído** — a comparação do caso real mostrou fonte
+  curta e texto de preço/cabeçalho preservado; excesso de contexto ou falta de
+  RAG não explicavam aquela falha. A resposta interna que produziu `unidade: null`
+  não estava persistida, portanto o motivo semântico específico não foi inventado.
+- **DECIDIDO / proposta do usuário aprovada** — ferramentas de acesso às fontes e de
   registro podem ter contratos mais simples, enquanto o próprio Maestro decide
   entre interpretar uma leitura delimitada e delegar investigação a um subagente
-  nativo do AGY. Comparar essa responsabilidade com a extração LLM encapsulada
-  prevista pela ADR-005; a existência de MCP ou de um subagente não torna uma
-  interpretação determinística. Pesquisa de padrões externos não aprova uma
-  mudança arquitetural nem demonstra, sozinha, a causa das falhas observadas.
-- **IDEIA / arquitetura proposta, não aceita** — substituir a extração LLM
-  obrigatória no catálogo por admissão explícita de observações interpretadas
+  nativo do AGY. A ADR-005 foi atualizada para essa responsabilidade.
+- **DECIDIDO / implementação autorizada** — substituir a extração LLM obrigatória
+  no catálogo por admissão explícita de observações interpretadas
   pelo Maestro/filho, reutilizando os casos existentes. Unificar a comparação
   canônica por observação/item alvo e oferecer consulta compacta para retomada.
   Detalhes, limites e aceite na
   [proposta por ferramenta](../architecture/price_research_tools_redesign_proposal.md).
-- **PENDENTE / lacuna de contrato observada** — o assessment persistido tem
-  observação/revisão, mas não uma chave explícita do item do referencial;
-  `item_key` identifica o item da fonte. Endereçar o vínculo antes de prometer
-  amostras independentes em pesquisas com vários itens. Não atribuir a essa
-  lacuna o erro da extração já observado, nem reclassificar dados históricos.
+- **DECIDIDO / lacuna de contrato endereçada na implementação** — comparabilidade
+  passa a carregar `reference_target_key`; `item_key` continua identificando o
+  item da fonte. Avaliações históricas sem alvo não são distribuídas ou reescritas
+  automaticamente entre itens.
 
 ## 2026-11-11 — diagnóstico da Pesquisa de Preços: atualizar AGY primeiro
 

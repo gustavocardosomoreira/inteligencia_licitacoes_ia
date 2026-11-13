@@ -23,11 +23,12 @@ flowchart TB
         D --> DIR["Complete compact Workspace Directory"]
         DIR --> I["🎯 Maestro Agent (AGY SDK)<br/>revisioned research referential"]
         I --> INV["Investigation<br/>question, progress, gaps, outcomes"]
-        I -->|Price Extraction| EX["extrair_tabela_de_precos(candidate_id, arquivo)"]
-        INV -->|Bounded Q&A| LD["ler_documento(candidate_id, pergunta, estrategia)"]
+        I -->|Read canonical source| LD["ler_documento → source_ref + passages"]
+        LD -->|Interpret| INTP["Maestro / AGY child"]
         INV -->|Long / multi-step work| CHILD["Resumable child trajectory(s)"]
-        I -->|General Candidate Comparison| CP["comparar_candidato(candidate_id)"]
-        EX -->|Revisioned Comparability| RC["registrar_comparabilidade_preco(observation_id)"]
+        I -->|Resume canonical state| Q["consultar_pesquisa_precos(target)"]
+        INTP -->|Deterministic admission| EX["registrar_observacao_preco(source_ref, passages)"]
+        EX -->|Revisioned target comparability| RC["registrar_comparabilidade_preco(observation_id, target)"]
         I -->|Persistence| SV["salvar_analise(candidate_id, analise_dict)"]
     end
 
