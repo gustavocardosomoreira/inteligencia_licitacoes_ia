@@ -2,6 +2,37 @@
 
 `updated`: 2026-11-14
 
+## #188 — aceite real de efetividade no Railway DEV — 2026-11-14
+
+A #188 foi implementada na branch `codex/issue-188-effectiveness`, commit
+`70a72df`. A validação local da área passou com **171 testes** e `git diff --check`
+sem erros. O backend foi publicado no Railway DEV pelo deployment
+`60cd5a5e-ebe2-4b49-b962-e8a5078f3e00`, com saúde `ok`; no aceite, o único
+provider habilitado era **Nemotron 3.5 Super VL via OpenRouter**, atendendo ao
+requisito de provider não-OpenAI.
+
+O aceite real anterior à correção final partiu de um estado com alvo ainda
+pendente e confirmou avanço da pesquisa até a satisfação dos três alvos, sem
+retomar exploração redundante dos já satisfeitos. Esse turno revelou uma lacuna
+de fechamento: em conversa nova, a Pesquisa de Preços ainda não publicava uma
+`Investigation`, então a obrigação de síntese terminal não era aplicada. A correção
+final faz `consultar_pesquisa_precos` criar/publicar a `Investigation` de Pesquisa de
+Preços quando necessário e impõe, após tentativa de encerramento, a fronteira
+terminal de `registrar_sintese_pesquisa_precos` sem cutoff fixo de chamadas.
+
+No aceite pós-correção, uma nova conversa executou
+`consultar_pesquisa_precos -> registrar_sintese_pesquisa_precos -> encerramento`,
+sem reabrir exploração depois da fronteira terminal. A síntese foi registrada com
+`achados=[]`, porque todos os três alvos já estavam `satisfied` e não havia novo
+achado canônico defensável no turno.
+
+**Limitação registrada:** o último turno pós-bootstrap começou com todos os alvos
+já satisfeitos; portanto ele comprova especificamente o fechamento terminal da
+versão final. O comportamento de continuar esforço em alvo pendente enquanto alvos
+satisfeitos permanecem encerrados foi exercitado no aceite real imediatamente
+anterior e é também coberto pelas regressões das #185/#186/#187. Não foi feita nova
+chamada ao LLM apenas para repetir esse cenário depois da correção de bootstrap.
+
 ## #186 — mudança de foco entre alvos implementada, revisão pendente — 2026-11-14
 
 A implementação parte do commit da #185 (`aeb0b78`) e mantém o modelo como dono

@@ -1710,6 +1710,77 @@ class _PriceResearchTerminalSynthesisRouter:
         }
 
 
+class _PriceResearchTerminalBoundaryRouter:
+    """Provider double that tries to reopen research after a terminal attempt."""
+
+    def __init__(self):
+        self.calls = []
+
+    @staticmethod
+    def _tool_chunk(call_id, tool_name):
+        return {
+            "choices": [
+                {
+                    "delta": {
+                        "role": "assistant",
+                        "tool_calls": [
+                            {
+                                "index": 0,
+                                "id": call_id,
+                                "type": "function",
+                                "function": {
+                                    "name": tool_name,
+                                    "arguments": "{}",
+                                },
+                            }
+                        ],
+                    },
+                    "finish_reason": "tool_calls",
+                }
+            ]
+        }
+
+    async def astream_raw(self, messages, **_kwargs):
+        self.calls.append(messages)
+        call_number = len(self.calls)
+        if call_number == 1:
+            yield {
+                "choices": [
+                    {
+                        "delta": {
+                            "role": "assistant",
+                            "content": "Tentando encerrar antes da síntese canônica.",
+                        },
+                        "finish_reason": "stop",
+                    }
+                ]
+            }
+            return
+        if call_number == 2:
+            yield self._tool_chunk(
+                "call-reopen-price-state",
+                "consultar_pesquisa_precos",
+            )
+            return
+        if call_number == 3:
+            yield self._tool_chunk(
+                "call-terminal-price-synthesis",
+                "registrar_sintese_pesquisa_precos",
+            )
+            return
+        yield {
+            "choices": [
+                {
+                    "delta": {
+                        "role": "assistant",
+                        "content": "PESQUISA DE PREÇOS CONCLUÍDA",
+                    },
+                    "finish_reason": "stop",
+                }
+            ]
+        }
+
+
 class _ReasoningAcrossToolRouter:
     """Provider double for the real AGY reasoning/tool continuation seam."""
 
@@ -2678,6 +2749,61 @@ async def test_real_agy_explicit_terminal_continuation_does_not_cancel_completed
     assert any(
         event.event_type is AgentEventType.MESSAGE
         and event.payload.get("text") == "Pesquisa concluída."
+        for event in events
+    )
+
+
+@pytest.mark.asyncio
+async def test_price_research_terminal_continuation_does_not_reopen_research(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(
+        "app.services.maestro_agent.settings.AGY_STORAGE_DIR", str(tmp_path / "agy")
+    )
+    monkeypatch.setattr("app.services.maestro_agent.settings.DATABASE_URL", "sqlite://")
+    router = _PriceResearchTerminalBoundaryRouter()
+    runtime = WorkspaceAgentRuntime(router)
+    state_reads = []
+    syntheses = []
+
+    def consultar_pesquisa_precos() -> dict:
+        state_reads.append("read")
+        return {"status": "sucesso"}
+
+    def registrar_sintese_pesquisa_precos() -> dict:
+        syntheses.append("done")
+        return {"canonical_finding_ids": []}
+
+    context = AgentInputContext(
+        workspace_id="harness-price-terminal-boundary",
+        workspace_type="pesquisa_precos",
+        descricao_necessidade="objeto",
+        criterios={},
+        maestro_instructions="",
+        user_message="Conclua a pesquisa de preços com evidência defensável.",
+        tools=[consultar_pesquisa_precos, registrar_sintese_pesquisa_precos],
+        metadata={
+            "system_prompt": "Conclua a pesquisa usando a ferramenta canônica.",
+            "investigation_id": "investigation-price-terminal-boundary",
+            "investigation_primary_capability": "pesquisa_precos",
+            "deep_analysis_enabled": False,
+        },
+    )
+    control = TurnControl(context.workspace_id, "turn-price-terminal-boundary")
+
+    events = [
+        event
+        async for event in runtime.stream_run(context, turn_control=control)
+    ]
+
+    assert state_reads == []
+    assert syntheses == ["done"]
+    assert len(router.calls) == 4
+    continuation_prompt = getattr(router.calls[1][-1], "content", "")
+    assert "Do not call any other tool before it" in continuation_prompt
+    assert any(
+        event.event_type is AgentEventType.MESSAGE
+        and event.payload.get("text") == "PESQUISA DE PREÇOS CONCLUÍDA"
         for event in events
     )
 

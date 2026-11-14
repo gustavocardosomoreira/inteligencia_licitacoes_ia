@@ -102,7 +102,10 @@ from app.procurement import (
 )
 from app.candidate_dossier import CandidateDossierCases, CandidateDossierNotFound
 from app.price_research import PriceResearchCases
-from app.price_research.source_observations import PriceObservationProposal
+from app.price_research.source_observations import (
+    PriceObservationProposal,
+    PriceResearchFindingProposal,
+)
 from app.services.price_evidence_service import PriceEvidenceService
 from app.workspace_core.referential_sources import ReferentialSourceCases, ReferentialSourceError
 from app.services.candidate_decision_service import CandidateDecisionService
@@ -197,6 +200,50 @@ def create_domain_tools(
         return document_source_store
     investigation_context = investigation_context or InvestigationToolContext()
     current_investigation_id = str(investigation_context.investigation_id or "").strip() or None
+
+    def _ensure_price_research_investigation() -> Optional[str]:
+        """Bind a real Price Research turn to its capability-owned Investigation."""
+        nonlocal current_investigation_id
+        if current_investigation_id is not None:
+            return current_investigation_id
+
+        question = " ".join(str(investigation_context.question or "").split())
+        if not question:
+            return None
+        workspace = workspace_cases.get(db, tool_context, workspace_id)
+        if workspace is None or not is_price_research(workspace.modo_operacao):
+            return None
+
+        from app.investigation import (
+            InvestigationCases,
+            InvestigationOrigin,
+            InvestigationStartRequest,
+        )
+
+        investigation = InvestigationCases(policy).start(
+            db,
+            tool_context,
+            InvestigationStartRequest(
+                workspace_id=workspace_id,
+                mission=question,
+                origin=InvestigationOrigin.USER_CHAT,
+                primary_capability=workspace.modo_operacao,
+                summary_line=question[:240],
+                idempotency_key=(
+                    f"{investigation_context.trigger_ref}:price-research-investigation"
+                    if str(investigation_context.trigger_ref or "").strip()
+                    else None
+                ),
+            ),
+        )
+        current_investigation_id = investigation.id
+        if investigation_context.investigation_id_callback is not None:
+            investigation_context.investigation_id_callback(investigation.id)
+        if investigation_context.investigation_capability_callback is not None:
+            investigation_context.investigation_capability_callback(
+                investigation.primary_capability
+            )
+        return investigation.id
 
     def _prepare_wide_investigation_plan(
         question: str,
@@ -402,7 +449,7 @@ def create_domain_tools(
         }
 
     def registrar_sintese_pesquisa_precos(
-        achados: List[Dict[str, Any]],
+        achados: List[PriceResearchFindingProposal],
         scope_snapshot_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Admit terminal Price Research findings and project them into continuity.
@@ -466,9 +513,15 @@ def create_domain_tools(
         if not isinstance(achados, list):
             raise ValueError("achados deve ser uma lista")
         admitted: list[dict[str, Any]] = []
-        for item in achados:
-            if not isinstance(item, dict):
-                raise ValueError("Cada achado deve ser um objeto")
+        for raw_item in achados:
+            try:
+                item = (
+                    raw_item.model_dump()
+                    if isinstance(raw_item, PriceResearchFindingProposal)
+                    else PriceResearchFindingProposal.model_validate(raw_item).model_dump()
+                )
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"Achado inválido: {exc}") from exc
             text = " ".join(str(item.get("texto") or "").split())
             if not text:
                 raise ValueError("Cada achado exige texto final exato")
@@ -1650,12 +1703,34 @@ def create_domain_tools(
         candidate_id: Optional[int] = None,
         observation_id: Optional[str] = None,
         cursor: Optional[str] = None,
+        include_observations: bool = False,
     ) -> Dict[str, Any]:
-        """Read confirmed targets, recorded observation IDs and sample gaps.
+        """Read compact canonical progress; request observation detail explicitly.
 
-        Reuse persisted evidence across conversations. Detail is paginated;
-        collections are evaluated separately for each confirmed research target.
+        The default overview is intentionally small so it remains usable in long
+        research trajectories. Set include_observations=true to read the
+        paginated observation ledger. Supplying candidate_id, observation_id or
+        cursor also requests that detailed view. Collections are evaluated
+        separately for each confirmed research target.
         """
+        _ensure_price_research_investigation()
+        compact_state = compact_price_research_state(
+            default_referential_revision, reference_target_key
+        )
+        detail_requested = bool(
+            include_observations
+            or candidate_id is not None
+            or observation_id is not None
+            or cursor is not None
+        )
+        if not detail_requested:
+            return {
+                "status": compact_state.get("status"),
+                "view": "summary",
+                "referential_revision": compact_state.get("referential_revision"),
+                "research_state": compact_state,
+            }
+
         state = _json_safe(price_research_cases.research_state(
             db, tool_context, workspace_id,
             referential_revision=default_referential_revision,
@@ -1664,9 +1739,8 @@ def create_domain_tools(
             observation_id=observation_id,
             cursor=cursor,
         ))
-        state["research_state"] = compact_price_research_state(
-            state.get("referential_revision"), reference_target_key
-        )
+        state["view"] = "observations"
+        state["research_state"] = compact_state
         return state
 
     def registrar_comparabilidade_preco(

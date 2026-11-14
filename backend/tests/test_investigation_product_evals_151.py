@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 from datetime import datetime, timezone
 
@@ -528,6 +529,22 @@ def test_terminal_synthesis_tool_admits_capability_finding_and_projects_exact_pr
             ),
         )
     }
+    from google.antigravity.connections.local.local_connection import callable_to_tool_proto
+    from google.antigravity.tools.tool_runner import ToolRunner
+
+    runner = ToolRunner(tools=list(tools.values()))
+    proto = callable_to_tool_proto(
+        tools["registrar_sintese_pesquisa_precos"],
+        tool_runner=runner,
+    )
+    schema = json.loads(proto.parameters_json_schema)
+    finding_schema = schema["properties"]["achados"]["items"]
+    assert set(finding_schema["required"]) >= {
+        "texto",
+        "evidence_ids",
+        "assessment_ids",
+    }
+
     recorded = tools["registrar_sintese_pesquisa_precos"](
         [
             {

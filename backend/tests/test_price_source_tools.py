@@ -8,7 +8,7 @@ from sqlalchemy.orm import sessionmaker
 
 from app.db.models import Base
 from app.db.workspace_models import Workspace
-from app.domain.tools import create_scoped_domain_tools
+from app.domain.tools import InvestigationToolContext, create_scoped_domain_tools
 
 
 @pytest.fixture
@@ -45,6 +45,32 @@ def test_price_research_catalog_admits_agent_interpretation_without_nested_infer
     assert "consultar_pesquisa_precos" in tools
     assert "extrair_tabela_de_precos" not in tools
     assert "comparar_candidato" not in tools
+
+
+def test_price_state_read_bootstraps_investigation_for_terminal_synthesis(source_workspace):
+    published = {}
+    tools = {tool.__name__: tool for tool in create_scoped_domain_tools(
+        source_workspace,
+        "source-tools",
+        referential_revision="rev-source",
+        investigation_context=InvestigationToolContext(
+            trigger_ref="turn-new-price-research",
+            question="Continue a pesquisa de preços deste Workspace.",
+            investigation_id_callback=lambda value: published.__setitem__("id", value),
+            investigation_capability_callback=lambda value: published.__setitem__(
+                "capability", value
+            ),
+        ),
+    )}
+
+    overview = tools["consultar_pesquisa_precos"]()
+
+    assert overview["view"] == "summary"
+    assert published["id"]
+    assert published["capability"] == "pesquisa_precos"
+    synthesis = tools["registrar_sintese_pesquisa_precos"]([])
+    assert synthesis["investigation_id"] == published["id"]
+    assert synthesis["canonical_finding_ids"] == []
 
 
 def test_native_child_receives_the_same_source_admission_and_resume_operations(source_workspace):
@@ -133,10 +159,28 @@ def test_read_source_and_register_price_without_another_model_call(admitted_docu
     progress = recorded["research_state"]
     assert progress["targets"][0]["direct_valid_observations"] == 0
     assert progress["targets"][0]["terminal_state"] == "open"
-    state = tools["consultar_pesquisa_precos"]()
+    state = tools["consultar_pesquisa_precos"](include_observations=True)
     assert [item["id"] for item in state["observations"]] == [recorded["observation_id"]]
     assert state["targets"][0]["description"] == "Manutenção mensal de elevadores"
     assert state["research_state"]["targets"][0]["terminal_state"] == "open"
+
+
+def test_price_research_overview_is_compact_until_observation_detail_is_requested(admitted_document):
+    _, source_ref, proposal, tools_for, _ = admitted_document
+    tools = tools_for()
+    recorded = tools["registrar_observacao_preco"](source_ref, proposal)
+
+    overview = tools["consultar_pesquisa_precos"]()
+
+    assert overview["view"] == "summary"
+    assert "observations" not in overview
+    assert "targets" not in overview
+    assert overview["research_state"]["targets"][0]["direct_valid_observations"] == 0
+
+    detail = tools["consultar_pesquisa_precos"](include_observations=True)
+
+    assert detail["view"] == "observations"
+    assert [item["id"] for item in detail["observations"]] == [recorded["observation_id"]]
 
 
 def test_unknown_unit_requests_more_reading_without_losing_complete_prices(admitted_document):
@@ -147,13 +191,13 @@ def test_unknown_unit_requests_more_reading_without_losing_complete_prices(admit
     assert pending["status"] == "needs_more_evidence"
     assert pending["pending_fields"] == ["unit"]
     assert pending["observation_id"] is None
-    assert tools["consultar_pesquisa_precos"]()["observations"] == []
+    assert tools["consultar_pesquisa_precos"](include_observations=True)["observations"] == []
 
     complete = tools["registrar_observacao_preco"](source_ref, proposal)
     assert complete["status"] == "recorded"
     still_pending = tools["registrar_observacao_preco"](source_ref, {**proposal, "unit": None})
     assert still_pending["status"] == "needs_more_evidence"
-    assert [item["id"] for item in tools["consultar_pesquisa_precos"]()["observations"]] == [
+    assert [item["id"] for item in tools["consultar_pesquisa_precos"](include_observations=True)["observations"]] == [
         complete["observation_id"],
     ]
 
@@ -169,7 +213,7 @@ def test_new_conversation_reuses_a_durable_source_and_the_same_observation_id(ad
 
     assert resumed["status"] == "already_recorded"
     assert resumed["observation_id"] == first["observation_id"]
-    assert len(resumed_tools["consultar_pesquisa_precos"]()["observations"]) == 1
+    assert len(resumed_tools["consultar_pesquisa_precos"](include_observations=True)["observations"]) == 1
 
 
 def test_fabricated_passage_is_rejected_without_creating_a_price(admitted_document):
@@ -181,13 +225,13 @@ def test_fabricated_passage_is_rejected_without_creating_a_price(admitted_docume
     )
 
     assert rejected["status"] == "rejected"
-    assert tools["consultar_pesquisa_precos"]()["observations"] == []
+    assert tools["consultar_pesquisa_precos"](include_observations=True)["observations"] == []
 
 
 def test_assessed_source_price_reaches_the_report_with_the_confirmed_quantity(admitted_document):
     _, source_ref, proposal, tools_for, _ = admitted_document
     tools = tools_for()
-    target = tools["consultar_pesquisa_precos"]()["targets"][0]
+    target = tools["consultar_pesquisa_precos"](include_observations=True)["targets"][0]
     # The source explicitly quotes a monthly price for the entire set. This
     # does not infer a price per elevator or manufacture a quantity of one.
     recorded = tools["registrar_observacao_preco"](
@@ -257,7 +301,7 @@ async def test_real_agy_schema_and_dispatch_accept_null_source_facts(admitted_do
     )
     assert recorded["status"] == "recorded"
     assert recorded["observation"]["quantity"] is None
-    resumed = await runner.execute("consultar_pesquisa_precos")
+    resumed = await runner.execute("consultar_pesquisa_precos", include_observations=True)
     assert resumed["observations"][0]["id"] == recorded["observation_id"]
 
 
@@ -265,7 +309,7 @@ async def test_real_agy_schema_and_dispatch_accept_null_source_facts(admitted_do
 def test_price_basis_transformation_returns_refreshed_canonical_research_state(admitted_document):
     _, source_ref, proposal, tools_for, _ = admitted_document
     tools = tools_for()
-    target = tools["consultar_pesquisa_precos"]()["targets"][0]
+    target = tools["consultar_pesquisa_precos"](include_observations=True)["targets"][0]
     recorded = tools["registrar_observacao_preco"](
         source_ref,
         {

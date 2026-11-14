@@ -164,6 +164,10 @@ _EXPLICIT_TOOL_COUNT_WORDS = {
 }
 _TOOL_CARDINALITY_DENIAL_PREFIX = "Tool cardinality guard:"
 _STEERING_DECISION_BOUNDARY_PREFIX = "Active-turn steering boundary:"
+_PRICE_RESEARCH_TERMINAL_GATE_PREFIX = "Price research terminal synthesis boundary:"
+_PRICE_RESEARCH_TERMINAL_SYNTHESIS_OBLIGATION = (
+    "call registrar_sintese_pesquisa_precos once before the terminal synthesis"
+)
 
 try:
     _AGY_SDK_VERSION = package_version("google-antigravity")
@@ -968,6 +972,7 @@ class WorkspaceAgentRuntime:
             context.user_message, explicit_hitl_questions
         )
         allowed_local_tool_calls: dict[str, int] = {}
+        terminal_price_research_synthesis_only = False
         realized_local_tool_call_ids: dict[str, set[str]] = {}
         pending_local_tool_results: dict[str, AgentEvent] = {}
         local_tool_start_payloads: dict[str, dict[str, Any]] = {}
@@ -1158,9 +1163,7 @@ class WorkspaceAgentRuntime:
                 and "registrar_sintese_pesquisa_precos" in local_tool_names
                 and realized_local_tool_call_count("registrar_sintese_pesquisa_precos") < 1
             ):
-                unmet.append(
-                    "call registrar_sintese_pesquisa_precos once before the terminal synthesis"
-                )
+                unmet.append(_PRICE_RESEARCH_TERMINAL_SYNTHESIS_OBLIGATION)
             return unmet
 
         def release_unrealized_local_tool_reservations() -> None:
@@ -1171,6 +1174,10 @@ class WorkspaceAgentRuntime:
                 )
 
         def explicit_turn_continuation_prompt(unmet: list[str]) -> str:
+            nonlocal terminal_price_research_synthesis_only
+            terminal_price_research_synthesis_only = (
+                unmet == [_PRICE_RESEARCH_TERMINAL_SYNTHESIS_OBLIGATION]
+            )
             accepted_state = ""
             if turn_control is not None:
                 accepted = turn_control.latest_answered_interaction()
@@ -1188,6 +1195,20 @@ class WorkspaceAgentRuntime:
                         f"selected={selected_labels!r}; "
                         f"freeform={accepted.get('freeform_response', '')!r}."
                     )
+            if terminal_price_research_synthesis_only:
+                return (
+                    "Continue the same user turn at the terminal Price Research closure boundary. "
+                    "The model already attempted to finish the turn, so evidence gathering for this "
+                    "turn is complete. Call registrar_sintese_pesquisa_precos now. Do not call any "
+                    "other tool before it and do not reopen exploration or re-read canonical state. "
+                    "Use only evidence and comparability assessments already admitted in this turn; "
+                    "if no canonical claim is supportable, call it with achados=[] and state the "
+                    "limitation in the terminal response. After that tool succeeds, provide the final "
+                    "assistant answer. Original user request: "
+                    + (context.user_message or "")
+                    + "."
+                    + accepted_state
+                )
             return (
                 "Continue the same user turn. The previous model output ended the turn "
                 "before all explicitly requested steps were completed, so it must not be "
@@ -1246,6 +1267,19 @@ class WorkspaceAgentRuntime:
                 "value",
                 getattr(tool_call, "name", None),
             )
+            if (
+                terminal_price_research_synthesis_only
+                and tool_name != "registrar_sintese_pesquisa_precos"
+            ):
+                return agy_types.HookResult(
+                    allow=False,
+                    message=(
+                        f"{_PRICE_RESEARCH_TERMINAL_GATE_PREFIX} The turn already reached its "
+                        "terminal closure boundary. Do not reopen research or inspect state again. "
+                        "Call registrar_sintese_pesquisa_precos now; use achados=[] if the admitted "
+                        "evidence does not support a canonical finding."
+                    ),
+                )
             explicit_limit = explicit_tool_call_limits.get(tool_name)
             if explicit_limit is not None:
                 already_allowed = allowed_local_tool_calls.get(tool_name, 0)
@@ -1449,6 +1483,7 @@ class WorkspaceAgentRuntime:
                         for prefix in (
                             _TOOL_CARDINALITY_DENIAL_PREFIX,
                             _STEERING_DECISION_BOUNDARY_PREFIX,
+                            _PRICE_RESEARCH_TERMINAL_GATE_PREFIX,
                         )
                     )
                 ):
