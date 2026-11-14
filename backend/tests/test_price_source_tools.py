@@ -130,9 +130,13 @@ def test_read_source_and_register_price_without_another_model_call(admitted_docu
     assert observation["quantity"] is None
     assert observation["source_document_id"] == "4"
     assert "3.200,00" in observation["evidence_quote"]
+    progress = recorded["research_state"]
+    assert progress["targets"][0]["direct_valid_observations"] == 0
+    assert progress["targets"][0]["terminal_state"] == "open"
     state = tools["consultar_pesquisa_precos"]()
     assert [item["id"] for item in state["observations"]] == [recorded["observation_id"]]
     assert state["targets"][0]["description"] == "Manutenção mensal de elevadores"
+    assert state["research_state"]["targets"][0]["terminal_state"] == "open"
 
 
 def test_unknown_unit_requests_more_reading_without_losing_complete_prices(admitted_document):
@@ -195,6 +199,11 @@ def test_assessed_source_price_reaches_the_report_with_the_confirmed_quantity(ad
         "same_basis", True,
     )
     assert assessed["status"] == "sucesso"
+    progress = assessed["research_state"]["focused_target"]
+    assert progress["reference_target_key"] == target["key"]
+    assert progress["direct_valid_observations"] == 1
+    assert progress["distinct_valid_sources"] == 1
+    assert progress["terminal_state"] == "open"
 
     report = tools["gerar_relatorio_art23"](reference_target_key=target["key"])
 
@@ -250,3 +259,50 @@ async def test_real_agy_schema_and_dispatch_accept_null_source_facts(admitted_do
     assert recorded["observation"]["quantity"] is None
     resumed = await runner.execute("consultar_pesquisa_precos")
     assert resumed["observations"][0]["id"] == recorded["observation_id"]
+
+
+
+def test_price_basis_transformation_returns_refreshed_canonical_research_state(admitted_document):
+    _, source_ref, proposal, tools_for, _ = admitted_document
+    tools = tools_for()
+    target = tools["consultar_pesquisa_precos"]()["targets"][0]
+    recorded = tools["registrar_observacao_preco"](
+        source_ref,
+        {
+            **proposal,
+            "unit": "GLOBAL",
+            "unit_price": None,
+            "total_price": 96000,
+        },
+    )
+    assessed = tools["registrar_comparabilidade_preco"](
+        recorded["observation_id"],
+        target["key"],
+        95,
+        "O documento comprova o valor global e o período de 30 meses.",
+        "derived_from_global",
+        True,
+    )
+    transformed = tools["transformar_base_preco"](
+        recorded["observation_id"],
+        assessed["assessment"]["id"],
+        "derived_from_global",
+        "valor global",
+        "conjunto/mês",
+        "total_price",
+        [
+            {
+                "name": "período",
+                "value": 30,
+                "unit": "meses",
+                "evidence": {"quote": recorded["observation"]["evidence_quote"]},
+            }
+        ],
+        "Divide o valor global comprovado pelo período comprovado de 30 meses.",
+    )
+
+    assert transformed["status"] == "sucesso"
+    progress = transformed["research_state"]["targets"][0]
+    assert progress["reference_target_key"] == target["key"]
+    assert progress["direct_valid_observations"] == 1
+    assert progress["distinct_valid_sources"] == 1

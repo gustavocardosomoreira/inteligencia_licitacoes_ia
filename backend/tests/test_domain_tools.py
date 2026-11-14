@@ -608,6 +608,7 @@ def test_buscar_evidencias_preco_keeps_homologated_phase_before_estimated_fallba
         assert first["homologated_search_exhausted"] is False
         assert first["searches"][0]["basis"] == "homologated"
         assert first["searches"][0]["new_candidates"] == 1
+        assert first["research_state"]["focused_target"]["terminal_state"] == "open"
         assert ingestion.buscar_lista_contratacoes.call_args_list[0].kwargs["status"] == "encerradas"
 
         second = tools["buscar_evidencias_preco"](

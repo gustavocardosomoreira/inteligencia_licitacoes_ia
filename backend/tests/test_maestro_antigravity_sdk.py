@@ -1445,3 +1445,148 @@ async def test_workspace_runtime_persists_identity_when_stream_is_cancelled(db_s
         await anext(runtime.stream_run(context, persistence=persistence))
 
     assert persistence.load().sdk_conversation_id == "f" * 32
+
+
+
+@pytest.mark.asyncio
+async def test_satisfied_price_target_can_finish_without_app_forcing_more_search():
+    prompts = []
+    executed_tools = []
+
+    class Bridge:
+        model = "router-maestro"
+        base_url = "http://127.0.0.1:1234/v1"
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return None
+
+    def registrar_comparabilidade_preco():
+        executed_tools.append("registrar_comparabilidade_preco")
+        return {
+            "status": "sucesso",
+            "research_state": {
+                "focused_target": {
+                    "terminal_state": "satisfied",
+                    "material_gaps": [],
+                },
+                "remaining_target_keys": [],
+            },
+        }
+
+    def buscar_evidencias_preco():
+        executed_tools.append("buscar_evidencias_preco")
+        raise AssertionError("runtime must not force additional price expansion")
+
+    class Conversation:
+        def __init__(self, owner):
+            self.owner = owner
+
+        async def receive_steps(self):
+            yield type(
+                "ToolStep",
+                (),
+                {
+                    "type": agy_types.StepType.TOOL_CALL,
+                    "status": agy_types.StepStatus.ACTIVE,
+                    "trajectory_id": "main",
+                    "step_index": 1,
+                    "tool_calls": [
+                        agy_types.ToolCall(
+                            name="registrar_comparabilidade_preco",
+                            id="comparison-satisfies-target",
+                            args={},
+                        )
+                    ],
+                },
+            )()
+
+            result = registrar_comparabilidade_preco()
+            await self.owner.config.local_tool_completion_callback(
+                "registrar_comparabilidade_preco",
+                "comparison-satisfies-target",
+                "completed",
+            )
+            focused_target = result["research_state"]["focused_target"]
+            if (
+                focused_target["terminal_state"] != "satisfied"
+                or focused_target["material_gaps"]
+            ):
+                buscar_evidencias_preco()
+
+            yield type(
+                "FinishStep",
+                (),
+                {
+                    "type": agy_types.StepType.FINISH,
+                    "status": agy_types.StepStatus.DONE,
+                    "trajectory_id": "main",
+                    "step_index": 2,
+                    "tool_calls": [],
+                },
+            )()
+
+    class Response:
+        async def cancel(self):
+            return None
+
+    class FakeAgent:
+        conversation_id = "t" * 32
+
+        def __init__(self, config):
+            self.config = config
+            self.conversation = Conversation(self)
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_):
+            return None
+
+        async def chat(self, prompt):
+            prompts.append(prompt)
+            return Response()
+
+    context = AgentInputContext(
+        workspace_id="runtime-satisfied-target-185",
+        workspace_type="pesquisa_precos",
+        descricao_necessidade="Aquisição de notebooks",
+        criterios={},
+        maestro_instructions="",
+        user_message="O alvo atingiu a meta sem lacunas materiais. Conclua a pesquisa.",
+        metadata={"system_prompt": "prompt", "deep_analysis_enabled": False},
+        tools=[registrar_comparabilidade_preco, buscar_evidencias_preco],
+    )
+    runtime = WorkspaceAgentRuntime(
+        MagicMock(),
+        bridge_factory=lambda **_: Bridge(),
+        agent_factory=FakeAgent,
+    )
+
+    events = [event async for event in runtime.stream_run(context)]
+
+    assert len(prompts) == 1
+    assert executed_tools == ["registrar_comparabilidade_preco"]
+    tool_calls = [
+        event.payload["tool_name"]
+        for event in events
+        if event.event_type is AgentEventType.TOOL_CALL
+    ]
+    assert tool_calls == ["registrar_comparabilidade_preco"]
+    tool_results = [
+        event.payload
+        for event in events
+        if event.event_type is AgentEventType.TOOL_RESULT
+    ]
+    assert tool_results == [
+        {
+            "tool_name": "registrar_comparabilidade_preco",
+            "call_id": "comparison-satisfies-target",
+            "status": "completed",
+            "trajectory_id": "main",
+            "trajectory_kind": "main",
+            "step_id": "agy:main:1",
+        }
+    ]

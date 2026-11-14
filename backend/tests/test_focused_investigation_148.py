@@ -584,11 +584,11 @@ def test_maestro_skill_describes_adaptive_deep_analysis_instead_of_forced_delega
     ).read_text(encoding="utf-8")
     lowered = prompt.lower()
 
-    assert "pergunta limitada" in lowered
-    assert "ler_documento" in lowered
-    assert "múltiplos arquivos" in lowered
-    assert "trajetória" in lowered
-    assert "delegue imediatamente" not in lowered
+    assert "profundidade documental" in lowered
+    assert "trajetória filha" in lowered
+    assert "não crie um filho por candidato" in lowered
+    assert "escolha da estratégia de pesquisa continua sendo sua" in lowered
+    assert "ordem mecânica obrigatória" in lowered
 
 
 def test_runtime_child_is_linked_once_with_public_identity_and_checkpoint(database):

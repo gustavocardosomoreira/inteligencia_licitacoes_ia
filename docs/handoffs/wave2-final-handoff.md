@@ -2,6 +2,26 @@
 
 `updated`: 2026-11-13
 
+## #185 — implementação revisada, P2 corrigido — 2026-11-13
+
+A Pesquisa de Preços agora expõe `research_state` canônico e compacto por alvo,
+com progresso, mínimo/meta, lacunas materiais e estado terminal; a skill foi
+reduzida a goal/evidência/restrições/iteração, sem cutoff fixo nem sequência
+obrigatória de ferramentas. Testes cobrem a atualização após operações relevantes
+e o encerramento de alvo satisfeito sem busca adicional imposta pelo runtime.
+
+Worktree `issue-185-target-completion`, branch
+`codex/issue-185-target-completion`. A validação backend completa anterior à
+revisão foi **1563 passed, 11 skipped**. Standards não encontrou violação
+documentada (apenas um smell opcional de duplicação, não alterado). Spec apontou
+um P2 no teste de runtime: ele emitia `TOOL_CALL -> FINISH` sem executar a
+mutação. O teste foi corrigido para executar `registrar_comparabilidade_preco`,
+usar o `research_state=satisfied` retornado na decisão de encerrar, acionar o
+callback real e comprovar que nenhuma busca adicional ocorre. Pós-correção:
+teste isolado verde e regressão da área **162 passed**; revisor Spec 6.1 Sol High
+confirmou **RESOLVED**. A implementação foi consolidada em um único commit na
+branch da issue; não houve merge, push ou deploy.
+
 ## Pesquisa de Preços — rearquitetura integrada e execução validada
 
 O usuário confirmou em 2026-11-13 que testou a pesquisa no Workspace e ela

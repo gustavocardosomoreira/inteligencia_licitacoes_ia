@@ -1333,6 +1333,18 @@ def create_domain_tools(
             return None, {"status": "needs_target", "targets": targets}
         return selected, state
 
+    def compact_price_research_state(
+        revision: Optional[str] = None,
+        focus_target_key: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        return _json_safe(price_research_cases.compact_research_state(
+            db,
+            tool_context,
+            workspace_id,
+            referential_revision=revision or default_referential_revision,
+            focus_target_key=focus_target_key,
+        ))
+
     def gerar_relatorio_art23(
         referential_revision: Optional[str] = None,
         objective: str = "neutral",
@@ -1594,7 +1606,7 @@ def create_domain_tools(
         target, state = price_research_target(referential_revision, reference_target_key)
         if target is None:
             return state
-        return price_research_cases.expand_evidence(
+        result = price_research_cases.expand_evidence(
             db,
             tool_context,
             workspace_id,
@@ -1606,6 +1618,10 @@ def create_domain_tools(
             objective=objective,
             search_limit=search_limit,
         )
+        result["research_state"] = compact_price_research_state(
+            state["referential_revision"], target["key"]
+        )
+        return result
 
 
 
@@ -1619,13 +1635,15 @@ def create_domain_tools(
         quantity, unit or price stays null; a pending field requests further
         reading without discarding other recorded observations. No LLM runs here.
         """
-        return price_research_cases.admit_source_observation(
+        result = price_research_cases.admit_source_observation(
             db, tool_context, workspace_id,
             source_ref=source_ref,
             proposal=observacao,
             referential_revision=default_referential_revision,
             document_sources=document_sources(),
         )
+        result["research_state"] = compact_price_research_state()
+        return result
 
     def consultar_pesquisa_precos(
         reference_target_key: Optional[str] = None,
@@ -1638,7 +1656,7 @@ def create_domain_tools(
         Reuse persisted evidence across conversations. Detail is paginated;
         collections are evaluated separately for each confirmed research target.
         """
-        return _json_safe(price_research_cases.research_state(
+        state = _json_safe(price_research_cases.research_state(
             db, tool_context, workspace_id,
             referential_revision=default_referential_revision,
             reference_target_key=reference_target_key,
@@ -1646,6 +1664,10 @@ def create_domain_tools(
             observation_id=observation_id,
             cursor=cursor,
         ))
+        state["research_state"] = compact_price_research_state(
+            state.get("referential_revision"), reference_target_key
+        )
+        return state
 
     def registrar_comparabilidade_preco(
         observation_id: str,
@@ -1696,7 +1718,13 @@ def create_domain_tools(
                 "erro": str(exc),
                 "observation_id": observation_id,
             }
-        return {"status": "sucesso", "assessment": assessment}
+        return {
+            "status": "sucesso",
+            "assessment": assessment,
+            "research_state": compact_price_research_state(
+                revision, reference_target_key
+            ),
+        }
 
     def transformar_base_preco(
         observation_id: str,
@@ -1732,7 +1760,11 @@ def create_domain_tools(
                 "observation_id": observation_id,
                 "assessment_id": assessment_id,
             }
-        return {"status": "sucesso", "transformation": transformation}
+        return {
+            "status": "sucesso",
+            "transformation": transformation,
+            "research_state": compact_price_research_state(),
+        }
 
 
     canonical_synthesis_available = False

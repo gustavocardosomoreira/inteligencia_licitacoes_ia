@@ -494,6 +494,133 @@ class PriceResearchCases:
             ),
         }
 
+    def compact_research_state(
+        self,
+        db: Session,
+        context: ExecutionContext,
+        workspace_id: str,
+        *,
+        referential_revision: Optional[str] = None,
+        focus_target_key: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """Project compact canonical progress for every confirmed research target."""
+        self.revalidate_scope(db, context, workspace_id)
+        revision = self._workflow_revision(
+            db, context, workspace_id, referential_revision
+        )
+        if revision is None:
+            return {
+                "status": "needs_referential",
+                "referential_revision": None,
+                "targets": [],
+                "focused_target": None,
+                "remaining_target_keys": [],
+                "all_targets_satisfied": False,
+            }
+
+        confirmed_targets = [
+            target
+            for target in self._referentials.targets(db, workspace_id, revision)
+            if target.get("included", True)
+        ]
+        if focus_target_key is not None:
+            self._referentials.require_target(
+                db, workspace_id, revision, focus_target_key
+            )
+
+        target_states: list[dict[str, Any]] = []
+        for target in confirmed_targets:
+            collection = self.collection_status(
+                db,
+                context,
+                workspace_id,
+                revision,
+                reference_target_key=target["key"],
+            )
+            direct_count = int(collection.get("direct_observations", 0) or 0)
+            minimum = int(
+                collection.get(
+                    "minimum_direct_observations",
+                    self.policy.minimum_direct_observations,
+                )
+            )
+            goal = int(
+                collection.get(
+                    "target_direct_observations",
+                    self.policy.target_direct_observations,
+                )
+            )
+            target_met = bool(collection.get("target_met", False))
+            input_required = bool(collection.get("input_required", False))
+            material_gaps: list[dict[str, Any]] = []
+            if direct_count < minimum:
+                material_gaps.append(
+                    {
+                        "code": "below_minimum",
+                        "missing_observations": minimum - direct_count,
+                    }
+                )
+            if input_required:
+                material_gaps.append(
+                    {"code": "input_required_after_search_exhaustion"}
+                )
+
+            limitation_state = None
+            if minimum <= direct_count < goal:
+                limitation_state = "usable_below_target"
+            elif direct_count < minimum:
+                limitation_state = "below_minimum"
+
+            terminal_state = (
+                "satisfied"
+                if target_met and not material_gaps
+                else "blocked"
+                if input_required
+                else "open"
+            )
+            target_states.append(
+                {
+                    "reference_target_key": target["key"],
+                    "description": target.get("description"),
+                    "unit": target.get("unit"),
+                    "quantity": target.get("quantity"),
+                    "direct_valid_observations": direct_count,
+                    "distinct_valid_sources": int(
+                        collection.get("distinct_sources", 0) or 0
+                    ),
+                    "minimum_direct_observations": minimum,
+                    "target_direct_observations": goal,
+                    "minimum_met": bool(collection.get("minimum_met", False)),
+                    "target_met": target_met,
+                    "material_gaps": material_gaps,
+                    "limitation_state": limitation_state,
+                    "terminal_state": terminal_state,
+                    "terminal": terminal_state in {"satisfied", "blocked"},
+                }
+            )
+
+        remaining = [
+            target["reference_target_key"]
+            for target in target_states
+            if target["terminal_state"] != "satisfied"
+        ]
+        focused = next(
+            (
+                target
+                for target in target_states
+                if target["reference_target_key"] == focus_target_key
+            ),
+            None,
+        )
+        return {
+            "status": "sucesso",
+            "referential_revision": revision,
+            "targets": target_states,
+            "focused_target": focused,
+            "remaining_target_keys": remaining,
+            "all_targets_satisfied": bool(target_states) and not remaining,
+        }
+
     def get_observation(
         self,
         db: Session,

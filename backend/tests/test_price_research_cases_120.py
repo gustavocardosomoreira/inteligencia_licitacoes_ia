@@ -575,3 +575,84 @@ def test_price_tool_rejects_revision_superseded_during_pncp_expansion(
         )
     finally:
         db.close()
+
+
+
+def test_compact_research_state_marks_satisfied_target_and_keeps_other_target_pending(database):
+    _, factory = database
+    db = factory()
+    try:
+        workspace = _workspace(db, "ws-target-progress-185")
+        workspace.criterios_json = json.dumps({
+            "entry_reference": {
+                "itens": [
+                    {"descricao": "Notebook 16 GB", "unidade": "UN", "quantidade": 5},
+                    {"descricao": "Monitor 24 polegadas", "unidade": "UN", "quantidade": 5},
+                ]
+            }
+        })
+        db.commit()
+        cases, _, referentials = _cases()
+        context = ExecutionContext.http(workspace.id)
+        referentials.confirm_revision(
+            db, workspace.id, "rev-185", actor=context.audit_actor()
+        )
+        targets = [
+            target
+            for target in cases.research_targets(
+                db, context, workspace.id, referential_revision="rev-185"
+            )["targets"]
+            if target.get("included", True)
+        ]
+        assert len(targets) == 2
+        satisfied_target, pending_target = targets
+
+        for index in range(5):
+            candidate = _candidate(db, workspace.id, 1850 + index)
+            fields = _observation_fields(candidate.id, revision="rev-185")
+            fields["source_identity"] = f"pncp:distinct-185-{index}"
+            observation = cases.create_observation(
+                db, context, workspace.id, **fields
+            )
+            cases.assess_observation(
+                db,
+                context,
+                workspace.id,
+                observation["id"],
+                referential_revision="rev-185",
+                reference_target_key=satisfied_target["key"],
+                score=95,
+                rationale="Mesmo objeto, unidade e especificação.",
+            )
+
+        state = cases.compact_research_state(
+            db,
+            context,
+            workspace.id,
+            referential_revision="rev-185",
+            focus_target_key=satisfied_target["key"],
+        )
+        first = state["focused_target"]
+        second = next(
+            target
+            for target in state["targets"]
+            if target["reference_target_key"] == pending_target["key"]
+        )
+
+        assert first["direct_valid_observations"] == 5
+        assert first["distinct_valid_sources"] == 5
+        assert first["minimum_direct_observations"] == 3
+        assert first["target_direct_observations"] == 5
+        assert first["material_gaps"] == []
+        assert first["limitation_state"] is None
+        assert first["terminal_state"] == "satisfied"
+        assert first["terminal"] is True
+        assert second["direct_valid_observations"] == 0
+        assert second["terminal_state"] == "open"
+        assert second["material_gaps"] == [
+            {"code": "below_minimum", "missing_observations": 3}
+        ]
+        assert state["remaining_target_keys"] == [pending_target["key"]]
+        assert state["all_targets_satisfied"] is False
+    finally:
+        db.close()

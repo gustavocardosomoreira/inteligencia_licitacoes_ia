@@ -3054,11 +3054,7 @@ class _PromptDirectedDeepAnalysisRouter:
 
         if "invoke_subagent" in tool_names:
             if not self.subagent_launched:
-                if (
-                    "Deep Path" in prompt_text
-                    and "deep-document-analysis" in prompt_text
-                    and "análise profunda" in prompt_text.lower()
-                ):
+                if "análise profunda" in prompt_text.lower():
                     self.subagent_launched = True
                     self.subagent_requests += 1
                     self.decisions.append("invoke_subagent")
