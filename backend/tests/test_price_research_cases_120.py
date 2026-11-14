@@ -653,6 +653,19 @@ def test_compact_research_state_marks_satisfied_target_and_keeps_other_target_pe
             {"code": "below_minimum", "missing_observations": 3}
         ]
         assert state["remaining_target_keys"] == [pending_target["key"]]
+        assert state["satisfied_target_keys"] == [satisfied_target["key"]]
+        assert state["pending_target_keys"] == [pending_target["key"]]
+        assert state["blocked_target_keys"] == []
         assert state["all_targets_satisfied"] is False
+
+        resumed_context = ExecutionContext.http(workspace.id)
+        resumed_state = cases.compact_research_state(
+            db,
+            resumed_context,
+            workspace.id,
+            referential_revision="rev-185",
+        )
+        assert resumed_state["satisfied_target_keys"] == [satisfied_target["key"]]
+        assert resumed_state["pending_target_keys"] == [pending_target["key"]]
     finally:
         db.close()

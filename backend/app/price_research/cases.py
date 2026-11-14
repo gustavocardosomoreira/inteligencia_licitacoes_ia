@@ -515,6 +515,9 @@ class PriceResearchCases:
                 "targets": [],
                 "focused_target": None,
                 "remaining_target_keys": [],
+                "satisfied_target_keys": [],
+                "pending_target_keys": [],
+                "blocked_target_keys": [],
                 "all_targets_satisfied": False,
             }
 
@@ -599,6 +602,21 @@ class PriceResearchCases:
                 }
             )
 
+        satisfied = [
+            target["reference_target_key"]
+            for target in target_states
+            if target["terminal_state"] == "satisfied"
+        ]
+        pending = [
+            target["reference_target_key"]
+            for target in target_states
+            if target["terminal_state"] == "open"
+        ]
+        blocked = [
+            target["reference_target_key"]
+            for target in target_states
+            if target["terminal_state"] == "blocked"
+        ]
         remaining = [
             target["reference_target_key"]
             for target in target_states
@@ -618,6 +636,9 @@ class PriceResearchCases:
             "targets": target_states,
             "focused_target": focused,
             "remaining_target_keys": remaining,
+            "satisfied_target_keys": satisfied,
+            "pending_target_keys": pending,
+            "blocked_target_keys": blocked,
             "all_targets_satisfied": bool(target_states) and not remaining,
         }
 

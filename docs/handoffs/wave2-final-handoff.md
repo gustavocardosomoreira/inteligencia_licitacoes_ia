@@ -1,6 +1,25 @@
 # Wave 2 — final post-merge handoff
 
-`updated`: 2026-11-13
+`updated`: 2026-11-14
+
+## #186 — mudança de foco entre alvos implementada, revisão pendente — 2026-11-14
+
+A implementação parte do commit da #185 (`aeb0b78`) e mantém o modelo como dono
+da estratégia de pesquisa. O `research_state` compacto agora separa explicitamente
+`satisfied_target_keys`, `pending_target_keys` e `blocked_target_keys`, preservando
+`remaining_target_keys` por compatibilidade. A skill orienta encerrar a exploração
+de alvos satisfeitos, escolher o próximo foco entre os alvos abertos e só revisitar
+um alvo concluído quando estado canônico posterior o reabrir por razão material ou
+quando houver instrução explícita do usuário. Nenhum hook novo escolhe o próximo
+alvo ou impõe ordem de pesquisa.
+
+Regressões cobrem A satisfeito/B pendente, nova leitura do mesmo estado com novo
+`ExecutionContext` sem depender da memória textual e runtime continuando em B antes
+de encerrar, sem expansão automática de A. Validação da área: **79 testes passaram**;
+backend completo: **1565 passed / 11 skipped**.
+Branch `codex/issue-186-target-focus`, worktree `.worktrees/issue-186-target-focus`.
+Revisão independente Standards + Spec ainda será executada antes de qualquer correção
+de achado; não houve merge, push ou deploy.
 
 ## #185 — implementação revisada, P2 corrigido — 2026-11-13
 

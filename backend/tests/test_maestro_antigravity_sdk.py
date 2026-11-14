@@ -1,8 +1,11 @@
-import pytest
 import asyncio
+import json
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
@@ -10,6 +13,8 @@ from app.db.models import Base
 from app.db.workspace_models import Workspace, WorkspaceCandidate
 from app.domain.agent_contract import AgentEvent, AgentInputContext, AgentEventType
 from app.domain.hitl import HitlCheckpointInterrupt, HitlState
+from app.price_research import PriceResearchCases
+from app.services.candidate_decision_service import CandidateDecisionService
 from app.services.maestro_agent import (
     AgentStorageConfigurationError,
     InvalidSavedAgentConversationError,
@@ -20,6 +25,7 @@ from app.services.maestro_agent import (
     default_sdk_storage_path,
     validate_saved_agent_conversation_id,
 )
+from app.services.price_evidence_service import PriceEvidenceService
 from app.services.agent_runtime_binding import ScopedAgentRuntimeBinding
 from app.services.turn_control import TurnControl
 from app.workspace_core import (
@@ -27,6 +33,7 @@ from app.workspace_core import (
     ExecutionContext,
     ExecutionOrigin,
     PermitAllAuthorizationPolicy,
+    ReferentialRevisionService,
     WorkspaceCoreService,
 )
 from google.antigravity import types as agy_types
@@ -1589,4 +1596,291 @@ async def test_satisfied_price_target_can_finish_without_app_forcing_more_search
             "trajectory_kind": "main",
             "step_id": "agy:main:1",
         }
+    ]
+
+
+@pytest.mark.asyncio
+async def test_satisfied_price_target_shifts_to_pending_target_before_finishing_turn(
+    db_session, monkeypatch
+):
+    workspace = Workspace(
+        id="runtime-target-focus-186",
+        descricao_necessidade="Aquisição de notebook e monitor",
+        criterios_json=json.dumps({
+            "entry_reference": {
+                "itens": [
+                    {"descricao": "Notebook 16 GB", "unidade": "UN", "quantidade": 5},
+                    {"descricao": "Monitor 24 polegadas", "unidade": "UN", "quantidade": 5},
+                ]
+            }
+        }),
+        modo_operacao="pesquisa_precos",
+    )
+    db_session.add(workspace)
+    db_session.commit()
+
+    decisions = CandidateDecisionService()
+    evidence = PriceEvidenceService()
+    referentials = ReferentialRevisionService(decisions)
+    cases = PriceResearchCases(
+        evidence,
+        PermitAllAuthorizationPolicy(),
+        referentials,
+    )
+    seed_context = ExecutionContext.http(workspace.id)
+    referentials.confirm_revision(
+        db_session,
+        workspace.id,
+        "rev-186",
+        actor=seed_context.audit_actor(),
+    )
+    targets = [
+        target
+        for target in cases.research_targets(
+            db_session,
+            seed_context,
+            workspace.id,
+            referential_revision="rev-186",
+        )["targets"]
+        if target.get("included", True)
+    ]
+    assert len(targets) == 2
+    satisfied_target, pending_target = targets
+
+    for index in range(5):
+        candidate = WorkspaceCandidate(
+            id=1860 + index,
+            workspace_id=workspace.id,
+            numero_controle_pncp=f"pncp-runtime-186-{index}",
+            title=f"Candidato {index}",
+        )
+        db_session.add(candidate)
+        db_session.commit()
+        observation = cases.create_observation(
+            db_session,
+            seed_context,
+            workspace.id,
+            candidate_id=candidate.id,
+            source_identity=f"pncp:runtime-186-a-{index}",
+            item_key="1",
+            description="Notebook 16 GB",
+            unit="UN",
+            unit_price=4500 + index,
+            evidence_quote=f"Notebook 16 GB - R$ {4500 + index}",
+            verification_state="verified",
+            discovery_referential_revision="rev-186",
+        )
+        cases.assess_observation(
+            db_session,
+            seed_context,
+            workspace.id,
+            observation["id"],
+            referential_revision="rev-186",
+            reference_target_key=satisfied_target["key"],
+            score=95,
+            rationale="Mesmo objeto, unidade e especificação.",
+        )
+
+    pending_candidate = WorkspaceCandidate(
+        id=1865,
+        workspace_id=workspace.id,
+        numero_controle_pncp="pncp-runtime-186-pending",
+        title="Candidato pendente",
+    )
+    db_session.add(pending_candidate)
+    db_session.commit()
+    pending_observation = cases.create_observation(
+        db_session,
+        seed_context,
+        workspace.id,
+        candidate_id=pending_candidate.id,
+        source_identity="pncp:runtime-186-b-0",
+        item_key="2",
+        description="Monitor 24 polegadas",
+        unit="UN",
+        unit_price=900,
+        evidence_quote="Monitor 24 polegadas - R$ 900,00",
+        verification_state="verified",
+        discovery_referential_revision="rev-186",
+    )
+
+    observed = {"calls": []}
+
+    # The repository currently pins an AGY build whose installed test-runtime
+    # surface predates these config fields. Keep this regression on the real
+    # WorkspaceAgentRuntime while adapting only the SDK config object used by
+    # the fake provider when that older surface is present.
+    if not hasattr(agy_types, "AgentBehavior"):
+        monkeypatch.setattr(
+            agy_types,
+            "AgentBehavior",
+            SimpleNamespace(INTERACTIVE="interactive", AUTONOMOUS="autonomous"),
+            raising=False,
+        )
+        monkeypatch.setattr(
+            agy_types,
+            "CompactionConfig",
+            lambda **kwargs: SimpleNamespace(**kwargs),
+            raising=False,
+        )
+        monkeypatch.setattr(
+            "app.services.maestro_agent.CapabilitiesConfig",
+            lambda **kwargs: SimpleNamespace(**kwargs),
+        )
+        monkeypatch.setattr(
+            "app.services.maestro_agent.PersistentLocalOpenAIAgentConfig",
+            lambda **kwargs: SimpleNamespace(**kwargs),
+        )
+        monkeypatch.setattr(
+            agy_types.BuiltinTools,
+            "INVOKE_SUBAGENT",
+            agy_types.BuiltinTools.START_SUBAGENT,
+            raising=False,
+        )
+
+    class Bridge:
+        model = "router-maestro"
+        base_url = "http://127.0.0.1:1234/v1"
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return None
+
+    class Conversation:
+        def __init__(self, owner):
+            self.owner = owner
+
+        async def receive_steps(self):
+            for index, tool_call in enumerate(self.owner.tool_calls, start=1):
+                yield SimpleNamespace(
+                    type=agy_types.StepType.TOOL_CALL,
+                    status=agy_types.StepStatus.ACTIVE,
+                    trajectory_id="main",
+                    step_index=index,
+                    tool_calls=[tool_call],
+                )
+            yield SimpleNamespace(
+                type=agy_types.StepType.FINISH,
+                status=agy_types.StepStatus.DONE,
+                trajectory_id="main",
+                step_index=len(self.owner.tool_calls) + 1,
+                tool_calls=[],
+            )
+
+    class Response:
+        async def cancel(self):
+            return None
+
+    class FakeAgent:
+        conversation_id = "u" * 32
+
+        def __init__(self, config):
+            self.config = config
+            self.tool_calls = []
+            self.conversation = Conversation(self)
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_):
+            return None
+
+        async def chat(self, prompt):
+            observed["user_prompt"] = prompt
+            system_prompt = self.config.system_instructions
+            observed["system_prompt"] = system_prompt
+            assert "O sucesso de um alvo não encerra os demais." in system_prompt
+            assert "satisfied_target_keys" in system_prompt
+            assert "pending_target_keys" in system_prompt
+            assert "Não reabra um alvo presente em `satisfied_target_keys`" in system_prompt
+
+            tools = {tool.__name__: tool for tool in self.config.tools}
+            state_call = agy_types.ToolCall(
+                name="consultar_pesquisa_precos",
+                id="read-canonical-target-state",
+                args={},
+            )
+            self.tool_calls.append(state_call)
+            initial = tools[state_call.name](**state_call.args)
+            observed["calls"].append((state_call.name, None))
+            await self.config.local_tool_completion_callback(
+                state_call.name, state_call.id, "completed"
+            )
+
+            research_state = initial["research_state"]
+            assert research_state["satisfied_target_keys"] == [satisfied_target["key"]]
+            assert research_state["pending_target_keys"] == [pending_target["key"]]
+
+            next_target_key = research_state["pending_target_keys"][0]
+            observed["selected_target_key"] = next_target_key
+            comparison_call = agy_types.ToolCall(
+                name="registrar_comparabilidade_preco",
+                id="continue-pending-target",
+                args={
+                    "observation_id": pending_observation["id"],
+                    "reference_target_key": next_target_key,
+                    "score_percent": 95,
+                    "rationale": "Mesmo objeto, unidade e especificação.",
+                    "price_basis_relation": "same_basis",
+                    "unit_understood": True,
+                    "referential_revision": "rev-186",
+                },
+            )
+            self.tool_calls.append(comparison_call)
+            comparison = tools[comparison_call.name](**comparison_call.args)
+            observed["calls"].append((comparison_call.name, next_target_key))
+            observed["post_comparison_state"] = comparison["research_state"]
+            await self.config.local_tool_completion_callback(
+                comparison_call.name, comparison_call.id, "completed"
+            )
+            return Response()
+
+    context = AgentInputContext(
+        workspace_id=workspace.id,
+        workspace_type="pesquisa_precos",
+        descricao_necessidade=workspace.descricao_necessidade,
+        criterios=json.loads(workspace.criterios_json),
+        maestro_instructions="",
+        user_message="Pesquise todos os alvos confirmados.",
+        metadata={"referential_revision": "rev-186"},
+    )
+    runtime = WorkspaceAgentRuntime(
+        MagicMock(),
+        bridge_factory=lambda **_: Bridge(),
+        agent_factory=FakeAgent,
+    )
+    service = MaestroAgentService(MagicMock(), runtime=runtime)
+
+    events = [event async for event in service.stream_run(context, db=db_session)]
+
+    assert observed["user_prompt"] == context.user_message
+    assert observed["selected_target_key"] == pending_target["key"]
+    assert observed["selected_target_key"] != satisfied_target["key"]
+    assert observed["calls"] == [
+        ("consultar_pesquisa_precos", None),
+        ("registrar_comparabilidade_preco", pending_target["key"]),
+    ]
+    assert observed["post_comparison_state"]["satisfied_target_keys"] == [
+        satisfied_target["key"]
+    ]
+    assert observed["post_comparison_state"]["pending_target_keys"] == [
+        pending_target["key"]
+    ]
+    assert [
+        event.payload["tool_name"]
+        for event in events
+        if event.event_type is AgentEventType.TOOL_CALL
+    ] == [
+        "consultar_pesquisa_precos",
+        "registrar_comparabilidade_preco",
+    ]
+    assert [
+        event.payload["tool_name"]
+        for event in events
+        if event.event_type is AgentEventType.TOOL_RESULT
+    ] == [
+        "consultar_pesquisa_precos",
+        "registrar_comparabilidade_preco",
     ]

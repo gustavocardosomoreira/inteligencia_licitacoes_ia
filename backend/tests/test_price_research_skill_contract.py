@@ -17,6 +17,15 @@ def test_price_research_skill_states_research_goal_evidence_and_stopping_contrac
     assert "sem cutoff fixo" in text
 
 
+def test_price_research_skill_moves_focus_without_reopening_satisfied_targets():
+    text = SKILL.read_text(encoding="utf-8")
+
+    assert "satisfied_target_keys" in text
+    assert "pending_target_keys" in text
+    assert "reabra" in text
+    assert "instrução explícita do usuário" in text
+
+
 def test_price_research_skill_does_not_duplicate_a_procedural_tool_manual():
     text = SKILL.read_text(encoding="utf-8")
 
