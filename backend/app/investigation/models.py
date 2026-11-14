@@ -135,7 +135,6 @@ class InvestigationWideCoveragePlan:
     reusable_candidate_ids: tuple[int, ...]
     candidate_ids_to_evaluate: tuple[int, ...]
     revisit_reasons: Mapping[int, InvestigationReassessmentReason]
-    batch_before_selective_deepening: bool = True
     coverage_states: tuple[str, ...] = (
         "resolved",
         "unresolved",

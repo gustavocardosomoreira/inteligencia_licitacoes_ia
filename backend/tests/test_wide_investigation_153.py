@@ -38,7 +38,6 @@ from app.investigation.persistence import WorkspaceInvestigation
 from app.domain.tools import InvestigationToolContext, create_domain_tools
 from app.domain.agent_contract import AgentEvent, AgentEventType, AgentInputContext
 from app.services.maestro_agent import (
-    InvestigationExecutionPolicy,
     MaestroAgentService,
     WorkspaceAgentRuntime,
 )
@@ -172,7 +171,6 @@ def test_wide_plan_assesses_new_candidates_first_and_reuses_old_scope(database):
     assert plan.candidate_ids_to_evaluate == (1534, 1535)
     assert plan.reusable_candidate_ids == (1531, 1532, 1533)
     assert plan.revisit_reasons == {}
-    assert plan.batch_before_selective_deepening is True
     assert plan.coverage_states == (
         "resolved",
         "unresolved",
@@ -263,6 +261,11 @@ def test_wide_plan_initial_scope_captures_complete_workspace_population(database
 
     assert result["population_count"] == 205
     assert len(result["candidate_ids_to_evaluate"]) == 205
+    assert "batch_before_selective_deepening" not in result
+    tool_contract = tools["preparar_cobertura_investigacao"].__doc__.lower()
+    assert "before broad analysis" not in tool_contract
+    assert "always evaluated before" not in tool_contract
+    assert "does not prescribe research order" in tool_contract
 
 
 def test_wide_plan_revisits_old_candidate_only_for_explicit_allowed_reason(database):
@@ -958,7 +961,7 @@ async def test_lazy_price_research_investigation_requires_terminal_synthesis(dat
     assert "registrar_sintese_pesquisa_precos" in prompts[1]
 
 
-def test_maestro_prompt_requires_batch_before_selective_deepening_and_one_synthesis():
+def test_maestro_prompt_exposes_wide_coverage_without_ordering_the_research_strategy():
     service = MaestroAgentService(
         llm=object(),
         authorization_policy=PermitAllAuthorizationPolicy(),
@@ -977,26 +980,16 @@ def test_maestro_prompt_requires_batch_before_selective_deepening_and_one_synthe
 
     assert "preparar_cobertura_investigacao" in prompt
     assert "registrar_cobertura_investigacao" in prompt
-    assert "batch" in prompt.lower()
-    assert "um filho por candidato" in prompt.lower()
-    assert "motivo" in prompt.lower()
+    assert "não são pré-condição" in prompt.lower()
+    assert "o maestro escolhe" in prompt.lower()
     assert "não resolvidos" in prompt.lower()
     assert "excluídos" in prompt.lower()
     assert "contraditórios" in prompt.lower()
     assert "uma única síntese" in prompt.lower()
     assert "snapshot" in prompt.lower()
-    assert "antes de iniciar qualquer filho" in prompt.lower()
-    assert "depois dos filhos" in prompt.lower()
-
-
-def test_selective_fanout_budget_expands_only_after_wide_coverage_is_active():
-    policy = InvestigationExecutionPolicy(
-        max_child_trajectories_per_turn=1,
-        max_selective_child_trajectories_per_wide_turn=4,
-    )
-
-    assert policy.child_trajectory_limit(wide_coverage_active=False) == 1
-    assert policy.child_trajectory_limit(wide_coverage_active=True) == 4
+    assert "comece pela cobertura em batch" not in prompt.lower()
+    assert "antes de iniciar qualquer filho" not in prompt.lower()
+    assert "depois dos filhos" not in prompt.lower()
 
 
 def test_wide_coverage_request_requires_explicit_deepening_reason_declaration():
@@ -1010,7 +1003,7 @@ def test_wide_coverage_request_requires_explicit_deepening_reason_declaration():
 
 
 @pytest.mark.asyncio
-async def test_wide_prepare_alone_does_not_unlock_selective_child_fanout():
+async def test_wide_prepare_alone_does_not_block_model_chosen_child_deepening():
     decisions = []
 
     class _Bridge:
@@ -1079,12 +1072,11 @@ async def test_wide_prepare_alone_does_not_unlock_selective_child_fanout():
 
     _events = [event async for event in runtime.stream_run(context)]
 
-    assert decisions[0].allow is False
-    assert "batch" in decisions[0].message.lower()
+    assert decisions[0].allow is True
 
 
 @pytest.mark.asyncio
-async def test_partial_wide_coverage_does_not_unlock_selective_child_fanout():
+async def test_partial_wide_coverage_does_not_block_model_chosen_child_deepening():
     decisions = []
 
     class _Bridge:
@@ -1165,20 +1157,15 @@ async def test_partial_wide_coverage_does_not_unlock_selective_child_fanout():
         object(),
         bridge_factory=lambda **_: _Bridge(),
         agent_factory=_Agent,
-        investigation_execution_policy=InvestigationExecutionPolicy(
-            max_child_trajectories_per_turn=1,
-            max_selective_child_trajectories_per_wide_turn=4,
-        ),
     )
 
     _events = [event async for event in runtime.stream_run(context)]
 
-    assert decisions[0].allow is False
-    assert "missing 1 candidate" in decisions[0].message.lower()
+    assert decisions[0].allow is True
 
 
 @pytest.mark.asyncio
-async def test_each_accepted_selective_child_consumes_one_recorded_deepening_reason():
+async def test_selective_child_launch_does_not_require_predeclared_deepening_unit():
     decisions = []
 
     class _Bridge:
@@ -1269,28 +1256,16 @@ async def test_each_accepted_selective_child_consumes_one_recorded_deepening_rea
         object(),
         bridge_factory=lambda **_: _Bridge(),
         agent_factory=_Agent,
-        investigation_execution_policy=InvestigationExecutionPolicy(
-            max_child_trajectories_per_turn=1,
-            max_selective_child_trajectories_per_wide_turn=4,
-        ),
     )
 
     _events = [event async for event in runtime.stream_run(context)]
 
-    assert [decision.allow for decision in decisions] == [False, True, False]
-    assert "unit" in decisions[0].message.lower()
-    assert "unit" in decisions[2].message.lower()
-    assert context.metadata["investigation_wide_accepted_deepening"] == [
-        {
-            "tool_call_id": "wide-child-1",
-            "unit": "candidate:1532",
-            "reason": "contradiction after batch coverage",
-        }
-    ]
+    assert [decision.allow for decision in decisions] == [True, True, True]
+    assert "investigation_wide_accepted_deepening" not in context.metadata
 
 
 @pytest.mark.asyncio
-async def test_child_budget_denial_explicitly_preserves_accumulated_canonical_state():
+async def test_runtime_does_not_apply_a_fixed_child_trajectory_budget():
     decisions = []
 
     class _Bridge:
@@ -1376,20 +1351,11 @@ async def test_child_budget_denial_explicitly_preserves_accumulated_canonical_st
         object(),
         bridge_factory=lambda **_: _Bridge(),
         agent_factory=_Agent,
-        investigation_execution_policy=InvestigationExecutionPolicy(
-            max_child_trajectories_per_turn=1,
-            max_selective_child_trajectories_per_wide_turn=1,
-        ),
     )
 
     _events = [event async for event in runtime.stream_run(context)]
 
-    assert [decision.allow for decision in decisions] == [True, False]
-    denial = decisions[1].message.lower()
-    assert "admitted evidence" in denial
-    assert "findings" in denial
-    assert "synthesis_claims" in denial
-    assert "registrar_sintese_pesquisa_precos" in denial
+    assert [decision.allow for decision in decisions] == [True, True]
 
 
 def test_wide_reconciliation_preserves_incomplete_excluded_and_contradictory_units(database):

@@ -8,7 +8,7 @@ import json
 import logging
 import re
 import tempfile
-from dataclasses import asdict, dataclass
+from dataclasses import asdict
 from importlib.metadata import PackageNotFoundError, version as package_version
 from pathlib import Path
 from datetime import datetime, timezone
@@ -93,29 +93,6 @@ def _investigation_capability(context: AgentInputContext) -> Optional[ResearchCa
     if admission is CapabilityAdmission.CONVERSATIONAL_ONLY:
         return ResearchCapability.BENCHMARKING
     return None
-
-
-@dataclass(frozen=True)
-class InvestigationExecutionPolicy:
-    """Bound focused and selective wide child trajectories per Maestro turn."""
-
-    max_child_trajectories_per_turn: int = 1
-    max_selective_child_trajectories_per_wide_turn: int = 4
-
-    def __post_init__(self) -> None:
-        if self.max_child_trajectories_per_turn < 1:
-            raise ValueError("max_child_trajectories_per_turn must be positive")
-        if self.max_selective_child_trajectories_per_wide_turn < 1:
-            raise ValueError(
-                "max_selective_child_trajectories_per_wide_turn must be positive"
-            )
-
-    def child_trajectory_limit(self, *, wide_coverage_active: bool) -> int:
-        return (
-            self.max_selective_child_trajectories_per_wide_turn
-            if wide_coverage_active
-            else self.max_child_trajectories_per_turn
-        )
 
 
 class TrajectoryResumeUnavailable(RuntimeError):
@@ -641,7 +618,6 @@ class WorkspaceAgentRuntime:
         trajectory_continuation_adapter: Optional[
             InvestigationTrajectoryContinuationAdapter
         ] = None,
-        investigation_execution_policy: Optional[InvestigationExecutionPolicy] = None,
     ):
         self.llm = llm
         self._bridge_factory = bridge_factory
@@ -649,9 +625,6 @@ class WorkspaceAgentRuntime:
         self._trajectory_continuation_adapter = (
             trajectory_continuation_adapter
             or AgyInvestigationTrajectoryContinuationAdapter()
-        )
-        self._investigation_execution_policy = (
-            investigation_execution_policy or InvestigationExecutionPolicy()
         )
 
     def can_resume_child_trajectory(self, provider_trajectory_ref: str) -> bool:
@@ -1061,11 +1034,10 @@ class WorkspaceAgentRuntime:
         next_subagent_launch_ordinal = 0
         child_trajectory_parents: dict[str, str] = {}
         subagent_launch_requested = False
-        subagent_launch_count = 0
         deep_analysis_enabled = context.metadata.get("deep_analysis_enabled", True) is not False
         # The parent keeps document tools so it can satisfy bounded questions
-        # directly. Child launches are bounded by the Investigation execution
-        # policy instead of being hard-coded to one trajectory.
+        # directly while the model remains free to choose when child research
+        # trajectories are useful.
         bridge = self._bridge_factory(router=self.llm, model="router-maestro")
         emitted_bridge_reasoning_calls: set[int] = set()
         live_bridge_reasoning_calls: set[str] = set()
@@ -1245,8 +1217,11 @@ class WorkspaceAgentRuntime:
             return ordinal, key
 
         async def guard_turn_tool_calls(tool_call: agy_types.ToolCall):
-            nonlocal subagent_launch_requested, subagent_launch_count
+            nonlocal subagent_launch_requested
 
+            # This hook is intentionally limited to runtime/user-control invariants.
+            # Research ordering, breadth/depth decisions and subagent strategy belong
+            # to the Maestro/AGY loop, not to a second planner in application code.
             # The bridge listener is synchronous, so TurnControl publication is
             # scheduled on this loop.  Do not let AGY cross the tool decision
             # boundary until every already accepted THOUGHT is observable.
@@ -1289,176 +1264,10 @@ class WorkspaceAgentRuntime:
                 return agy_types.HookResult(allow=True)
             if tool_name != agy_types.BuiltinTools.INVOKE_SUBAGENT.value:
                 return agy_types.HookResult(allow=True)
-            wide_plan = context.metadata.get("investigation_wide_coverage_plan")
-            wide_record = context.metadata.get("investigation_wide_coverage_record")
-            if wide_plan is not None and wide_record is None:
-                return agy_types.HookResult(
-                    allow=False,
-                    message=(
-                        "Complete and record bounded batch/tool coverage before starting "
-                        "selective child trajectories for this wide Investigation."
-                    ),
-                )
-            wide_deepening_binding: Optional[dict[str, str]] = None
-            if wide_plan is not None:
-                plan_scope = getattr(wide_plan, "scope_snapshot", None)
-                plan_scope_id = getattr(plan_scope, "id", None)
-                if (
-                    not isinstance(wide_record, dict)
-                    or not plan_scope_id
-                    or wide_record.get("scope_snapshot_id") != plan_scope_id
-                ):
-                    return agy_types.HookResult(
-                        allow=False,
-                        message=(
-                            "Record batch/tool coverage for the current population snapshot "
-                            "before starting selective child trajectories."
-                        ),
-                    )
-                required_candidate_ids = {
-                    int(candidate_id)
-                    for candidate_id in getattr(wide_plan, "candidate_ids_to_evaluate", ())
-                }
-                evaluated_candidate_ids = {
-                    int(candidate_id)
-                    for candidate_id in (wide_record.get("evaluated_candidate_ids") or ())
-                }
-                missing_candidate_ids = required_candidate_ids - evaluated_candidate_ids
-                if missing_candidate_ids:
-                    return agy_types.HookResult(
-                        allow=False,
-                        message=(
-                            "Complete batch/tool coverage for every candidate scheduled in the "
-                            "current population snapshot before selective child trajectories. "
-                            f"Still missing {len(missing_candidate_ids)} candidate(s)."
-                        ),
-                    )
-                recorded_reasons = wide_record.get("deepening_reasons")
-                if not isinstance(recorded_reasons, dict):
-                    recorded_reasons = {}
-                accepted_deepening = context.metadata.setdefault(
-                    "investigation_wide_accepted_deepening", []
-                )
-                consumed_units = {
-                    str(item.get("unit"))
-                    for item in accepted_deepening
-                    if isinstance(item, dict) and item.get("unit")
-                }
-                def child_mentions_unit(unit: str) -> bool:
-                    arguments = getattr(tool_call, "args", {}) or {}
-                    if not isinstance(arguments, dict):
-                        return False
-                    normalized_unit = " ".join(str(unit).split()).casefold()
-                    candidate_prefix, separator, candidate_value = normalized_unit.partition(":")
-                    if separator and candidate_prefix in {"candidate", "candidato"}:
-                        try:
-                            expected_candidate_id = int(candidate_value.strip())
-                        except (TypeError, ValueError):
-                            return False
-
-                        def text_mentions_candidate(value: str) -> bool:
-                            tokens = (
-                                value.replace(":", " ")
-                                .replace(",", " ")
-                                .replace(";", " ")
-                                .split()
-                            )
-                            for index, token in enumerate(tokens[:-1]):
-                                if token.casefold() in {"candidate", "candidato"}:
-                                    try:
-                                        if int(tokens[index + 1]) == expected_candidate_id:
-                                            return True
-                                    except (TypeError, ValueError):
-                                        continue
-                            return False
-
-                        def contains_candidate_id(value: Any, key: str = "") -> bool:
-                            key_name = " ".join(str(key).replace("-", "_").split()).casefold()
-                            if isinstance(value, dict):
-                                return any(
-                                    contains_candidate_id(child, child_key)
-                                    for child_key, child in value.items()
-                                )
-                            if isinstance(value, (list, tuple)):
-                                return any(contains_candidate_id(child, key) for child in value)
-                            if key_name in {
-                                "candidate_id",
-                                "candidateid",
-                                "candidato_id",
-                                "candidatoid",
-                                "candidate",
-                                "candidato",
-                            }:
-                                try:
-                                    return int(value) == expected_candidate_id
-                                except (TypeError, ValueError):
-                                    return False
-                            if isinstance(value, str):
-                                return text_mentions_candidate(value)
-                            return False
-
-                        return contains_candidate_id(arguments)
-
-                    def contains_text(value: Any) -> bool:
-                        if isinstance(value, dict):
-                            return any(contains_text(child) for child in value.values())
-                        if isinstance(value, (list, tuple)):
-                            return any(contains_text(child) for child in value)
-                        return (
-                            isinstance(value, str)
-                            and normalized_unit in " ".join(value.split()).casefold()
-                        )
-
-                    return contains_text(arguments)
-
-                wide_deepening_binding = next(
-                    (
-                        {"unit": str(unit), "reason": str(reason)}
-                        for unit, reason in recorded_reasons.items()
-                        if str(unit).strip()
-                        and str(reason).strip()
-                        and str(unit) not in consumed_units
-                        and child_mentions_unit(str(unit))
-                    ),
-                    None,
-                )
-                if wide_deepening_binding is None:
-                    return agy_types.HookResult(
-                        allow=False,
-                        message=(
-                            "Every selective child must name the exact unconsumed deepening "
-                            "unit from reconciled batch coverage in its launch arguments so "
-                            "the recorded reason is bound to the child that will execute."
-                        ),
-                    )
-            child_limit = self._investigation_execution_policy.child_trajectory_limit(
-                wide_coverage_active=wide_plan is not None and wide_record is not None
-            )
-            if (
-                subagent_launch_count
-                >= child_limit
-            ):
-                denial_message = (
-                    "The Investigation child-trajectory budget is already satisfied "
-                    f"for this turn ({child_limit}). Use the completed results and finish "
-                    "the Maestro synthesis. Preserve all accumulated admitted evidence, "
-                    "capability-owned Findings and synthesis_claims; when Price Research "
-                    "has established conclusions, record them with "
-                    "registrar_sintese_pesquisa_precos before the terminal response."
-                )
-                return agy_types.HookResult(
-                    allow=False,
-                    message=denial_message,
-                )
-            if wide_deepening_binding is not None:
-                context.metadata["investigation_wide_accepted_deepening"].append(
-                    {
-                        "tool_call_id": str(getattr(tool_call, "id", "") or ""),
-                        **wide_deepening_binding,
-                    }
-                )
+            # Subagent use is a model-owned research decision. The hook only tracks
+            # accepted launches so lifecycle/attribution remains trustworthy even
+            # when AGY omits a launch from receive_steps().
             subagent_launch_requested = True
-            subagent_launch_count += 1
             # AGY 0.1.8 may omit the launch from receive_steps(). The public
             # decision hook still observes it before the child can execute.
             remember_subagent_launch(tool_call)
@@ -2685,24 +2494,17 @@ class MaestroAgentService:
 
         system_parts.append(
             "\n\n# INVESTIGAÇÃO TRANSVERSAL E CRESCIMENTO DE ESCOPO\n"
-            "Quando a mesma pergunta focada atravessar muitos candidatos, use "
-            "preparar_cobertura_investigacao antes de aprofundar casos individuais. "
-            "Comece pela cobertura em batch e pelas ferramentas já disponíveis sobre o "
-            "Workspace Directory; não crie um filho por candidato. Aprofunde somente "
-            "candidatos, documentos, ambiguidades ou subproblemas que continuem exigindo "
-            "trabalho adicional, e registre no pedido ao filho o motivo concreto do "
-            "aprofundamento. Preserve explicitamente casos não resolvidos, excluídos e "
-            "contraditórios. Depois do batch e antes de iniciar qualquer filho, use "
-            "registrar_cobertura_investigacao para registrar as unidades avaliadas, esses "
-            "estados e um motivo para cada aprofundamento seletivo. Depois dos filhos, use "
-            "registrar_cobertura_investigacao novamente para reconciliar os resultados contra "
-            "o mesmo snapshot. Reconcilie batches, ferramentas e trajetórias em uma única síntese do "
-            "Maestro, declare cobertura incompleta e contradições, e identifique o snapshot "
-            "imutável da população realmente considerada. Depois de expansão "
-            "atribuída, avalie primeiro candidate_ids_to_evaluate retornados pelo plano; "
-            "não releia candidatos reutilizáveis salvo different_question, evidence_changed, "
-            "freshness ou uma nova Referential Revision. Uma query/paginação para a mesma "
-            "necessidade amplia descoberta sem criar por si só uma Referential Revision."
+            "Quando a pergunta atravessar muitos candidatos, preparar_cobertura_investigacao e "
+            "registrar_cobertura_investigacao ficam disponíveis para externalizar e reconciliar "
+            "um snapshot de cobertura. Essas projeções ajudam a preservar casos não resolvidos, "
+            "excluídos e contraditórios, mas não são pré-condição para leitura, expansão, "
+            "aprofundamento ou trajetória filha. O Maestro escolhe a estratégia mínima suficiente "
+            "a partir da pergunta, do Workspace Directory e da evidência atual; pode trabalhar em "
+            "batch, aprofundar seletivamente, delegar ou reformular a busca sem uma ordem imposta "
+            "pelo runtime. Não crie um filho por candidato como topologia fixa. Quando usar cobertura "
+            "ampla, identifique o snapshot realmente considerado e declare cobertura incompleta e "
+            "contradições em uma única síntese do Maestro. Uma query/paginação para a mesma necessidade amplia descoberta "
+            "sem criar por si só uma Referential Revision."
         )
         if _investigation_capability(context) is ResearchCapability.PRICE_RESEARCH:
             system_parts.append(
@@ -2754,10 +2556,9 @@ class MaestroAgentService:
 
         def publish_wide_plan(plan: InvestigationWideCoveragePlan) -> None:
             # The tool and runtime share this turn-local metadata projection so
-            # policy can react after the Maestro deliberately activates wide
-            # coverage. Canonical state remains in Investigation snapshots.
+            # later tools and the prompt can observe the Maestro's chosen coverage
+            # projection. Canonical state remains in Investigation snapshots.
             context.metadata.pop("investigation_wide_coverage_record", None)
-            context.metadata.pop("investigation_wide_accepted_deepening", None)
             context.metadata["investigation_wide_coverage_plan"] = plan
 
         def publish_wide_coverage(record: InvestigationWideCoverageRecord) -> None:

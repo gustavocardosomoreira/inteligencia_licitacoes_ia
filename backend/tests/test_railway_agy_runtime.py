@@ -3076,15 +3076,6 @@ class _PromptDirectedDeepAnalysisRouter:
                 yield self._tool_chunk("listar_candidatos", "call-parent-list", {})
                 return
 
-            if (
-                self.relaunch_after_child
-                and self.subagent_requests > 1
-                and "child-trajectory budget is already satisfied" in last_content
-            ):
-                self.decisions.append("parent_final")
-                yield self._text_chunk("FINAL: análise profunda concluída com citação ata.pdf p.2")
-                return
-
             if "<SYSTEM_MESSAGE>" not in last_content:
                 self.decisions.append("parent_wait")
                 yield self._text_chunk("Aguardando o resultado do subagente.")
@@ -3480,7 +3471,7 @@ async def test_real_agy_explicit_deep_analysis_leaves_parent_strategy_choice_ada
 
 
 @pytest.mark.asyncio
-async def test_real_agy_default_focused_trajectory_budget_remains_bounded(
+async def test_real_agy_model_can_launch_second_focused_trajectory_without_app_budget(
     tmp_path, monkeypatch
 ):
     monkeypatch.setattr(
@@ -3522,7 +3513,7 @@ async def test_real_agy_default_focused_trajectory_budget_remains_bounded(
         and event.payload.get("tool_name") == "ler_documento"
     ]
     assert router.decisions.count("invoke_subagent") == 2
-    assert len(child_read_calls) == 1
+    assert len(child_read_calls) == 2
     messages = [
         event.payload.get("text", "")
         for event in events

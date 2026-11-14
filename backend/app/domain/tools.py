@@ -303,12 +303,13 @@ def create_domain_tools(
         pergunta: str,
         reavaliacoes: Optional[Dict[str, str]] = None,
     ) -> Dict[str, Any]:
-        """Bind cross-candidate work to one immutable scope before broad analysis.
+        """Project cross-candidate work onto one immutable coverage snapshot.
 
         ``reavaliacoes`` maps an already-covered candidate id to one explicit
         reason: ``different_question``, ``evidence_changed``, ``freshness`` or
-        ``referential_revision``. New candidates need no revisit reason and are
-        always evaluated before justified old-candidate revisits.
+        ``referential_revision``. New candidates need no revisit reason. The
+        returned projection does not prescribe research order or require the
+        caller to exhaust coverage before reading, deepening, or delegating.
         """
         plan = _prepare_wide_investigation_plan(pergunta, reavaliacoes)
         return {
@@ -325,7 +326,6 @@ def create_domain_tools(
                 str(candidate_id): reason.value
                 for candidate_id, reason in plan.revisit_reasons.items()
             },
-            "batch_before_selective_deepening": plan.batch_before_selective_deepening,
             "coverage_states": list(plan.coverage_states),
         }
 
