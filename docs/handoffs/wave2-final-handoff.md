@@ -2,6 +2,18 @@
 
 `updated`: 2026-11-14
 
+## Active correction — #188 reopened, research resumption
+
+The 2026-11-14 Nemotron comparison did not perform the requested research.
+The #188 terminal-only hook prevented tool use after a premature finish.
+Remove that veto while retaining canonical synthesis and user-control invariants.
+The replacement runtime test fails before the fix and passes after it, executing
+state consultation and document reading before synthesis. Local regression:
+111 tests passed. Fresh Railway DEV acceptance is required; #188 remains open until the result is
+assessed. Historical acceptance claims below do not establish effectiveness.
+See [the regression record](../research/2026-11-14-price-research-terminal-regression.md).
+Current branch: `codex/issue-188-research-resumption`; production/main untouched.
+
 ## #188 — aceite real de efetividade no Railway DEV — 2026-11-14
 
 A #188 foi implementada na branch `codex/issue-188-effectiveness`, commit

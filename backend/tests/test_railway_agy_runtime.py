@@ -1711,7 +1711,7 @@ class _PriceResearchTerminalSynthesisRouter:
 
 
 class _PriceResearchTerminalBoundaryRouter:
-    """Provider double that tries to reopen research after a terminal attempt."""
+    """Provider resumes evidence work after an incomplete terminal attempt."""
 
     def __init__(self):
         self.calls = []
@@ -1763,6 +1763,9 @@ class _PriceResearchTerminalBoundaryRouter:
             )
             return
         if call_number == 3:
+            yield self._tool_chunk("call-resumed-document", "ler_documento")
+            return
+        if call_number == 4:
             yield self._tool_chunk(
                 "call-terminal-price-synthesis",
                 "registrar_sintese_pesquisa_precos",
@@ -2754,7 +2757,7 @@ async def test_real_agy_explicit_terminal_continuation_does_not_cancel_completed
 
 
 @pytest.mark.asyncio
-async def test_price_research_terminal_continuation_does_not_reopen_research(
+async def test_price_research_premature_terminal_allows_research_before_synthesis(
     tmp_path, monkeypatch
 ):
     monkeypatch.setattr(
@@ -2764,6 +2767,7 @@ async def test_price_research_terminal_continuation_does_not_reopen_research(
     router = _PriceResearchTerminalBoundaryRouter()
     runtime = WorkspaceAgentRuntime(router)
     state_reads = []
+    document_reads = []
     syntheses = []
 
     def consultar_pesquisa_precos() -> dict:
@@ -2771,8 +2775,13 @@ async def test_price_research_terminal_continuation_does_not_reopen_research(
         return {"status": "sucesso"}
 
     def registrar_sintese_pesquisa_precos() -> dict:
+        assert document_reads == ["read"]
         syntheses.append("done")
         return {"canonical_finding_ids": []}
+
+    def ler_documento() -> dict:
+        document_reads.append("read")
+        return {"status": "sucesso", "text": "Evidência documental para avaliar."}
 
     context = AgentInputContext(
         workspace_id="harness-price-terminal-boundary",
@@ -2781,7 +2790,7 @@ async def test_price_research_terminal_continuation_does_not_reopen_research(
         criterios={},
         maestro_instructions="",
         user_message="Conclua a pesquisa de preços com evidência defensável.",
-        tools=[consultar_pesquisa_precos, registrar_sintese_pesquisa_precos],
+        tools=[consultar_pesquisa_precos, ler_documento, registrar_sintese_pesquisa_precos],
         metadata={
             "system_prompt": "Conclua a pesquisa usando a ferramenta canônica.",
             "investigation_id": "investigation-price-terminal-boundary",
@@ -2796,11 +2805,12 @@ async def test_price_research_terminal_continuation_does_not_reopen_research(
         async for event in runtime.stream_run(context, turn_control=control)
     ]
 
-    assert state_reads == []
+    assert state_reads == ["read"]
+    assert document_reads == ["read"]
     assert syntheses == ["done"]
-    assert len(router.calls) == 4
+    assert len(router.calls) == 5
     continuation_prompt = getattr(router.calls[1][-1], "content", "")
-    assert "Do not call any other tool before it" in continuation_prompt
+    assert "Do not call any other tool before it" not in continuation_prompt
     assert any(
         event.event_type is AgentEventType.MESSAGE
         and event.payload.get("text") == "PESQUISA DE PREÇOS CONCLUÍDA"

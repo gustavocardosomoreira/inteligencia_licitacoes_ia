@@ -502,7 +502,8 @@ async def test_price_research_terminal_attempt_requires_canonical_synthesis_afte
 
     assert len(prompts) == 2
     assert "registrar_sintese_pesquisa_precos" in prompts[1]
-    assert "Do not call any other tool before it" in prompts[1]
+    assert "Continue the original request now" in prompts[1]
+    assert "Do not call any other tool before it" not in prompts[1]
 
 
 def test_domain_tool_invocations_use_independent_database_sessions(monkeypatch):
