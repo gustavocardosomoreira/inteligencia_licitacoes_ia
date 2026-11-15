@@ -66,8 +66,18 @@ exige proposta ao usuário antes da execução.
 - Validação local final: backend `1589 passed, 11 skipped`; frontend `465 passed`;
   conjunto focal backend `153 passed, 5 skipped`; adapter `82 passed`; build e lint
   concluíram com sucesso (warnings preexistentes); `git diff --check` passou.
-  Revisão final do diff não encontrou nova lacuna nos critérios acima. Validação
-  Railway DEV com Nemotron ainda pendente.
+  Revisão final do diff não encontrou nova lacuna nos critérios acima.
+- Railway DEV validado em 2026-11-15 no commit `120e108`, deployments backend
+  `abed32d8-1076-464a-b704-dba759986866` e frontend
+  `727bcef8-1683-480a-ac33-0a70cbae49c0`, somente com Nemotron habilitado.
+  Conversa `77f02606-c345-4387-9c2b-1bfb00085941`, turno raiz
+  `85f499077a704d5698ea520443689602`: a conexão SSE caiu durante a execução e o
+  turno remoto continuou; cinco gravações de síntese foram rejeitadas antes de uma
+  gravação aceita; o turno e seis trajetórias filhas terminaram `completed`.
+  Após a desconexão, `GET /chat` reidratou a resposta raiz durável (2728 caracteres)
+  pelo mesmo `turn_id`, sem transformar o erro de transporte em texto do assistente.
+  Isso fecha o aceite técnico desta correção. A comparabilidade/qualidade das sete
+  referências produzidas continua sendo um aceite de efetividade separado.
 
 Inventário mais amplo e exclusões em
 [agy-responsibility-audit](2026-11-14-agy-responsibility-audit.md).

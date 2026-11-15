@@ -1,7 +1,8 @@
 # Maestro — plano e estado atuais
 
-Atualizado: 2026-11-14. Branch: `codex/issue-188-research-resumption`.
-Meta ativa: corrigir controle do turno AGY e autoria/persistência da resposta.
+Atualizado: 2026-11-15. Branch: `codex/issue-188-research-resumption`.
+Meta ativa: lifecycle técnico concluído; próxima etapa é medir efetividade da pesquisa
+contra o padrão ouro antes de encerrar a #188.
 
 ## Escopo aprovado
 
@@ -28,23 +29,26 @@ indiscriminada dos adaptadores de compatibilidade.
   próprias no adapter. Fechamento das rotas HTTP foi consolidado.
 - Validação local: backend `1589 passed, 11 skipped`; frontend `465 passed`;
   conjunto focal backend `153 passed, 5 skipped`; adapter `82 passed`; build/lint
-  e `git diff --check` passaram. Revisão final sem nova lacuna material. Falta
-  commit/publicação e validação Railway DEV com Nemotron.
+  e `git diff --check` passaram. Revisão final sem nova lacuna material.
+- Implementação publicada em `dev` no commit `120e108`; backend/frontend Railway
+  ficaram `SUCCESS`. Validação real com Nemotron: conversa
+  `77f02606-c345-4387-9c2b-1bfb00085941`, turno
+  `85f499077a704d5698ea520443689602`. A queda do SSE não cancelou o turno; cinco
+  sínteses rejeitadas não satisfizeram a obrigação; a síntese seguinte foi aceita;
+  raiz + seis filhos terminaram `completed`; resposta raiz durável foi reidratada
+  pelo backend após a desconexão. Aceite técnico do lifecycle concluído.
 
-## Ambiente e pesquisa anterior
+## Ambiente e próximo aceite
 
 Railway `supportive-delight`, DEV `f2d6e1e7-fc8a-46a8-b0a2-4ab6b316a369`.
 Backend/frontend seguem branch GitHub `dev`; banco/configuração preservados.
 Somente Nemotron permitido no app; modelos OpenAI proibidos. Main/produção intocáveis.
 
 Workspace elevadores: `2abb1452-09d0-47f7-8758-fc05f9ecd2a3`.
-Reteste anterior: conversa `c37d0ce9-1504-4fc3-9619-b27a6cfebc2b`, turno
-`5793109786974dcda09519a11ee04ec4`. Última observação: running, sem atividade
-pública após 19:00:44; UI salvou network error às 19:15:30. Não foi cancelado.
-Heartbeat está PAUSADO por pedido do usuário. Conferir estado antes de publicar;
-não interromper pesquisa ativa nem reativar monitoramento automaticamente.
+Heartbeat permanece PAUSADO por pedido do usuário; não reativar automaticamente.
 
-#188 continua OPEN. Completed sozinho não é aceite de qualidade. A missão posterior
+#188 continua OPEN até separar o aceite técnico do aceite de efetividade. Completed
+sozinho não é aceite de qualidade. A missão posterior
 é comparar efetividade com o [padrão ouro do ChatGPT](https://chatgpt.com/share/6af6e742-2504-83e8-8d6b-2bb2b0b3df50):
 sete referências para elevador similar de 600/630 kg, incluindo peças e base mensal auditável.
 Histórico anterior do handoff permanece no Git, versão `32f1f52`; não é plano ativo.
