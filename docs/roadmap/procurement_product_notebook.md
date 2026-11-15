@@ -1,5 +1,27 @@
 # Caderno de produto e prática de licitações
 
+## 2026-11-15 — contrato de avaliação da Pesquisa de Preços
+
+- **DECIDIDO** — o evaluator é independente do estado vivo do app: usa pacotes de
+  avaliação imutáveis, com schema próprio e estável, preservados mesmo após exclusão do
+  Workspace/conversa/dados originais. O oráculo não reutiliza ORM/services do app para
+  decidir correção.
+- **DECIDIDO** — replay determinístico é extensão de regressão/TDD e avalia somente
+  invariantes objetivos (integridade, reprodutibilidade, matemática, base/unidade,
+  deduplicação, proveniência, fidelidade de projeção e regressões conhecidas). Não mede
+  qualidade semântica da pesquisa nem comparabilidade.
+- **DECIDIDO** — mudanças de comportamento do Maestro exigem nova execução focalizada do
+  agente; pesquisa live completa fica reservada a marcos relevantes/validação E2E.
+- **DECIDIDO** — avaliação semântica usa 12 perguntas fixas condicionadas ao Research
+  Referential, admite `not_evaluable` e nunca tenta provar recall sobre o universo
+  desconhecido de fontes. ChatGPT Web é referência histórica/capability baseline, não
+  verdade absoluta.
+- **DECIDIDO** — armazenamento inicial por fixtures/pacotes imutáveis versionados; outro
+  banco só será considerado se houver necessidade concreta de escala/consulta.
+
+Contrato normativo:
+[`price_research_evaluation_contract.md`](../architecture/price_research_evaluation_contract.md).
+
 ## 2026-11-12 — critério de causa-raiz e revisão da extração
 
 - **DECIDIDO / orientação do usuário** — avaliar o fluxo completo e questionar
