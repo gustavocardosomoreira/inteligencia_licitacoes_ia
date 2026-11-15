@@ -671,6 +671,15 @@ class PriceEvidenceService:
                 "da revisão ativa"
             )
         if finding_requires_comparability:
+            assessment_target_keys = {
+                assessment.reference_target_key
+                for assessment in assessments_by_id.values()
+            }
+            if len(assessment_target_keys) > 1:
+                raise ValueError(
+                    "Finding dependente de comparabilidade exige assessments do "
+                    "mesmo reference_target_key"
+                )
             eligible_observation_ids = {
                 str(assessment.observation_id)
                 for assessment in assessments_by_id.values()
@@ -1476,11 +1485,7 @@ class PriceEvidenceService:
             if eligible:
                 selected_sources.add(source_identity)
                 direct_records.append(record)
-                if len(selected_records) < self.policy.target_direct_observations:
-                    selected_records.append(record)
-                else:
-                    eligible = False
-                    reason = "outside_primary_target"
+                selected_records.append(record)
 
             if not eligible and reason is None:
                 reason = (

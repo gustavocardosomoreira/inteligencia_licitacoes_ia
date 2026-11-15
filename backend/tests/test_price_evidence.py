@@ -597,6 +597,123 @@ def test_multi_observation_statistical_finding_requires_eligible_active_assessme
     assert payload["requires_comparability"] is True
 
 
+def test_statistical_finding_rejects_assessments_from_different_reference_targets(db):
+    session, workspace, candidates = db
+    workspace.criterios_json = json.dumps(
+        {
+            "entry_reference": {
+                "schema_version": 1,
+                "itens": [
+                    {
+                        "item_key": "item-a",
+                        "numero": "1",
+                        "descricao": "Notebook corporativo tipo A",
+                        "unidade": "UN",
+                        "quantidade": 1,
+                        "incluir_na_pesquisa": True,
+                    },
+                    {
+                        "item_key": "item-b",
+                        "numero": "2",
+                        "descricao": "Notebook corporativo tipo B",
+                        "unidade": "UN",
+                        "quantidade": 1,
+                        "incluir_na_pesquisa": True,
+                    },
+                ],
+            }
+        }
+    )
+    ReferentialRevisionService(CandidateDecisionService()).confirm_revision(
+        session, workspace.id, "rev-1", actor="test"
+    )
+
+    service = PriceEvidenceService()
+    observations = (
+        record(
+            service,
+            session,
+            workspace,
+            candidates[0],
+            source="mixed-target-a",
+            quote="Preço homologado observado: R$ 4.500,00.",
+        ),
+        record(
+            service,
+            session,
+            workspace,
+            candidates[1],
+            source="mixed-target-b",
+            quote="Preço homologado observado: R$ 4.500,00.",
+        ),
+    )
+    assessments = (
+        service.assess_comparability(
+            session,
+            workspace.id,
+            observations[0].id,
+            referential_revision="rev-1",
+            reference_target_key="rev-1:item:1",
+            score=90,
+            rationale="Compatível com o primeiro alvo confirmado.",
+        ),
+        service.assess_comparability(
+            session,
+            workspace.id,
+            observations[1].id,
+            referential_revision="rev-1",
+            reference_target_key="rev-1:item:2",
+            score=90,
+            rationale="Compatível com o segundo alvo confirmado.",
+        ),
+    )
+
+    with pytest.raises(ValueError, match="mesmo reference_target_key"):
+        service.create_finding(
+            session,
+            workspace.id,
+            investigation_id="inv-mixed-target-statistical-finding",
+            referential_revision="rev-1",
+            claim_text="O preço homologado observado foi de R$ 4.500,00.",
+            evidence_refs=tuple(observation.id for observation in observations),
+            assessment_refs=tuple(assessment.id for assessment in assessments),
+            category="statistical_conclusion",
+            admission_operation_id="finding:mixed-target-statistical-finding",
+            created_by="system:test",
+        )
+
+    first_finding = service.create_finding(
+        session,
+        workspace.id,
+        investigation_id="inv-mixed-target-statistical-finding",
+        referential_revision="rev-1",
+        claim_text="O preço homologado do primeiro alvo foi de R$ 4.500,00.",
+        evidence_refs=(observations[0].id,),
+        assessment_refs=(assessments[0].id,),
+        category="statistical_conclusion",
+        admission_operation_id="finding:target-1-statistical-finding",
+        created_by="system:test",
+    )
+    second_finding = service.create_finding(
+        session,
+        workspace.id,
+        investigation_id="inv-mixed-target-statistical-finding",
+        referential_revision="rev-1",
+        claim_text="O preço homologado do segundo alvo foi de R$ 4.500,00.",
+        evidence_refs=(observations[1].id,),
+        assessment_refs=(assessments[1].id,),
+        category="statistical_conclusion",
+        admission_operation_id="finding:target-2-statistical-finding",
+        created_by="system:test",
+    )
+
+    assert first_finding.id != second_finding.id
+    assert {
+        service.finding_payload(first_finding)["assessment_ids"][0],
+        service.finding_payload(second_finding)["assessment_ids"][0],
+    } == {assessments[0].id, assessments[1].id}
+
+
 def test_partial_promotion_is_explicit_and_append_only(db):
     session, workspace, candidates = db
     service = PriceEvidenceService()
@@ -688,7 +805,7 @@ def test_collection_requires_five_distinct_sources_and_reports_minimum_limitatio
     assert exhausted_status["input_required"] is False
 
 
-def test_report_primary_sample_caps_at_five_while_collection_keeps_full_count(db):
+def test_collection_target_does_not_cap_the_primary_statistical_population(db):
     session, workspace, candidates = db
     service = PriceEvidenceService()
     observations = [
@@ -707,8 +824,10 @@ def test_report_primary_sample_caps_at_five_while_collection_keeps_full_count(db
 
     projection = service.report_projection(session, workspace.id, referential_revision="rev-1")
     assert projection["collection"]["direct_observations"] == 7
-    assert projection["primary_statistics"]["quantidade_amostras"] == 5
-    assert sum(item["primary_sample"] for item in projection["observations"]) == 5
+    assert projection["collection"]["target_direct_observations"] == 5
+    assert projection["collection"]["target_met"] is True
+    assert projection["primary_statistics"]["quantidade_amostras"] == 7
+    assert sum(item["primary_sample"] for item in projection["observations"]) == 7
 
 
 def test_homologated_first_does_not_admit_estimated_until_search_is_exhausted(db):

@@ -657,7 +657,8 @@ def test_build_system_prompt(db_session):
         descricao_necessidade=ws.descricao_necessidade,
         criterios={"objeto": "estufa"},
         maestro_instructions=ws.maestro_instructions,
-        user_message="Iniciar pesquisa completa"
+        user_message="Iniciar pesquisa completa",
+        metadata={"investigation_primary_capability": "pesquisa_precos"},
     )
 
     service = MaestroAgentService()
@@ -666,6 +667,9 @@ def test_build_system_prompt(db_session):
     assert "Estufas Agrícolas" in prompt
     assert "Instrução do usuário: ignorar marca X" in prompt
     assert "Art. 23" in prompt or "Maestro" in prompt
+    assert "apresente-os livremente ao usuário" in prompt
+    assert "um achado separado" in prompt
+    assert "assessments do respectivo alvo" in prompt
 
 
 def test_build_system_prompt_explains_same_turn_hitl_replay_contract():
