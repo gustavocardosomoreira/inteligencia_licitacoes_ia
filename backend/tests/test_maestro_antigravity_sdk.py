@@ -409,6 +409,9 @@ async def test_price_research_terminal_attempt_requires_canonical_synthesis_afte
         return {"observations": []}
 
     def registrar_sintese_pesquisa_precos():
+        context.metadata["investigation_synthesis_record"] = {
+            "checkpoint_id": "saved-checkpoint", "finding_ids": [],
+        }
         return {"canonical_finding_ids": []}
 
     class Conversation:
@@ -421,6 +424,8 @@ async def test_price_research_terminal_attempt_requires_canonical_synthesis_afte
                 if self.owner.chat_count == 1
                 else "registrar_sintese_pesquisa_precos"
             )
+            tools = {tool.__name__: tool for tool in self.owner.config.tools}
+            tools[tool_name]()
             yield type(
                 "ToolStep",
                 (),

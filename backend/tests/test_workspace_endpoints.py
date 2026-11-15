@@ -296,6 +296,34 @@ def test_download_candidate_files_zip_endpoint(client, mock_ingestion):
         assert dl_res.headers["content-type"] == "application/zip"
 
 
+@pytest.mark.parametrize("named_route", [False, True])
+def test_browser_snapshot_cannot_create_an_answer_for_a_running_turn(client, db_session, named_route):
+    workspace_id = client.post("/api/workspace", json={
+        "descricao_necessidade": "Água mineral",
+        "criterios": {"objeto": "água mineral"},
+        "max_pncp_results": 10,
+    }).json()["id"]
+    conversation = WorkspaceCoreService().get_conversation(db_session, workspace_id)
+    turn_id = TurnActivityService(db_session).start_turn(workspace_id, conversation_id=conversation.id)
+    chat_url = f"/api/workspace/{workspace_id}/chat"
+    if named_route:
+        chat_url = f"/api/workspace/{workspace_id}/conversations/{conversation.id}/chat"
+    response = client.put(chat_url, json={
+        "sdk_conversation_id": "a" * 32,
+        "messages": [
+            {"role": "user", "content": "Pesquise", "turn_id": turn_id},
+            {"role": "assistant", "content": "Erro: network disconnected", "turn_id": turn_id},
+        ],
+    })
+    assert response.status_code == 200
+    history = client.get(chat_url).json()
+    assert history["sdk_conversation_id"] == "a" * 32
+    assert [(row["role"], row["content"]) for row in history["messages"]] == [("user", "Pesquise")]
+    turns = client.get(f"/api/workspace/{workspace_id}/activity", params={"conversation_id": conversation.id}).json()["turns"]
+    assert turns[0]["outcome_status"] == "running"
+    assert turns[0]["completed_at"] is None
+
+
 def test_get_and_put_workspace_chat_endpoints(client, db_session):
     # 1. Create workspace
     payload = {
@@ -307,8 +335,7 @@ def test_get_and_put_workspace_chat_endpoints(client, db_session):
     assert create_res.status_code == 200
     ws_id = create_res.json()["id"]
 
-    # Assistant turn associations are persisted only when they reference a
-    # real durable turn (the FK intentionally rejects invented provider IDs).
+    # Set up a durable turn; only the backend can publish its assistant row.
     conversation = WorkspaceCoreService().get_conversation(db_session, ws_id)
     TurnActivityService(db_session).start_turn(
         ws_id, conversation_id=conversation.id, turn_id="turn-assistant-1"
@@ -338,7 +365,10 @@ def test_get_and_put_workspace_chat_endpoints(client, db_session):
     assert put_res.status_code == 200
     put_data = put_res.json()
     assert put_data["sdk_conversation_id"] == "a" * 32
-    assert len(put_data["messages"]) == 2
+    assert len(put_data["messages"]) == 1
+    WorkspaceCoreService().upsert_workspace_assistant_turn_message(
+        db_session, ws_id, conversation.id, "turn-assistant-1", "A necessidade é Água mineral."
+    )
 
     # 4. GET saved chat history
     get_res2 = client.get(f"/api/workspace/{ws_id}/chat")
@@ -349,7 +379,7 @@ def test_get_and_put_workspace_chat_endpoints(client, db_session):
     assert chat_data2["messages"][0]["role"] == "user"
     assert chat_data2["messages"][0]["content"] == "Olá, qual a necessidade?"
     assert chat_data2["messages"][1]["role"] == "assistant"
-    assert chat_data2["messages"][1]["reasoning"] == "Comparei a pergunta com o contexto do workspace."
+    assert chat_data2["messages"][1]["reasoning"] is None
     assert chat_data2["messages"][1]["turn_id"] == "turn-assistant-1"
     assert chat_data2["messages"][0]["reasoning"] is None
 
@@ -358,7 +388,8 @@ def test_get_and_put_workspace_chat_endpoints(client, db_session):
     put_payload_replace = {
         "sdk_conversation_id": "b" * 32,
         "messages": [
-            {"role": "user", "content": "Mensagem nova única"}
+            {"role": "user", "content": "Mensagem nova única"},
+            {"role": "assistant", "content": "Erro: network disconnected", "turn_id": "turn-assistant-1"},
         ]
     }
     put_res2 = client.put(f"/api/workspace/{ws_id}/chat", json=put_payload_replace)
@@ -598,6 +629,59 @@ def test_workspace_chat_collects_agy_message_events(client):
     assert response.json() == {"response": "Encontrei opções."}
 
 
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("outcome", ["completed", "stopped", "failed", "exception"])
+def test_chat_routes_own_durable_root_response(client, streaming, outcome):
+    workspace_id = client.post("/api/workspace", json={
+        "descricao_necessidade": "Manutenção de elevadores",
+        "criterios": {"objeto": "elevadores"},
+        "max_pncp_results": 10,
+    }).json()["id"]
+
+    async def agy_stream(_context, *, db, execution_context=None):
+        yield AgentEvent(AgentEventType.MESSAGE, {"text": "rascunho substituído"})
+        yield AgentEvent(AgentEventType.MESSAGE, {"text": "Evidência", "delta": False})
+        yield AgentEvent(AgentEventType.MESSAGE, {"text": " preservada."})
+        child = {
+            "trajectory_id": "child-trajectory", "trajectory_kind": "child",
+            "parent_trajectory_id": "root-trajectory",
+        }
+        yield AgentEvent(AgentEventType.MESSAGE, {**child, "text": "Texto interno do filho."})
+        yield AgentEvent(AgentEventType.PIPELINE_STEP, {
+            **child, "step": "agent_run", "status": "completed",
+        })
+        yield AgentEvent(AgentEventType.ERROR, {**child, "mensagem": "Limitação do filho"})
+        if outcome == "exception":
+            raise RuntimeError("Falha do transporte do provider")
+        if outcome == "failed":
+            yield AgentEvent(AgentEventType.ERROR, {"mensagem": "Fonte indisponível"})
+        else:
+            yield AgentEvent(AgentEventType.PIPELINE_STEP, {
+                "step": "agent_run", "status": outcome,
+            })
+
+    with patch("app.services.maestro_agent.MaestroAgentService") as agent_service:
+        agent_service.return_value.stream_run = agy_stream
+        endpoint = f"/api/workspace/{workspace_id}/chat" + ("/stream" if streaming else "")
+        try:
+            response = client.post(endpoint, json={"message": "Pesquise"})
+        except (RuntimeError, ExceptionGroup):
+            assert outcome == "exception"
+        else:
+            if not streaming and outcome == "failed":
+                assert response.status_code == 502
+            elif not streaming:
+                assert response.json() == {"response": "Evidência preservada."}
+
+    history = client.get(f"/api/workspace/{workspace_id}/chat").json()["messages"]
+    assert [(row["role"], row["content"]) for row in history] == [
+        ("assistant", "Evidência preservada."),
+    ]
+    turns = client.get(f"/api/workspace/{workspace_id}/activity").json()["turns"]
+    root = next(turn for turn in turns if not turn.get("parent_turn_id"))
+    assert root["outcome_status"] == ("failed" if outcome == "exception" else outcome)
+
+
 def test_workspace_chat_stream_projects_agy_events_as_sse(client):
     workspace_id = client.post("/api/workspace", json={
         "descricao_necessidade": "Aquisição de Camisetas",
@@ -749,6 +833,45 @@ def test_workspace_chat_stream_projects_app_owned_child_trajectory_ids(client):
     assert '"trajectory_attribution": "verified"' in response.text
 
 
+@pytest.mark.parametrize("outcome", ["stopped", "failed", "exception"])
+def test_workspace_chat_stream_preserves_useful_partial_answer_on_noncompleted_run(client, outcome):
+    workspace_id = client.post("/api/workspace", json={
+        "descricao_necessidade": "Água mineral",
+        "criterios": {"objeto": "água mineral"},
+        "max_pncp_results": 10,
+    }).json()["id"]
+
+    async def agy_stream(_context, *, db, execution_context=None):
+        yield AgentEvent(AgentEventType.MESSAGE, {"text": "Rascunho"})
+        yield AgentEvent(AgentEventType.MESSAGE, {"text": "Dois preços verificados", "delta": False})
+        yield AgentEvent(AgentEventType.MESSAGE, {"text": "; falta o terceiro."})
+        if outcome == "exception":
+            raise RuntimeError("runtime unavailable")
+        if outcome == "failed":
+            yield AgentEvent(AgentEventType.ERROR, {"mensagem": "Documento indisponível."})
+        else:
+            yield AgentEvent(AgentEventType.PIPELINE_STEP, {"step": "agent_run", "status": "stopped"})
+
+    with patch("app.services.maestro_agent.MaestroAgentService") as agent_service:
+        agent_service.return_value.stream_run = agy_stream
+        if outcome == "exception":
+            with pytest.raises(RuntimeError, match="runtime unavailable"):
+                client.post(f"/api/workspace/{workspace_id}/chat/stream", json={"message": "Pesquise"})
+        else:
+            response = client.post(f"/api/workspace/{workspace_id}/chat/stream", json={"message": "Pesquise"})
+            assert response.status_code == 200
+            if outcome == "failed":
+                assert "event: error" in response.text
+
+    history = client.get(f"/api/workspace/{workspace_id}/chat").json()["messages"]
+    assert [(row["role"], row["content"]) for row in history] == [
+        ("assistant", "Dois preços verificados; falta o terceiro."),
+    ]
+    turns = client.get(f"/api/workspace/{workspace_id}/activity").json()["turns"]
+    assert turns[0]["outcome_status"] == ("failed" if outcome == "exception" else outcome)
+    assert history[0]["turn_id"] == turns[0]["id"]
+
+
 def test_workspace_chat_stream_does_not_infer_child_from_unrelated_sdk_id(client):
     workspace_id = client.post("/api/workspace", json={
         "descricao_necessidade": "Aquisição de Camisetas",
@@ -772,8 +895,10 @@ def test_workspace_chat_stream_does_not_infer_child_from_unrelated_sdk_id(client
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["completed", "stopped", "failed"])
 async def test_workspace_chat_stream_closing_client_iterator_keeps_turn_running_until_runtime_finishes(
     db_session,
+    outcome,
 ):
     workspace = Workspace(
         id="ws-stream-disconnect",
@@ -819,10 +944,13 @@ async def test_workspace_chat_stream_closing_client_iterator_keeps_turn_running_
             yield AgentEvent(AgentEventType.MESSAGE, {"text": "primeiro "})
             await finish_runtime.wait()
             yield AgentEvent(AgentEventType.MESSAGE, {"text": "evento"})
-            yield AgentEvent(
-                AgentEventType.PIPELINE_STEP,
-                {"step": "agent_run", "status": "completed"},
-            )
+            if outcome == "failed":
+                yield AgentEvent(AgentEventType.ERROR, {"mensagem": "Documento indisponível."})
+            else:
+                yield AgentEvent(
+                    AgentEventType.PIPELINE_STEP,
+                    {"step": "agent_run", "status": outcome},
+                )
         finally:
             runtime_closed.set()
 
@@ -865,7 +993,7 @@ async def test_workspace_chat_stream_closing_client_iterator_keeps_turn_running_
                 break
             await asyncio.sleep(0.01)
 
-    assert turn.outcome_status == "completed"
+    assert turn.outcome_status == outcome
     assert turn.completed_at is not None
     assert lease_row is None
     assert turn_execution_registry.get(turn.id) is None

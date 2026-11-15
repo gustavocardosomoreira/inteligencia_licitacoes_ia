@@ -922,6 +922,8 @@ class WorkspaceAgentRuntime:
                          persistence: Optional[Any] = None,
                          turn_control: Optional[TurnControl] = None) -> AsyncGenerator[AgentEvent, None]:
         tools = context.tools
+        # A prior turn's checkpoint cannot satisfy this turn's write obligation.
+        context.metadata.pop("investigation_synthesis_record", None)
         trajectory_plan = context.metadata.get("investigation_trajectory_plan")
         if (
             trajectory_plan is not None
@@ -1159,7 +1161,9 @@ class WorkspaceAgentRuntime:
                 is ResearchCapability.PRICE_RESEARCH
                 and context.metadata.get("investigation_id")
                 and "registrar_sintese_pesquisa_precos" in local_tool_names
-                and realized_local_tool_call_count("registrar_sintese_pesquisa_precos") < 1
+                and not (
+                    context.metadata.get("investigation_synthesis_record") or {}
+                ).get("checkpoint_id")
             ):
                 unmet.append(_PRICE_RESEARCH_TERMINAL_SYNTHESIS_OBLIGATION)
             return unmet
@@ -1730,6 +1734,31 @@ class WorkspaceAgentRuntime:
                             async def consume_response():
                                 nonlocal response, agent
                                 recovery_agent_context = None
+                                withheld_main_text = ""
+
+                                def remember_withheld_main_message(event: AgentEvent) -> None:
+                                    """Keep useful root text while a required durable write is pending."""
+                                    nonlocal withheld_main_text
+                                    fragment = event.payload.get("text")
+                                    if not isinstance(fragment, str) or not fragment:
+                                        return
+                                    if event.payload.get("delta") is False:
+                                        withheld_main_text = fragment
+                                    else:
+                                        withheld_main_text += fragment
+
+                                async def publish_withheld_main_message() -> None:
+                                    """Expose useful text if the turn cannot replace it with a final answer."""
+                                    nonlocal withheld_main_text
+                                    if not withheld_main_text.strip():
+                                        return
+                                    await turn_control.publish_event(
+                                        AgentEvent(
+                                            AgentEventType.MESSAGE,
+                                            {"text": withheld_main_text, "delta": False},
+                                        )
+                                    )
+                                    withheld_main_text = ""
                                 try:
                                     if callable(receive_steps):
                                         recovery_attempts = 0
@@ -1756,7 +1785,8 @@ class WorkspaceAgentRuntime:
                                             steering_continuation = False
                                             steering_items: list[Any] = []
                                             stale_step_read = None
-                                            terminal_completion_observed = False
+                                            sdk_turn_exhausted = False
+                                            main_response_observed = False
                                             while True:
                                                 try:
                                                     if pending_system_error:
@@ -1792,10 +1822,16 @@ class WorkspaceAgentRuntime:
                                                     else:
                                                         step = await anext(step_stream)
                                                 except StopAsyncIteration:
+                                                    # Only exhaustion of the SDK iterator establishes
+                                                    # that the execution turn is idle. Model text can
+                                                    # accompany tools and is not a send() boundary.
+                                                    sdk_turn_exhausted = True
                                                     should_recover = pending_system_error
                                                     if not should_recover:
-                                                        steering_items = await pending_steering_for_boundary(
-                                                            close_if_empty=True
+                                                        steering_items.extend(
+                                                            await pending_steering_for_boundary(
+                                                                close_if_empty=not steering_items
+                                                            )
                                                         )
                                                         if steering_items:
                                                             should_recover = True
@@ -1863,25 +1899,28 @@ class WorkspaceAgentRuntime:
                                                 step_status = getattr(step, "status", None)
                                                 step_status_value = getattr(step_status, "value", step_status)
                                                 step_source = getattr(step, "source", None)
-                                                step_source_value = getattr(
-                                                    step_source, "value", step_source
-                                                )
-                                                is_model_text_response = (
-                                                    step_type_value == "TEXT_RESPONSE"
-                                                    and (
-                                                        not hasattr(step, "source")
-                                                        or step_source_value == "MODEL"
-                                                    )
-                                                )
+                                                step_source_value = getattr(step_source, "value", step_source)
                                                 trajectory_id = normalize_sdk_trajectory_id(
                                                     getattr(step, "trajectory_id", None)
                                                 )
-                                                is_main_terminal_candidate = (
+                                                projected_events = events_for_stream_step(step)
+                                                if (
                                                     trajectory_id in {None, main_trajectory_id}
+                                                    and step_status_value == "DONE"
                                                     and (
                                                         step_type_value == "FINISH"
-                                                        or is_model_text_response
+                                                        or (
+                                                            step_type_value == "TEXT_RESPONSE"
+                                                            and step_source_value in {None, "", "UNKNOWN", "MODEL"}
+                                                        )
                                                     )
+                                                ):
+                                                    # Validate that some response exists, but keep
+                                                    # consuming: this is not a turn boundary.
+                                                    main_response_observed = True
+                                                is_main_terminal_candidate = (
+                                                    trajectory_id in {None, main_trajectory_id}
+                                                    and step_type_value == "FINISH"
                                                 )
                                                 safe_steering_boundary = (
                                                     (
@@ -1897,11 +1936,10 @@ class WorkspaceAgentRuntime:
                                                     or is_main_terminal_candidate
                                                 )
                                                 if safe_steering_boundary:
-                                                    steering_items = await pending_steering_for_boundary(
-                                                        close_if_empty=is_main_terminal_candidate
+                                                    steering_items.extend(
+                                                        await pending_steering_for_boundary()
                                                     )
 
-                                                projected_events = events_for_stream_step(step)
                                                 if steering_items and is_main_terminal_candidate:
                                                     # The generated terminal text predates steering.
                                                     # Keep it out of the public final answer and continue
@@ -1914,6 +1952,15 @@ class WorkspaceAgentRuntime:
                                                     ]
 
                                                 for event in projected_events:
+                                                    if (
+                                                        trajectory_id in {None, main_trajectory_id}
+                                                        and event.event_type is AgentEventType.PIPELINE_STEP
+                                                        and event.payload.get("step") == "agent_run"
+                                                        and event.payload.get("status") == "completed"
+                                                    ):
+                                                        # Root completion is emitted after the whole
+                                                        # SDK stream and required writes have finished.
+                                                        continue
                                                     if event.event_type is AgentEventType.MESSAGE:
                                                         text = str(event.payload.get("text", ""))
                                                         public_text = _strip_internal_hitl_answer_prefix(
@@ -1923,42 +1970,36 @@ class WorkspaceAgentRuntime:
                                                         if not public_text:
                                                             continue
                                                         event.payload["text"] = public_text
-                                                        if unmet_explicit_turn_obligations():
+                                                        is_root_message = (
+                                                            trajectory_id in {None, main_trajectory_id}
+                                                            and event.payload.get("trajectory_kind") != "child"
+                                                        )
+                                                        if (
+                                                            unmet_explicit_turn_obligations()
+                                                            and is_root_message
+                                                        ):
+                                                            remember_withheld_main_message(event)
                                                             continue
+                                                        if is_root_message:
+                                                            withheld_main_text = ""
                                                     await turn_control.publish_event(event)
 
-                                                is_main_terminal_completed = (
-                                                    trajectory_id in {None, main_trajectory_id}
-                                                    and (
-                                                        step_type_value == "FINISH"
-                                                        or (
-                                                            is_model_text_response
-                                                            and step_status_value == "DONE"
-                                                        )
-                                                    )
-                                                )
-                                                if not steering_items and is_main_terminal_completed:
-                                                    unmet = unmet_explicit_turn_obligations()
-                                                    if unmet:
-                                                        should_recover = True
-                                                        explicit_obligation_continuation = True
-                                                        recovery_prompt = explicit_turn_continuation_prompt(
-                                                            unmet
-                                                        )
-                                                        break
-                                                    terminal_completion_observed = True
-
-                                                if steering_items:
+                                                if (
+                                                    steering_items
+                                                    and safe_steering_boundary
+                                                    and not is_main_terminal_candidate
+                                                ):
                                                     should_recover = True
                                                     steering_continuation = True
                                                     recovery_prompt = steering_prompt(steering_items)
                                                     break
 
                                             if not should_recover:
-                                                if not terminal_completion_observed:
+                                                if not sdk_turn_exhausted or not main_response_observed:
                                                     raise RuntimeError(
                                                         "A execução do agente encerrou sem resposta terminal concluída."
                                                     )
+                                                await publish_withheld_main_message()
                                                 break
                                             if recovery_prompt is None and hitl_recovery_prompt is not None:
                                                 recovery_prompt = hitl_recovery_prompt
@@ -2005,17 +2046,11 @@ class WorkspaceAgentRuntime:
                                                     ):
                                                         await aclose()
 
-                                            # Explicit obligation continuation is reached only
-                                            # after the current AGY step stream has already
-                                            # completed or exposed a terminal main-trajectory
-                                            # step.  We consume Conversation.receive_steps()
-                                            # directly, so ChatResponse._is_done is not updated;
-                                            # calling response.cancel() here would therefore send
-                                            # a real halt_request to an already completed turn and
-                                            # can race with the continuation submitted below.
+                                            # receive_steps() does not update ChatResponse._is_done.
+                                            # Never halt an already exhausted SDK turn.
                                             if (
                                                 response is not None
-                                                and not explicit_obligation_continuation
+                                                and not sdk_turn_exhausted
                                             ):
                                                 with contextlib.suppress(
                                                     asyncio.CancelledError, Exception
@@ -2086,8 +2121,10 @@ class WorkspaceAgentRuntime:
                                             persist_active_identity()
                                             await turn_control.publish_event(self._event_for(chunk))
                                 except asyncio.CancelledError as exc:
+                                    await publish_withheld_main_message()
                                     await turn_control.publish_error(exc)
                                 except Exception as exc:
+                                    await publish_withheld_main_message()
                                     await turn_control.publish_error(exc)
                                 finally:
                                     if recovery_agent_context is not None:
