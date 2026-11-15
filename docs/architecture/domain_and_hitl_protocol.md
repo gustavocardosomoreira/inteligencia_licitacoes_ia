@@ -80,12 +80,14 @@ The complete active flow is defined in [maestro_workspace_intelligence.md](./mae
    - Similarity, price existence, source distinctness, and report eligibility are checked separately.
 2. **Target five; minimum three**:
    - Maestro targets **5 directly valid observations from distinct sources for each confirmed Reference Target** to preserve room for justified exclusions.
-   - A final sample of 3 or 4 for a Reference Target may be used with an explicit limitation. Five is an acquisition target, not a universal legal-quorum claim.
+   - A final sample of 3 or 4 for a Reference Target may be used with an explicit limitation. Five is an acquisition target, not a universal legal-quorum claim or a technical cutoff on additional search.
    - Below 3 for a Reference Target, Maestro continues bounded search expansion and eventually requests direction after reasonable routes are exhausted. The user may always request more searching.
    - Completing one Reference Target does not complete another target in the same Referential Revision.
 3. **Homologated-first evidence policy**:
    - Maestro extends the search for comparable homologated prices before supplementing with officially published estimated prices.
-   - Estimated-price fallback is unlocked only by the persisted receipt of an actual bounded homologated search for that Reference Target and Referential Revision; a model declaration alone is insufficient.
+   - The estimated route is available only after a persisted receipt proves that an actual bounded homologated search ran for that Reference Target and Referential Revision.
+   - Once that invariant is satisfied, Maestro decides whether to reformulate homologated search, try another route, or explicitly request estimated search. The backend records route facts and never infers global homologated exhaustion from one bounded query.
+   - Estimated observations enter live statistics only after that explicit estimated route has actually been executed for the target/revision.
    - Homologated and estimated bases remain separate and auditable; any combined methodology discloses its composition.
    - Homologation documents and records are potential primary evidence and are never skipped solely by type.
 4. **Directional intent cannot change validity**:
@@ -116,7 +118,7 @@ sequenceDiagram
         API-->>UI: Update non-blocking Workspace learning projection
     end
     
-    opt Material uncertainty or exhausted bounded search
+    opt Material uncertainty or Maestro judges reasonable routes exhausted
         Agent->>Agent: Chama solicitar_decisao_usuario(pergunta, opcoes)
         Agent-->>API: Emits supported generic checkpoint
         API->>DB: Persists safe awaiting-input state

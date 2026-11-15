@@ -49,7 +49,7 @@ class ReportService:
         candidate_ids: Optional[List[int]] = None,
         frozen_report_id: Optional[str] = None,
         referential_revision: Optional[str] = None,
-        homologated_search_exhausted: bool = False,
+        estimated_supplement_authorized: bool = False,
         objective: str = "neutral",
         objective_threshold: Optional[float] = None,
         objective_referential_revision: Optional[str] = None,
@@ -145,7 +145,7 @@ class ReportService:
         # state. Caller-provided fallbacks/quantities are compatibility inputs,
         # never authority.
         research_quantity = target.get("quantity")
-        homologated_search_exhausted = PriceSearchState.homologated_exhausted(
+        estimated_supplement_authorized = PriceSearchState.estimated_supplement_authorized(
             db, workspace_id, revision, reference_target_key
         )
 
@@ -153,7 +153,7 @@ class ReportService:
             db,
             workspace_id,
             referential_revision=revision,
-            homologated_search_exhausted=homologated_search_exhausted,
+            estimated_supplement_authorized=estimated_supplement_authorized,
             objective=objective,
             objective_threshold=objective_threshold,
             objective_referential_revision=objective_referential_revision,
@@ -484,7 +484,7 @@ Responda ESTRITAMENTE em formato JSON com as chaves:
         observacoes_usuario: Optional[str] = None,
         frozen_report_id: Optional[str] = None,
         referential_revision: Optional[str] = None,
-        homologated_search_exhausted: bool = False,
+        estimated_supplement_authorized: bool = False,
         objective: str = "neutral",
         objective_threshold: Optional[float] = None,
         objective_referential_revision: Optional[str] = None,
@@ -505,7 +505,7 @@ Responda ESTRITAMENTE em formato JSON com as chaves:
             candidate_ids,
             frozen_report_id=frozen_report_id,
             referential_revision=referential_revision,
-            homologated_search_exhausted=homologated_search_exhausted,
+            estimated_supplement_authorized=estimated_supplement_authorized,
             objective=objective,
             objective_threshold=objective_threshold,
             objective_referential_revision=objective_referential_revision,

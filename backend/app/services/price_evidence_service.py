@@ -81,7 +81,7 @@ class PriceEvidencePolicy:
     direct_score_threshold: float = DIRECT_SCORE_THRESHOLD
     partial_score_threshold: float = PARTIAL_SCORE_THRESHOLD
     prefer_homologated: bool = True
-    estimated_fallback_requires_exhaustion: bool = True
+    estimated_requires_explicit_supplementation: bool = True
 
 
 def _utcnow() -> datetime:
@@ -1344,7 +1344,7 @@ class PriceEvidenceService:
         workspace_id: str,
         referential_revision: str,
         *,
-        homologated_search_exhausted: bool = False,
+        estimated_supplement_authorized: bool = False,
         candidate_ids: Optional[set[int]] = None,
         assessment_ids: Optional[Sequence[str]] = None,
         exclusion_reasons: Optional[dict[str, str]] = None,
@@ -1467,11 +1467,11 @@ class PriceEvidenceService:
             if eligible and (
                 not explicit_sample
                 and observation.price_basis == "estimated"
-                and self.policy.estimated_fallback_requires_exhaustion
-                and not homologated_search_exhausted
+                and self.policy.estimated_requires_explicit_supplementation
+                and not estimated_supplement_authorized
             ):
                 eligible = False
-                reason = "estimated_before_homologated_exhaustion"
+                reason = "estimated_before_explicit_supplementation"
 
             if eligible and assessment.comparability_status != "direct":
                 eligible = False
@@ -1505,8 +1505,8 @@ class PriceEvidenceService:
                 if record["assessment_obj"].report_visibility in {"primary", "partial"}
                 and not (
                     record["observation_obj"].price_basis == "estimated"
-                    and self.policy.estimated_fallback_requires_exhaustion
-                    and not homologated_search_exhausted
+                    and self.policy.estimated_requires_explicit_supplementation
+                    and not estimated_supplement_authorized
                 )
             ]
         )
@@ -1652,7 +1652,7 @@ class PriceEvidenceService:
         workspace_id: str,
         referential_revision: str,
         *,
-        homologated_search_exhausted: bool = False,
+        estimated_supplement_authorized: bool = False,
         objective: str = "neutral",
         candidate_ids: Optional[set[int]] = None,
         reference_target_key: Optional[str] = None,
@@ -1662,7 +1662,7 @@ class PriceEvidenceService:
             db,
             workspace_id,
             referential_revision,
-            homologated_search_exhausted=homologated_search_exhausted,
+            estimated_supplement_authorized=estimated_supplement_authorized,
             candidate_ids=candidate_ids,
             reference_target_key=reference_target_key,
         )
@@ -1675,7 +1675,7 @@ class PriceEvidenceService:
         population: dict[str, Any],
         *,
         referential_revision: str,
-        homologated_search_exhausted: bool,
+        estimated_supplement_authorized: bool,
         objective: str,
         objective_threshold: Any,
         objective_referential_revision: Optional[str],
@@ -1726,20 +1726,9 @@ class PriceEvidenceService:
                 < self.policy.target_direct_observations
             ),
             "below_minimum": count < self.policy.minimum_direct_observations,
-            "continue_bounded_search": (
-                count < self.policy.minimum_direct_observations
-                and not homologated_search_exhausted
-            ),
-            "request_direction": bool(
-                count < self.policy.minimum_direct_observations
-                and homologated_search_exhausted
-            ),
-            "input_required": bool(
-                count < self.policy.minimum_direct_observations
-                and homologated_search_exhausted
-            ),
-            "homologated_search_exhausted": homologated_search_exhausted,
-            "estimated_fallback_used": bool(estimated),
+            "continue_bounded_search": count < self.policy.minimum_direct_observations,
+            "estimated_supplement_authorized": estimated_supplement_authorized,
+            "estimated_supplement_used": bool(estimated),
             "search_priority": {
                 "neutral": "balanced comparable search",
                 "upper": "prioritize upper-oriented comparable scopes while retaining contrary evidence",
@@ -1760,7 +1749,7 @@ class PriceEvidenceService:
         workspace_id: str,
         referential_revision: str,
         *,
-        homologated_search_exhausted: bool = False,
+        estimated_supplement_authorized: bool = False,
         objective: str = "neutral",
         objective_threshold: Any = None,
         objective_referential_revision: Optional[str] = None,
@@ -1771,14 +1760,14 @@ class PriceEvidenceService:
             db,
             workspace_id,
             referential_revision,
-            homologated_search_exhausted=homologated_search_exhausted,
+            estimated_supplement_authorized=estimated_supplement_authorized,
             candidate_ids=candidate_ids,
             reference_target_key=reference_target_key,
         )
         return self._collection_status_from_population(
             population,
             referential_revision=referential_revision,
-            homologated_search_exhausted=homologated_search_exhausted,
+            estimated_supplement_authorized=estimated_supplement_authorized,
             objective=objective,
             objective_threshold=objective_threshold,
             objective_referential_revision=objective_referential_revision,
@@ -1928,7 +1917,7 @@ class PriceEvidenceService:
             "partial_values": partial_values,
             "estimated_values": estimated_values,
             "partial_included_in_primary": False,
-            "estimated_included_only_after_homologated_exhaustion": True,
+            "estimated_included_only_after_explicit_supplementation": True,
             "measure": "unit",
         }
 
@@ -1938,7 +1927,7 @@ class PriceEvidenceService:
         workspace_id: str,
         *,
         referential_revision: str,
-        homologated_search_exhausted: bool = False,
+        estimated_supplement_authorized: bool = False,
         objective: str = "neutral",
         objective_threshold: Any = None,
         objective_referential_revision: Optional[str] = None,
@@ -1955,14 +1944,14 @@ class PriceEvidenceService:
             db,
             workspace_id,
             referential_revision,
-            homologated_search_exhausted=homologated_search_exhausted,
+            estimated_supplement_authorized=estimated_supplement_authorized,
             candidate_ids=candidate_ids,
             reference_target_key=reference_target_key,
         )
         status = self._collection_status_from_population(
             population,
             referential_revision=referential_revision,
-            homologated_search_exhausted=homologated_search_exhausted,
+            estimated_supplement_authorized=estimated_supplement_authorized,
             objective=normalized_objective,
             objective_threshold=objective_threshold,
             objective_referential_revision=objective_referential_revision,
@@ -2012,8 +2001,8 @@ class PriceEvidenceService:
             if record["assessment_obj"].report_visibility in {"primary", "partial"}
             and not (
                 record["observation_obj"].price_basis == "estimated"
-                and self.policy.estimated_fallback_requires_exhaustion
-                and not homologated_search_exhausted
+                and self.policy.estimated_requires_explicit_supplementation
+                and not estimated_supplement_authorized
             )
         ]
         visible_records.sort(

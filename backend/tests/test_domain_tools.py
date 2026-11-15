@@ -11,6 +11,7 @@ from app.domain.tools import create_domain_tools
 from app.services.candidate_decision_service import CandidateDecisionService
 from app.services.price_evidence_service import PriceEvidenceService
 from app.services.workspace_context_service import WorkspaceContextService
+from app.workspace_core import ReferentialRevisionService
 
 @pytest.fixture
 def db_session():
@@ -577,7 +578,7 @@ def _search_result(numero: str, *, homologated: float | None = None, estimated: 
     )
 
 
-def test_buscar_evidencias_preco_keeps_homologated_phase_before_estimated_fallback(db_session):
+def test_buscar_evidencias_preco_keeps_basis_strategy_with_maestro(db_session):
     ws = Workspace(id="ws-price-search", descricao_necessidade="Equipamento", criterios_json="{}")
     db_session.add(ws)
     db_session.commit()
@@ -598,14 +599,21 @@ def test_buscar_evidencias_preco_keeps_homologated_phase_before_estimated_fallba
             )
         }
 
+        blocked = tools["buscar_evidencias_preco"](
+            query="equipamento",
+            referential_revision="rev-price-1",
+            search_limit=5,
+            price_basis="estimated",
+        )
+        assert blocked["status"] == "estimated_requires_homologated_search"
+        assert ingestion.buscar_lista_contratacoes.call_count == 0
+
         first = tools["buscar_evidencias_preco"](
             query="equipamento",
             referential_revision="rev-price-1",
             search_limit=5,
         )
         assert first["phase"] == "homologated"
-        assert first["estimated_fallback_allowed"] is False
-        assert first["homologated_search_exhausted"] is False
         assert first["searches"][0]["basis"] == "homologated"
         assert first["searches"][0]["new_candidates"] == 1
         assert first["research_state"]["focused_target"]["terminal_state"] == "open"
@@ -616,15 +624,21 @@ def test_buscar_evidencias_preco_keeps_homologated_phase_before_estimated_fallba
             referential_revision="rev-price-1",
             search_limit=5,
         )
-        assert second["phase"] == "estimated"
-        assert second["estimated_fallback_allowed"] is True
-        assert second["estimated_fallback_used"] is True
-        assert [search["basis"] for search in second["searches"]] == [
-            "homologated",
-            "estimated",
-        ]
-        assert second["candidates"][0]["price_basis"] == "estimated"
-        assert second["candidates"][0]["price_origin"] == "source_document"
+        assert second["phase"] == "homologated"
+        assert second["candidates"] == []
+        assert [search["basis"] for search in second["searches"]] == ["homologated"]
+        assert ingestion.buscar_lista_contratacoes.call_count == 2
+
+        third = tools["buscar_evidencias_preco"](
+            query="equipamento",
+            referential_revision="rev-price-1",
+            search_limit=5,
+            price_basis="estimated",
+        )
+        assert third["phase"] == "estimated"
+        assert [search["basis"] for search in third["searches"]] == ["estimated"]
+        assert third["candidates"][0]["price_basis"] == "estimated"
+        assert third["candidates"][0]["price_origin"] == "source_document"
         assert [call.kwargs["status"] for call in ingestion.buscar_lista_contratacoes.call_args_list] == [
             "encerradas",
             "encerradas",
@@ -632,6 +646,70 @@ def test_buscar_evidencias_preco_keeps_homologated_phase_before_estimated_fallba
         ]
 
     assert db_session.query(WorkspaceCandidate).count() == 2
+
+
+def test_buscar_evidencias_preco_target_is_progress_not_search_cutoff(db_session):
+    ws = Workspace(id="ws-price-target", descricao_necessidade="Equipamento", criterios_json="{}")
+    db_session.add(ws)
+    db_session.commit()
+    referentials = ReferentialRevisionService(CandidateDecisionService())
+    referentials.confirm_revision(db_session, ws.id, "rev-target", actor="test")
+    evidence = PriceEvidenceService()
+    target_key = "rev-target:scope"
+
+    for index in range(5):
+        candidate = WorkspaceCandidate(
+            workspace_id=ws.id,
+            numero_controle_pncp=f"seed-{index}",
+            title=f"Equipamento {index}",
+        )
+        db_session.add(candidate)
+        db_session.commit()
+        observation = evidence.create_observation(
+            db_session,
+            ws.id,
+            candidate.id,
+            source_identity=f"pncp:seed-{index}",
+            item_key="1",
+            description="Equipamento comparável",
+            unit="UN",
+            unit_price=4000 + index,
+            evidence_quote=f"Equipamento por R$ {4000 + index}",
+            verification_state="verified",
+        )
+        evidence.assess_comparability(
+            db_session,
+            ws.id,
+            observation.id,
+            referential_revision="rev-target",
+            reference_target_key=target_key,
+            score=95,
+            rationale="Mesmo objeto e unidade.",
+        )
+
+    extra = _search_result("extra-after-target", homologated=4900.0)
+    with patch("app.domain.tools.IngestionService") as MockIngestion:
+        ingestion = MockIngestion.return_value
+        ingestion.buscar_lista_contratacoes.return_value = [extra]
+        ingestion.buscar_atas_rp.return_value = []
+        tools = {
+            fn.__name__: fn
+            for fn in create_domain_tools(
+                db=db_session,
+                workspace_id=ws.id,
+                referential_revision="rev-target",
+            )
+        }
+        result = tools["buscar_evidencias_preco"](
+            query="equipamento adicional",
+            reference_target_key=target_key,
+            search_limit=5,
+        )
+
+    assert result["collection"]["target_met"] is True
+    assert result["phase"] == "homologated"
+    assert result["candidates"][0]["numero_controle_pncp"] == "extra-after-target"
+    assert ingestion.buscar_lista_contratacoes.call_count == 1
 
 
 def test_buscar_pncp_keeps_generic_unpriced_candidate_discovery(db_session):

@@ -187,35 +187,34 @@ def test_narrative_cannot_approve_limited_samples_and_llm_failure_preserves_tabl
         case.llm.ainvoke.assert_awaited_once()
 
 
-def test_explicit_target_uses_real_expansion_receipt_not_model_exhaustion_flag(report_case):
+def test_explicit_target_uses_real_estimated_route_receipt_not_caller_policy_flag(report_case):
     case = report_case
     case.add_price(1, 4000, source="estimado-publicado", basis="estimated")
     PriceSearchState.record(case.db, case.workspace.id, "rev-1", "rev-1:item:2", query="limpeza", actor="test", result={
-        "status": "sucesso", "searches": [{"query": "limpeza"}], "homologated_search_exhausted": True,
+        "status": "estimated_search", "searches": [{"query": "limpeza", "basis": "estimated"}],
     })
     before = case.reports.compilar_dados_candidatos(
-        case.db, case.workspace.id, reference_target_key="rev-1:item:1", homologated_search_exhausted=True,
+        case.db, case.workspace.id, reference_target_key="rev-1:item:1",
     )["price_evidence"]
     assert before["primary_values"] == [3200]
-    assert before["collection"]["homologated_search_exhausted"] is False
+    assert before["collection"]["estimated_supplement_authorized"] is False
     PriceSearchState.record(case.db, case.workspace.id, "rev-1", "rev-1:item:1", query="elevadores", actor="test", result={
-        "status": "sucesso", "searches": [{"query": "elevadores"}], "homologated_search_exhausted": True,
+        "status": "estimated_search", "searches": [{"query": "elevadores", "basis": "estimated"}],
     })
     after = case.reports.compilar_dados_candidatos(
-        case.db, case.workspace.id, reference_target_key="rev-1:item:1", homologated_search_exhausted=False,
+        case.db, case.workspace.id, reference_target_key="rev-1:item:1",
     )["price_evidence"]
     assert sorted(after["primary_values"]) == [3200, 4000]
-    assert after["collection"]["homologated_search_exhausted"] is True
+    assert after["collection"]["estimated_supplement_authorized"] is True
 
 
-def test_live_report_rejects_unscoped_free_quantity_and_exhaustion_inputs(report_case):
+def test_live_report_rejects_unscoped_free_quantity_input(report_case):
     case = report_case
     with pytest.raises(ValueError, match="reference_target_key"):
         case.reports.compilar_dados_candidatos(
             case.db,
             case.workspace.id,
             research_quantity=999,
-            homologated_search_exhausted=True,
         )
 
 

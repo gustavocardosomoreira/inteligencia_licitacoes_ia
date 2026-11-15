@@ -798,11 +798,11 @@ def test_collection_requires_five_distinct_sources_and_reports_minimum_limitatio
     assert status["target_met"] is False
     assert status["limitation_required"] is True
     assert status["continue_bounded_search"] is False
-    exhausted_status = service.collection_status(
-        session, workspace.id, "rev-1", homologated_search_exhausted=True
+    supplemented_status = service.collection_status(
+        session, workspace.id, "rev-1", estimated_supplement_authorized=True
     )
-    assert exhausted_status["continue_bounded_search"] is False
-    assert exhausted_status["input_required"] is False
+    assert supplemented_status["continue_bounded_search"] is False
+    assert supplemented_status["estimated_supplement_authorized"] is True
 
 
 def test_collection_target_does_not_cap_the_primary_statistical_population(db):
@@ -830,7 +830,7 @@ def test_collection_target_does_not_cap_the_primary_statistical_population(db):
     assert sum(item["primary_sample"] for item in projection["observations"]) == 7
 
 
-def test_homologated_first_does_not_admit_estimated_until_search_is_exhausted(db):
+def test_homologated_first_does_not_admit_estimated_until_supplement_is_explicit(db):
     session, workspace, candidates = db
     service = PriceEvidenceService()
     homologated = record(service, session, workspace, candidates[0], source="authority-h")
@@ -852,19 +852,19 @@ def test_homologated_first_does_not_admit_estimated_until_search_is_exhausted(db
             rationale="Conferido",
         )
 
-    before_exhaustion = service.select_primary_sample(
-        session, workspace.id, "rev-1", homologated_search_exhausted=False
+    before_supplement = service.select_primary_sample(
+        session, workspace.id, "rev-1", estimated_supplement_authorized=False
     )
-    after_exhaustion = service.select_primary_sample(
-        session, workspace.id, "rev-1", homologated_search_exhausted=True
+    after_supplement = service.select_primary_sample(
+        session, workspace.id, "rev-1", estimated_supplement_authorized=True
     )
-    assert [item.id for item in before_exhaustion] == [homologated.id]
-    assert [item.id for item in after_exhaustion] == [homologated.id, estimated.id]
+    assert [item.id for item in before_supplement] == [homologated.id]
+    assert [item.id for item in after_supplement] == [homologated.id, estimated.id]
     projection = service.report_projection(
         session,
         workspace.id,
         referential_revision="rev-1",
-        homologated_search_exhausted=True,
+        estimated_supplement_authorized=True,
     )
     assert projection["primary_values_by_basis"] == {
         "homologated": [4500.0],

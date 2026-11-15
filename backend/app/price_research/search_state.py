@@ -1,4 +1,4 @@
-"""Durable bounded-search results; source policy never trusts a model's flag."""
+"""Durable facts about bounded price-search routes actually executed."""
 
 from datetime import datetime, timezone
 from typing import Any
@@ -39,7 +39,14 @@ class PriceSearchState:
             workspace_id=workspace_id, referential_revision=revision,
             reference_target_key=reference_target_key, query_text=query,
             result_status=str(result["status"]),
-            homologated_search_exhausted=bool(result.get("homologated_search_exhausted")),
+            homologated_search_performed=any(
+                search.get("basis") == "homologated"
+                for search in result.get("searches", [])
+            ),
+            estimated_search_performed=any(
+                search.get("basis") == "estimated"
+                for search in result.get("searches", [])
+            ),
             recorded_by=actor, created_at=now,
         )
         db.add(receipt)
@@ -47,11 +54,24 @@ class PriceSearchState:
         return receipt.id
 
     @staticmethod
-    def homologated_exhausted(
+    def has_homologated_search(
         db: Session, workspace_id: str, revision: str, reference_target_key: str
     ) -> bool:
-        receipt = db.query(PriceSearchReceipt).filter_by(
+        receipt = db.query(PriceSearchReceipt.id).filter_by(
             workspace_id=workspace_id, referential_revision=revision,
             reference_target_key=reference_target_key,
-        ).order_by(PriceSearchReceipt.created_at.desc(), PriceSearchReceipt.id.desc()).first()
-        return bool(receipt is not None and receipt.homologated_search_exhausted)
+            homologated_search_performed=True,
+        ).first()
+        return receipt is not None
+
+    @staticmethod
+    def estimated_supplement_authorized(
+        db: Session, workspace_id: str, revision: str, reference_target_key: str
+    ) -> bool:
+        """True only after an estimated route was explicitly executed for the target."""
+        receipt = db.query(PriceSearchReceipt.id).filter_by(
+            workspace_id=workspace_id, referential_revision=revision,
+            reference_target_key=reference_target_key,
+            estimated_search_performed=True,
+        ).first()
+        return receipt is not None
