@@ -39,6 +39,10 @@ superseded.
 - Developer entry point: `python -m evals.price_research.cli {validate,replay,semantic-case,capture}`.
 - Preserve/import historical elevator/ChatGPT evidence only where the evidence actually
   supports a field; unsupported dimensions remain `not_evaluable`.
+- Historical baselines are now frozen under
+  `evals/price_research/cases/elevator-600kg-maintenance/`: ChatGPT Web capability
+  reference plus Maestro runs from 2026-11-13 and 2026-11-15, each with a validated
+  12-question semantic judgment. Current Workspace state was not used as historical truth.
 - Before the next new Maestro research run used as evaluation evidence, capture its terminal
   state immediately as a durable packet. Full live research remains occasional acceptance.
 - Validation on 2026-11-15: 10 evaluator tests and 6 app-boundary tests pass; the focused
