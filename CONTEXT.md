@@ -429,7 +429,9 @@ doc = TipoDocumentoId(11)  # Ata de Registro de Preço
 
 > **`domain:priceEvidencePolicy`** — Organizational or workspace policy governing evidence
 > preference and supplementation. The default extends the search for homologated evidence
-> before using clearly separated and disclosed published estimated observations.
+> before using clearly separated and disclosed published estimated observations. After one
+> real homologated expansion, Maestro chooses whether to keep that route or explicitly search
+> estimated prices; application state records execution facts rather than declaring market exhaustion.
 
 > **`domain:homologatedSearchReceipt`** — Durable record of an actual bounded homologated
 > search outcome for one Reference Target and revision. It establishes what expansion was
@@ -437,7 +439,7 @@ doc = TipoDocumentoId(11)  # Ata de Registro de Preço
 
 > **`domain:collectionTarget`** — Ideal acquisition target of five directly valid Price
 > Observations from distinct sources for one Reference Target, providing room for justified
-> later exclusions.
+> later exclusions. It is a progress goal, never a technical search cutoff.
 > _Avoid_: legal quorum, guaranteed final sample size.
 
 > **`domain:minimumUsableSample`** — Three directly valid Price Observations for one Reference Target. Research may

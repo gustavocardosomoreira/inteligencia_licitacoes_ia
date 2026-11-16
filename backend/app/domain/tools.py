@@ -1648,13 +1648,15 @@ def create_domain_tools(
         objective: str = "neutral",
         search_limit: int = 20,
         reference_target_key: Optional[str] = None,
+        price_basis: str = "homologated",
     ) -> Dict[str, Any]:
-        """Expand price research in an auditable homologated-first order.
+        """Search one price basis chosen by Maestro and persist the route fact.
 
-        The tool computes fallback eligibility from the bounded homologated
-        search itself.  Callers cannot skip that phase by passing an
-        ``homologated_search_exhausted`` flag.  Search results are candidates
-        for document extraction only; they are never PriceObservations.
+        price_basis is homologated by default or estimated when Maestro
+        explicitly chooses supplementation. Estimated search requires a prior
+        persisted homologated expansion for the same target/revision. The tool
+        never infers that the market is globally exhausted. Search results are
+        candidates for document extraction only; they are never PriceObservations.
         """
         target, state = price_research_target(referential_revision, reference_target_key)
         if target is None:
@@ -1670,6 +1672,7 @@ def create_domain_tools(
             reference_target_key=target["key"],
             objective=objective,
             search_limit=search_limit,
+            price_basis=price_basis,
         )
         result["research_state"] = compact_price_research_state(
             state["referential_revision"], target["key"]

@@ -218,7 +218,7 @@ The persistence rule is broader than output eligibility: all grounded reusable f
 
 - **Collection target:** 5 directly valid observations from distinct sources for each Reference Target.
 - **Minimum usable sample:** 3 directly valid observations for each Reference Target.
-- Five is the ideal acquisition target and provides room for later justified exclusions.
+- Five is the ideal acquisition target and provides room for later justified exclusions; reaching it does not technically block additional search requested or chosen for a material reason.
 - With three or four, Maestro may proceed with an explicit limitation.
 - Below three, Maestro continues bounded search expansion and eventually requests direction if reasonable routes are exhausted.
 - The user may always request additional searching after Maestro stops.
@@ -231,9 +231,9 @@ These are research-workflow rules, not a claim that a universal legal quorum exi
 
 The organizational default is to prefer **homologated prices**. Maestro extends the search for directly comparable homologated evidence before supplementing with officially published estimated prices.
 
-Estimated-price fallback is unlocked from a persisted receipt of the actual bounded homologated search for that Reference Target and Referential Revision. A model declaration that homologated evidence is exhausted is not sufficient by itself.
+Before Maestro can search published estimated prices, the application requires a persisted receipt proving that at least one bounded homologated expansion actually ran for that Reference Target and Referential Revision. After that invariant is satisfied, Maestro owns the strategy decision to keep searching homologated sources, reformulate the query, try another route, or explicitly request the estimated route. The backend never promotes a bounded result into a claim that the homologated market is globally exhausted.
 
-Homologated and estimated observations remain distinguishable. Statistics expose their separate counts and distributions, and any consolidated result discloses the composition and fallback methodology. “Estimated” means an estimated value published by the source, never a value invented by the model.
+Homologated and estimated observations remain distinguishable. An estimated observation enters the live statistical population only after an estimated route was explicitly executed for that target/revision. Statistics expose the separate counts and distributions, and any consolidated result discloses the composition and supplementation methodology. “Estimated” means an estimated value published by the source, never a value invented by the model.
 
 Homologation records and documents may be primary price evidence and must not be categorically discarded as bureaucratic noise.
 

@@ -1,9 +1,9 @@
 # Maestro — plano e estado atuais
 
 Atualizado: 2026-11-15. Branch: `codex/issue-188-research-resumption`.
-Meta ativa: lifecycle técnico concluído; duas causas estruturais de efetividade foram
-corrigidas localmente. Próxima etapa é validar a pesquisa real em DEV contra o padrão
-ouro antes de encerrar a #188.
+Meta ativa: lifecycle técnico concluído; as correções estruturais de efetividade
+aprovadas estão implementadas localmente. Próxima etapa é validar a pesquisa real em
+DEV contra o padrão ouro antes de encerrar a #188.
 
 ## Escopo aprovado
 
@@ -49,6 +49,18 @@ indiscriminada dos adaptadores de compatibilidade.
   é rejeitada, enquanto achados separados de alvos distintos coexistem normalmente.
 - TDD/regressão dessas correções: suíte dirigida 138/138 e suíte backend completa
   `1590 passed, 11 skipped`. Ainda não houve push/deploy desta alteração.
+- Correção adicional aprovada em 2026-11-15: a meta de 5 também deixou de ser cutoff
+  da própria busca. `buscar_evidencias_preco` executa somente a base escolhida pelo
+  Maestro (`homologated` por padrão; `estimated` somente por escolha explícita),
+  portanto uma busca homologada vazia não dispara troca automática de estratégia.
+- O receipt durável não declara mais “mercado homologado esgotado”. Ele registra os
+  fatos `homologated_search_performed` e `estimated_search_performed`. A rota
+  estimada exige ao menos uma expansão homologada real anterior para o mesmo
+  alvo/revisão; estimados entram na estatística viva somente depois que o Maestro
+  executa explicitamente essa rota. Migração preserva os fatos dos receipts legados.
+- Regressão focal dessa separação: 141 testes de preço/domínio passaram, 1 skip;
+  teste de migração ida/volta também passou. Suíte backend completa: `1591 passed,
+  12 skipped`.
 
 ## Ambiente e próximo aceite
 

@@ -6,7 +6,7 @@
 
 Every grounded Price Observation is persisted as a referential-neutral fact. Comparability assessments, report visibility, statistical inclusion, and any transformation of the observed price are separate revisioned decisions. Pesquisa de Preços targets five directly comparable observations from distinct sources and may proceed with an explicit limitation at a minimum of three. Observations assessed from 50% through 79% remain visible in the final report with their mismatches but stay outside primary statistics by default; lower-scoring observations remain available in workspace intelligence.
 
-The organizational default prefers homologated prices and extends the search before supplementing with clearly identified officially published estimated prices. A neutral, upper-oriented, lower-oriented, bounded, or exploratory user objective may guide searching and the reported methodology, but never changes comparability, suppresses contrary valid evidence, or turns a target into the answer.
+The organizational default prefers homologated prices and extends the search before supplementing with clearly identified officially published estimated prices. The application records which bounded price-basis routes were actually executed; it does not infer that the homologated market is globally exhausted. After at least one real homologated expansion for the target/revision, Maestro decides whether to reformulate homologated discovery, use another route, or explicitly search published estimated prices. A neutral, upper-oriented, lower-oriented, bounded, or exploratory user objective may guide searching and the reported methodology, but never changes comparability, suppresses contrary valid evidence, or turns a target into the answer.
 
 ## Price-basis relation
 
