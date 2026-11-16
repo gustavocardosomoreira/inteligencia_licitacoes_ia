@@ -2600,6 +2600,9 @@ async def test_real_agy_does_not_treat_user_prompt_as_terminal_price_research_re
     def registrar_sintese_pesquisa_precos() -> dict:
         """Persist the terminal synthesis required by price research."""
         syntheses.append("done")
+        context.metadata["investigation_synthesis_record"] = {
+            "checkpoint_id": "saved-checkpoint", "finding_ids": [],
+        }
         return {"canonical_finding_ids": []}
 
     context = AgentInputContext(
@@ -2719,6 +2722,9 @@ async def test_real_agy_explicit_terminal_continuation_does_not_cancel_completed
 
     def registrar_sintese_pesquisa_precos() -> dict:
         syntheses.append("done")
+        context.metadata["investigation_synthesis_record"] = {
+            "checkpoint_id": "saved-checkpoint", "finding_ids": [],
+        }
         return {"canonical_finding_ids": []}
 
     context = AgentInputContext(
@@ -2777,6 +2783,9 @@ async def test_price_research_premature_terminal_allows_research_before_synthesi
     def registrar_sintese_pesquisa_precos() -> dict:
         assert document_reads == ["read"]
         syntheses.append("done")
+        context.metadata["investigation_synthesis_record"] = {
+            "checkpoint_id": "saved-checkpoint", "finding_ids": [],
+        }
         return {"canonical_finding_ids": []}
 
     def ler_documento() -> dict:

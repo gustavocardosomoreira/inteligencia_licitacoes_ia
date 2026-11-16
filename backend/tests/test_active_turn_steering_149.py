@@ -136,7 +136,11 @@ def test_stale_history_save_preserves_server_owned_steering_and_delivery_state(d
     )
     service.mark_applied([steering.id])
 
-    saved = WorkspaceCoreService().save_workspace_chat_history(
+    core = WorkspaceCoreService()
+    core.upsert_workspace_assistant_turn_message(
+        db_session, workspace.id, conversation.id, turn.id, "Resposta final."
+    )
+    saved = core.save_workspace_chat_history(
         db_session,
         workspace.id,
         [
@@ -166,17 +170,9 @@ def test_stale_history_save_preserves_server_owned_assistant_turn_message(db_ses
     workspace, conversation, turn = _seed_running_turn(db_session)
     core = WorkspaceCoreService()
 
-    core.save_workspace_chat_history(
-        db_session,
-        workspace.id,
-        [
-            {
-                "role": "assistant",
-                "content": "Resposta parcial antes da conclusão.",
-                "turn_id": turn.id,
-            }
-        ],
-        conversation_id=conversation.id,
+    core.upsert_workspace_assistant_turn_message(
+        db_session, workspace.id, conversation.id, turn.id,
+        "Resposta parcial antes da conclusão.",
     )
     partial = (
         db_session.query(WorkspaceChat)
@@ -278,7 +274,11 @@ def test_root_message_is_bound_before_steering_so_reload_keeps_conversation_orde
         idempotency_key="steer-after-root",
     )
 
-    saved = WorkspaceCoreService().save_workspace_chat_history(
+    core = WorkspaceCoreService()
+    core.upsert_workspace_assistant_turn_message(
+        db_session, workspace.id, conversation.id, turn.id, "Resposta final."
+    )
+    saved = core.save_workspace_chat_history(
         db_session,
         workspace.id,
         [

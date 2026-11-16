@@ -588,7 +588,7 @@ describe('MaestroRuntimeAdapter - provider-visible reasoning stream', () => {
     };
   };
 
-  it('requests and persists provider-visible reasoning in detailed mode', async () => {
+  it('requests and displays provider-visible reasoning in detailed mode', async () => {
     const result = await runReasoningStream(true);
 
     expect(result.streamBody.show_reasoning).toBe(true);
@@ -597,9 +597,9 @@ describe('MaestroRuntimeAdapter - provider-visible reasoning stream', () => {
       { type: 'text', text: 'SIM' },
     ]);
     expect(result.persistenceBody.messages.at(-1)).toMatchObject({
-      role: 'assistant',
-      content: 'SIM',
-      reasoning: 'Comparei os critérios.',
+      role: 'user',
+      content: 'Avalie',
+      reasoning: null,
       turn_id: 'turn-reasoning',
     });
   });
@@ -610,8 +610,8 @@ describe('MaestroRuntimeAdapter - provider-visible reasoning stream', () => {
     expect(result.streamBody.show_reasoning).toBe(false);
     expect(result.assistantMessage.content).toEqual([{ type: 'text', text: 'SIM' }]);
     expect(result.persistenceBody.messages.at(-1)).toMatchObject({
-      role: 'assistant',
-      content: 'SIM',
+      role: 'user',
+      content: 'Avalie',
       reasoning: null,
       turn_id: 'turn-reasoning',
     });
@@ -1073,6 +1073,475 @@ describe('Maestro chat SSE duplicate mitigation (Wave 2 Regressions)', () => {
   });
 });
 
+describe('MaestroRuntimeAdapter - response ownership', () => {
+  beforeEach(() => {
+    useWorkspaceStore.setState({
+      currentWorkspace: { id: 'ws-owner' },
+      conversationsLoadedForWorkspace: 'ws-owner',
+      activeThreadId: 'conversation-owner',
+      threads: [{
+        id: 'conversation-owner',
+        messages: [{ id: 'legacy', role: 'assistant', status: { type: 'complete' }, metadata: { custom: {} }, content: [{ type: 'text', text: 'Resposta anterior' }] }],
+        activity: [], thoughts: [], turns: [], sdkConversationId: 'a'.repeat(32),
+      }],
+    });
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    useWorkspaceStore.setState({ currentWorkspace: null, conversationsLoadedForWorkspace: null });
+  });
+
+  it.each(['network', 'eof', 'abort'])('keeps a disconnected answer partial and routes the next message to the running turn (%s)', async (disconnect) => {
+    const read = vi.fn()
+      .mockResolvedValueOnce({
+        done: false,
+        value: new TextEncoder().encode(
+          'event: message\ndata: {"turn_id":"turn-owner","text":"Resultado parcial","complete":true}\n\n',
+        ),
+      });
+    if (disconnect === 'eof') read.mockResolvedValueOnce({ done: true });
+    else read.mockRejectedValueOnce(disconnect === 'abort'
+      ? new DOMException('aborted', 'AbortError')
+      : new TypeError('network disconnected'));
+    global.fetch = vi.fn(async (url, options = {}) => {
+      if (url.includes('/activity')) return { ok: true, json: async () => ({ activity: [], turns: [] }) };
+      if (url.endsWith('/chat/stream')) return { ok: true, body: { getReader: () => ({ read }) } };
+      if (url.endsWith('/steering')) return { ok: true, json: async () => ({ id: 'steering-owner', status: 'pending' }) };
+      if (options.method === 'PUT') return { ok: true };
+      throw new Error(`Unexpected request ${url}`);
+    });
+    const { result } = renderHook(() => useMaestroRuntimeAdapter({ workspaceId: 'ws-owner', apiBase: 'http://test-api' }));
+    await act(async () => {});
+    await act(async () => { await result.current.onNewMessage('Pesquise'); });
+
+    expect(result.current.messages.at(-1)).toMatchObject({
+      content: [{ type: 'text', text: 'Resultado parcial' }],
+      status: { type: 'in_progress' },
+    });
+    expect(result.current.activeTurn).toMatchObject({ id: 'turn-owner', outcome_status: 'running', completed_at: null });
+    if (disconnect === 'network') expect(result.current.sendError).toContain('network disconnected');
+    else if (disconnect === 'eof') expect(result.current.sendError).toContain('antes da confirmação');
+    else expect(result.current.sendError).toBeNull();
+    const writes = global.fetch.mock.calls.filter(([, options = {}]) => options.method === 'PUT');
+    expect(writes).toHaveLength(1);
+    expect(JSON.parse(writes[0][1].body)).toMatchObject({
+      sdk_conversation_id: 'a'.repeat(32),
+      messages: [
+        { role: 'assistant', content: 'Resposta anterior', turn_id: null },
+        { role: 'user', content: 'Pesquise', turn_id: 'turn-owner' },
+      ],
+    });
+
+    await act(async () => { await result.current.onNewMessage('Priorize o segundo alvo'); });
+    expect(global.fetch.mock.calls.filter(([url]) => url.endsWith('/chat/stream'))).toHaveLength(1);
+    expect(global.fetch.mock.calls.some(([url]) => url.endsWith('/turns/turn-owner/steering'))).toBe(true);
+  });
+
+  it('does not invent an answer when the request fails before the first SSE event', async () => {
+    global.fetch = vi.fn(async (url, options = {}) => {
+      if (url.includes('/activity')) return { ok: true, json: async () => ({ activity: [], turns: [] }) };
+      if (url.endsWith('/chat/stream')) throw new TypeError('Failed to fetch');
+      if (options.method === 'PUT') return { ok: true };
+      throw new Error(`Unexpected request ${url}`);
+    });
+    const { result } = renderHook(() => useMaestroRuntimeAdapter({ workspaceId: 'ws-owner', apiBase: 'http://test-api' }));
+    await act(async () => {});
+    await act(async () => { await result.current.onNewMessage('Pesquise'); });
+
+    expect(result.current.messages.map((message) => message.role)).toEqual(['assistant', 'user']);
+    expect(result.current.sendError).toBe('Failed to fetch');
+    const write = global.fetch.mock.calls.find(([, options = {}]) => options.method === 'PUT');
+    expect(JSON.parse(write[1].body).messages.map((message) => message.content)).toEqual(['Resposta anterior', 'Pesquise']);
+  });
+
+  it('keeps reconciliation pending until the disconnected root turn has a durable answer', async () => {
+    let streamStarted = false;
+    let backendFinished = false;
+    let historyReads = 0;
+    const read = vi.fn().mockRejectedValue(new TypeError('network disconnected'));
+    global.fetch = vi.fn(async (url, options = {}) => {
+      if (url.includes('/activity')) {
+        return { ok: true, json: async () => ({
+          activity: [],
+          turns: streamStarted ? [{
+            id: 'turn-owner', trajectory_kind: 'main',
+            outcome_status: backendFinished ? 'completed' : 'running',
+          }] : [],
+        }) };
+      }
+      if (url.endsWith('/chat/stream')) {
+        streamStarted = true;
+        return { ok: true, body: { getReader: () => ({ read }) } };
+      }
+      if (url.endsWith('/conversations/conversation-owner/chat') && !options.method) {
+        historyReads += 1;
+        return { ok: true, json: async () => ({
+          sdk_conversation_id: 'a'.repeat(32),
+          messages: [
+            { id: 80, role: 'assistant', content: 'Resposta anterior', turn_id: 'turn-old' },
+            { id: 81, role: 'user', content: 'Pesquise', turn_id: 'turn-owner' },
+            ...(backendFinished
+              ? [{ id: 82, role: 'assistant', content: 'Resposta durável nova', turn_id: 'turn-owner' }]
+              : []),
+          ],
+        }) };
+      }
+      if (options.method === 'PUT') return { ok: true };
+      throw new Error(`Unexpected request ${url}`);
+    });
+
+    const { result } = renderHook(() => useMaestroRuntimeAdapter({ workspaceId: 'ws-owner', apiBase: 'http://test-api' }));
+    await act(async () => {});
+    await act(async () => { await result.current.onNewMessage('Pesquise'); });
+    expect(result.current.messages.map((message) => message.role)).toEqual(['assistant', 'user']);
+
+    act(() => useWorkspaceStore.setState((state) => ({ threads: [...state.threads, {
+      id: 'other-no-frame', messages: [], activity: [], thoughts: [], turns: [],
+    }] })));
+    const navigateBack = async () => {
+      await act(async () => useWorkspaceStore.setState({ activeThreadId: 'other-no-frame' }));
+      await act(async () => useWorkspaceStore.setState({ activeThreadId: 'conversation-owner' }));
+    };
+
+    await navigateBack();
+    await waitFor(() => expect(historyReads).toBe(1));
+    expect(useWorkspaceStore.getState().threads.find((thread) => thread.id === 'conversation-owner')?.chatNeedsReconciliation).toBe(true);
+
+    backendFinished = true;
+    await navigateBack();
+    await waitFor(() => expect(historyReads).toBe(2));
+    expect(result.current.messages.at(-1)).toMatchObject({
+      role: 'assistant',
+      content: [{ type: 'text', text: 'Resposta durável nova' }],
+      turn_id: 'turn-owner',
+    });
+    expect(useWorkspaceStore.getState().threads.find((thread) => thread.id === 'conversation-owner')?.chatNeedsReconciliation).toBe(false);
+  });
+
+  it('marks partial output complete after the server confirms cancellation', async () => {
+    let rejectPendingRead;
+    let readCount = 0;
+    global.fetch = vi.fn(async (url, options = {}) => {
+      if (url.includes('/activity')) return { ok: true, json: async () => ({ activity: [], turns: [] }) };
+      if (url.endsWith('/chat/stream')) {
+        return { ok: true, body: { getReader: () => ({
+          read: vi.fn(() => {
+            readCount += 1;
+            if (readCount === 1) {
+              return Promise.resolve({
+                done: false,
+                value: new TextEncoder().encode(
+                  'event: message\ndata: {"turn_id":"turn-owner","text":"Resultado parcial"}\n\n',
+                ),
+              });
+            }
+            return new Promise((_resolve, reject) => {
+              rejectPendingRead = reject;
+              options.signal.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')), { once: true });
+            });
+          }),
+        }) } };
+      }
+      if (url.endsWith('/turns/turn-owner/cancel') && options.method === 'POST') {
+        return { ok: true, status: 200, json: async () => ({ status: 'stopped' }) };
+      }
+      if (options.method === 'PUT') return { ok: true };
+      throw new Error(`Unexpected request ${url}`);
+    });
+
+    const { result } = renderHook(() => useMaestroRuntimeAdapter({ workspaceId: 'ws-owner', apiBase: 'http://test-api' }));
+    await act(async () => {});
+    let send;
+    act(() => { send = result.current.onNewMessage('Pesquise'); });
+    await waitFor(() => expect(result.current.messages.at(-1)?.content).toEqual([{ type: 'text', text: 'Resultado parcial' }]));
+
+    let cancelled;
+    await act(async () => { cancelled = await result.current.cancelTurn(); });
+    await act(async () => { await send; });
+
+    expect(cancelled).toBe(true);
+    expect(rejectPendingRead).toBeTypeOf('function');
+    expect(result.current.messages.at(-1)).toMatchObject({
+      role: 'assistant',
+      content: [{ type: 'text', text: 'Resultado parcial' }],
+      status: { type: 'complete' },
+    });
+    const thread = useWorkspaceStore.getState().threads.find((item) => item.id === 'conversation-owner');
+    expect(thread?.analysisStatus).toBe('parado');
+    expect(thread?.chatNeedsReconciliation).toBe(true);
+  });
+
+  it.each([
+    ['stopped', 'stream-first'], ['stopped', 'confirmation-first'],
+    ['cancelled', 'stream-first'], ['cancelled', 'confirmation-first'],
+    ['running', 'stream-first'], ['running', 'confirmation-first'],
+    ['failed', 'stream-first'], ['failed', 'confirmation-first'],
+  ])('reconciles streamed cancellation 409 as %s with %s', async (outcome, order) => {
+    let rejectRead;
+    let releaseCancel;
+    let activityReads = 0;
+    const cancelGate = new Promise((resolve) => { releaseCancel = resolve; });
+    global.fetch = vi.fn(async (url, options = {}) => {
+      if (url.includes('/activity')) {
+        activityReads += 1;
+        return { ok: true, json: async () => ({ activity: [], turns: activityReads === 1 ? [] : [
+          { id: 'turn-owner', trajectory_kind: 'main', outcome_status: outcome },
+        ] }) };
+      }
+      if (url.endsWith('/chat/stream')) return { ok: true, body: { getReader: () => ({
+        read: vi.fn().mockResolvedValueOnce({
+          done: false, value: new TextEncoder().encode('event: message\ndata: {"turn_id":"turn-owner","text":"Resultado parcial"}\n\n'),
+        }).mockImplementation(() => new Promise((_resolve, reject) => {
+          rejectRead = () => reject(new DOMException('aborted', 'AbortError'));
+          if (order === 'stream-first') options.signal.addEventListener('abort', rejectRead, { once: true });
+        })),
+      }) } };
+      if (url.endsWith('/cancel')) return cancelGate;
+      if (options.method === 'PUT') return { ok: true };
+      throw new Error(`Unexpected request ${url}`);
+    });
+    const { result } = renderHook(() => useMaestroRuntimeAdapter({ workspaceId: 'ws-owner', apiBase: 'http://test-api' }));
+    await act(async () => {});
+    let send;
+    act(() => { send = result.current.onNewMessage('Pesquise'); });
+    await waitFor(() => expect(result.current.messages.at(-1).content).toEqual([{ type: 'text', text: 'Resultado parcial' }]));
+    let cancel;
+    act(() => { cancel = result.current.cancelTurn(); });
+    let cancelled;
+    await act(async () => {
+      if (order === 'stream-first') await send;
+      releaseCancel({ ok: false, status: 409 });
+      cancelled = await cancel;
+      if (order === 'confirmation-first') rejectRead();
+      await send;
+    });
+    const confirmed = ['stopped', 'cancelled'].includes(outcome);
+    expect(cancelled).toBe(confirmed);
+    expect(result.current.messages.at(-1)).toMatchObject({
+      content: [{ type: 'text', text: 'Resultado parcial' }], status: { type: confirmed ? 'complete' : 'in_progress' },
+    });
+    expect(result.current.activeTurn.outcome_status).toBe(outcome);
+    expect(useWorkspaceStore.getState().threads[0].analysisStatus).toBe(confirmed ? 'parado' : outcome === 'failed' ? 'erro' : 'analisando');
+    const writes = global.fetch.mock.calls.filter(([, options = {}]) => options.method === 'PUT');
+    expect(writes).toHaveLength(1);
+    expect(JSON.parse(writes[0][1].body).messages.some((message) => message.role === 'assistant' && message.turn_id === 'turn-owner')).toBe(false);
+  });
+
+  it.each([
+    ['completed', { trajectory_kind: 'child' }],
+    ['stopped', { parent_turn_id: 'turn-owner' }],
+    ['cancelled', { trajectory_kind: 'child', parent_turn_id: 'turn-owner' }],
+    ['error', { trajectory_kind: 'child', parent_turn_id: 'turn-owner' }],
+  ])('does not finish the root answer when a child reports %s before EOF', async (status, attribution) => {
+    const childEvent = status === 'error' ? 'error' : 'pipeline_step';
+    const childData = { turn_id: 'turn-owner', trajectory_id: 'child-owner', step: 'agent_run', status, ...attribution };
+    const read = vi.fn().mockResolvedValueOnce({
+      done: false,
+      value: new TextEncoder().encode(
+        'event: message\ndata: {"turn_id":"turn-owner","text":"Resultado parcial"}\n\n'
+        + `event: ${childEvent}\ndata: ${JSON.stringify(childData)}\n\n`,
+      ),
+    }).mockResolvedValueOnce({ done: true });
+    global.fetch = vi.fn(async (url) => {
+      if (url.includes('/activity')) return { ok: true, json: async () => ({ activity: [], turns: [] }) };
+      if (url.endsWith('/chat/stream')) return { ok: true, body: { getReader: () => ({ read }) } };
+      return { ok: true };
+    });
+    const { result } = renderHook(() => useMaestroRuntimeAdapter({ workspaceId: 'ws-owner', apiBase: 'http://test-api' }));
+    await act(async () => {});
+    await act(async () => { await result.current.onNewMessage('Pesquise'); });
+
+    expect(result.current.messages.at(-1)).toMatchObject({
+      content: [{ type: 'text', text: 'Resultado parcial' }], status: { type: 'in_progress' }, turn_id: 'turn-owner',
+    });
+    expect(result.current.activeTurn).toMatchObject({ id: 'turn-owner', outcome_status: 'running', completed_at: null });
+    expect(result.current.activity.some((item) => item.trajectory_id === 'child-owner')).toBe(true);
+    expect(result.current.activeCheckpoint).toBeNull();
+    expect(result.current.sendError).toContain('antes da confirmação');
+  });
+
+  it.each([false, true])('keeps checkpoint waiting separate from terminal evidence after EOF (resumed=%s)', async (resumed) => {
+    let controller;
+    const body = new ReadableStream({ start(value) { controller = value; } });
+    global.fetch = vi.fn(async (url) => {
+      if (url.includes('/activity')) return { ok: true, json: async () => ({ activity: [], turns: [] }) };
+      if (url.endsWith('/chat/stream')) return { ok: true, body };
+      if (url.endsWith('/input')) return { ok: true, json: async () => ({ status: 'accepted', turn_id: 'turn-owner' }) };
+      return { ok: true };
+    });
+    const { result } = renderHook(() => useMaestroRuntimeAdapter({ workspaceId: 'ws-owner', apiBase: 'http://test-api' }));
+    await act(async () => {});
+    let send;
+    const emit = async (event, data) => act(async () => {
+      controller.enqueue(new TextEncoder().encode(`event: ${event}\ndata: ${JSON.stringify({ turn_id: 'turn-owner', ...data })}\n\n`));
+    });
+    let streamClosed = false;
+    try {
+      act(() => { send = result.current.onNewMessage('Pesquise'); });
+      await emit('checkpoint', { checkpoint_id: 'input-owner', pergunta: 'Continuar?', opcoes: ['Sim'] });
+      expect(result.current.activeCheckpoint?.checkpoint_id).toBe('input-owner');
+      expect(result.current.isRunning).toBe(false);
+      if (resumed) {
+        await act(async () => { await result.current.resumeCheckpoint('input-owner', { selectedOptionIds: ['Sim'] }); });
+        expect(result.current.activeCheckpoint).toBeNull();
+        expect(result.current.isRunning).toBe(true);
+        await emit('message', { text: 'Resultado após retomada', delta: false });
+      }
+      await act(async () => { streamClosed = true; controller.close(); await send; });
+
+      if (resumed) {
+        expect(result.current.messages.at(-1)).toMatchObject({
+          content: [{ type: 'text', text: 'Resultado após retomada' }], status: { type: 'in_progress' },
+        });
+        expect(result.current.activeTurn).toMatchObject({ id: 'turn-owner', outcome_status: 'running', completed_at: null });
+        expect(result.current.sendError).toContain('antes da confirmação');
+      } else {
+        expect(result.current.activeCheckpoint?.checkpoint_id).toBe('input-owner');
+        expect(result.current.activeTurn.outcome_status).toBe('awaiting_input');
+        expect(result.current.sendError).toBeNull();
+      }
+      expect(global.fetch.mock.calls.filter(([url]) => url.endsWith('/chat/stream'))).toHaveLength(1);
+    } finally {
+      if (!streamClosed) controller.close();
+      await act(async () => { await send; });
+    }
+  });
+
+  it.each(['completed', 'stopped', 'failed'])('recovers the durable %s answer after disconnect and navigation without resending', async (outcome) => {
+    let backendFinished = false;
+    let historyReads = 0;
+    const read = vi.fn().mockResolvedValueOnce({
+      done: false,
+      value: new TextEncoder().encode('event: message\ndata: {"turn_id":"turn-owner","text":"Resultado parcial"}\n\n'),
+    }).mockRejectedValueOnce(new TypeError('network disconnected'));
+    global.fetch = vi.fn(async (url, options = {}) => {
+      if (url.includes('/activity')) return { ok: true, json: async () => ({ activity: [], turns: [
+        { id: 'turn-owner', trajectory_kind: 'main', outcome_status: backendFinished ? outcome : 'running' },
+        { id: 'turn-child', trajectory_kind: 'child', parent_turn_id: 'turn-owner', outcome_status: 'completed' },
+      ] }) };
+      if (url.endsWith('/chat/stream')) return { ok: true, body: { getReader: () => ({ read }) } };
+      if (options.method === 'PUT') return { ok: true };
+      if (url.endsWith('/conversations/conversation-owner/chat')) {
+        historyReads += 1;
+        return { ok: true, json: async () => ({ sdk_conversation_id: 'a'.repeat(32), messages: backendFinished ? [
+          { id: 91, role: 'user', content: 'Pesquise', turn_id: 'turn-owner' },
+          { id: 92, role: 'assistant', content: 'Resposta durável completa', turn_id: 'turn-owner' },
+        ] : [{ id: 91, role: 'user', content: 'Pesquise', turn_id: 'turn-owner' }] }) };
+      }
+      throw new Error(`Unexpected request ${url}`);
+    });
+    const { result } = renderHook(() => useMaestroRuntimeAdapter({ workspaceId: 'ws-owner', apiBase: 'http://test-api' }));
+    await act(async () => {});
+    // The initial activity fetch precedes the new turn in this fixture.
+    act(() => useWorkspaceStore.getState().updateThreadState('conversation-owner', { turns: [] }));
+    await act(async () => { await result.current.onNewMessage('Pesquise'); });
+    act(() => useWorkspaceStore.setState((state) => ({ threads: [...state.threads, {
+      id: 'other', messages: [{ id: 'other-user', role: 'user', status: { type: 'complete' }, metadata: { custom: {} }, content: [{ type: 'text', text: 'Outra conversa' }] }],
+      activity: [], thoughts: [], turns: [],
+    }] })));
+    const navigateBack = async () => {
+      await act(async () => useWorkspaceStore.setState({ activeThreadId: 'other' }));
+      await act(async () => useWorkspaceStore.setState({ activeThreadId: 'conversation-owner' }));
+    };
+    await navigateBack();
+    expect(result.current.messages.at(-1).content).toEqual([{ type: 'text', text: 'Resultado parcial' }]);
+    backendFinished = true;
+    await navigateBack();
+
+    expect(result.current.messages.at(-1)).toMatchObject({
+      content: [{ type: 'text', text: 'Resposta durável completa' }], status: { type: 'complete' }, turn_id: 'turn-owner',
+    });
+    expect(result.current.messages.map((message) => extractUserText(message.content))).toEqual(['Resposta anterior', 'Pesquise', 'Resposta durável completa']);
+    expect(result.current.activeTurn).toMatchObject({ id: 'turn-owner', outcome_status: outcome });
+    expect(historyReads).toBe(2);
+    expect(global.fetch.mock.calls.filter(([url]) => url.endsWith('/chat/stream'))).toHaveLength(1);
+    expect(global.fetch.mock.calls.filter(([, options = {}]) => options.method === 'POST')).toHaveLength(1);
+  });
+
+  it.each(['history-first', 'activity-first'])('recovers an answer after reload during a running turn (%s)', async (order) => {
+    let releaseHistory;
+    let releaseActivity;
+    const firstHistory = new Promise((resolve) => { releaseHistory = resolve; });
+    const firstActivity = new Promise((resolve) => { releaseActivity = resolve; });
+    const initialMessages = [
+      { id: 81, role: 'user', content: 'Pergunta anterior', turn_id: 'turn-old' },
+      { id: 82, role: 'assistant', content: 'Resposta anterior', turn_id: 'turn-old' },
+      { id: 91, role: 'user', content: 'Pesquise', turn_id: 'turn-owner' },
+    ];
+    let historyReads = 0;
+    let activityReads = 0;
+    global.fetch = vi.fn(async (url) => {
+      if (url.endsWith('/conversations/other/chat')) return { ok: true, json: async () => ({ messages: [] }) };
+      if (url.includes('/activity')) {
+        activityReads += 1;
+        return { ok: true, json: async () => activityReads === 1 ? firstActivity : ({ activity: [], turns: [
+          { id: 'turn-owner', trajectory_kind: 'main', outcome_status: 'completed' },
+        ] }) };
+      }
+      if (url.endsWith('/conversations/conversation-owner/chat')) {
+        historyReads += 1;
+        return { ok: true, json: async () => historyReads === 1 ? firstHistory : ({ messages: [
+          ...initialMessages,
+          { id: 92, role: 'assistant', content: 'Resposta recuperada após reload', turn_id: 'turn-owner' },
+        ] }) };
+      }
+      throw new Error(`Unexpected request ${url}`);
+    });
+    useWorkspaceStore.getState().updateThreadState('conversation-owner', { messages: [] });
+    const { result } = renderHook(() => useMaestroRuntimeAdapter({ workspaceId: 'ws-owner', apiBase: 'http://test-api' }));
+    const history = { messages: initialMessages };
+    const activity = { activity: [], turns: [{ id: 'turn-owner', trajectory_kind: 'main', outcome_status: 'running' }] };
+    if (order === 'history-first') {
+      await act(async () => releaseHistory(history));
+      await act(async () => releaseActivity(activity));
+    } else {
+      await act(async () => releaseActivity(activity));
+      await act(async () => releaseHistory(history));
+    }
+    expect(result.current.messages.map((message) => extractUserText(message.content))).toEqual(['Pergunta anterior', 'Resposta anterior', 'Pesquise']);
+    expect(result.current.activeTurn.outcome_status).toBe('running');
+    act(() => useWorkspaceStore.setState((state) => ({ threads: [...state.threads, {
+      id: 'other', messages: [], activity: [], thoughts: [], turns: [],
+    }] })));
+    // No send occurs: navigation alone must discover the server's answer.
+    await act(async () => useWorkspaceStore.setState({ activeThreadId: 'other' }));
+    await act(async () => useWorkspaceStore.setState({ activeThreadId: 'conversation-owner' }));
+    expect(result.current.messages.at(-1)).toMatchObject({
+      content: [{ type: 'text', text: 'Resposta recuperada após reload' }], turn_id: 'turn-owner', status: { type: 'complete' },
+    });
+    expect(historyReads).toBe(2);
+    expect(global.fetch.mock.calls.every(([, options = {}]) => !options.method)).toBe(true);
+  });
+
+  it('preserves a real backend error and partial output in the UI without authoring the durable answer', async () => {
+    const read = vi.fn().mockResolvedValueOnce({
+      done: false,
+      value: new TextEncoder().encode(
+        'event: message\ndata: {"turn_id":"turn-owner","text":"Resultado parcial","delta":true}\n\n'
+        + 'event: error\ndata: {"turn_id":"turn-owner","mensagem":"Documento indisponível."}\n\n',
+      ),
+    }).mockResolvedValueOnce({ done: true });
+    global.fetch = vi.fn(async (url) => {
+      if (url.includes('/activity')) return { ok: true, json: async () => ({ activity: [], turns: [] }) };
+      if (url.endsWith('/chat/stream')) return { ok: true, body: { getReader: () => ({ read }) } };
+      return { ok: true };
+    });
+    const { result } = renderHook(() => useMaestroRuntimeAdapter({ workspaceId: 'ws-owner', apiBase: 'http://test-api' }));
+    await act(async () => {});
+    await act(async () => { await result.current.onNewMessage('Pesquise'); });
+
+    expect(result.current.messages.at(-1)).toMatchObject({
+      content: [{ type: 'text', text: 'Resultado parcial\n\nErro: Documento indisponível.' }],
+      status: { type: 'complete' },
+    });
+    expect(result.current.activeTurn.outcome_status).toBe('failed');
+    expect(result.current.sendError).toBeNull();
+    const write = global.fetch.mock.calls.find(([, options = {}]) => options.method === 'PUT');
+    expect(JSON.parse(write[1].body).messages.map((message) => message.content)).toEqual(['Resposta anterior', 'Pesquise']);
+  });
+});
+
 describe('MaestroRuntimeAdapter - terminal persistence ordering (E2E-02)', () => {
   beforeEach(() => {
     useWorkspaceStore.setState({
@@ -1452,7 +1921,6 @@ describe('MaestroRuntimeAdapter - concurrent turn rejection (E2E-14)', () => {
         turn_id: 'turn-welcome',
         client_message_id: expect.stringMatching(/^user-/),
       },
-      { role: 'assistant', content: 'Olá de volta.', reasoning: null, turn_id: 'turn-welcome' },
     ]);
   });
 

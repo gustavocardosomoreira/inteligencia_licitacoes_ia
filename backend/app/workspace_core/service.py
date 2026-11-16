@@ -1736,7 +1736,7 @@ class WorkspaceCoreService:
         turn_id: str,
         content: str,
     ) -> Optional[WorkspaceChat]:
-        """Persist the durable assistant projection owned by a completed turn."""
+        """Persist the durable assistant projection owned by the backend turn."""
         workspace = self.get_workspace(db, workspace_id)
         if workspace is None:
             return None
@@ -1811,16 +1811,6 @@ class WorkspaceCoreService:
                 WorkspaceChat.client_message_id.is_not(None),
             ).all()
         }
-        existing_turn_assistants = {
-            row.turn_id: row
-            for row in db.query(WorkspaceChat).filter(
-                WorkspaceChat.workspace_id == workspace_id,
-                WorkspaceChat.conversation_id == conversation.id,
-                WorkspaceChat.role == "assistant",
-                WorkspaceChat.turn_id.is_not(None),
-            ).all()
-            if row.turn_id
-        }
         db.query(WorkspaceChat).filter(
             WorkspaceChat.workspace_id == workspace_id,
             WorkspaceChat.conversation_id == conversation.id,
@@ -1838,17 +1828,10 @@ class WorkspaceCoreService:
             role = getter("role")
             turn_id = getter("turn_id")
             client_message_id = getter("client_message_id")
-            existing_turn_assistant = (
-                existing_turn_assistants.get(turn_id)
-                if role == "assistant" and turn_id
-                else None
-            )
-            if existing_turn_assistant is not None:
-                # Assistant rows associated with a durable turn are reconciled
-                # by the server-side turn projection. A late browser snapshot
-                # may contain only the text seen before an SSE disconnect and
-                # must not regress the authoritative row.
-                new_chats.append(existing_turn_assistant)
+            if role == "assistant" and turn_id:
+                # The server owns turn answers, including their first write.
+                # A browser snapshot cannot create one while the runtime is
+                # still running, or replace an authoritative answer later.
                 continue
             chat = existing_identified.get(client_message_id) if client_message_id else None
             if chat is None:

@@ -2112,6 +2112,50 @@ def _validated_chat_reference_ids(
         raise HTTPException(status_code=404, detail="Referência de candidato não encontrada no Workspace") from exc
 
 
+def _accumulate_assistant_text(current: str, payload: dict[str, Any]) -> str:
+    """Apply the public message snapshot/delta contract to a root answer."""
+    text = payload.get("text")
+    if not isinstance(text, str):
+        text = payload.get("content")
+    if not isinstance(text, str):
+        return current
+    return text if payload.get("delta") is False else current + text
+
+
+def _finalize_workspace_chat_turn(
+    activity_db: Session,
+    conversation_cases: ConversationCases,
+    execution_context: ExecutionContext,
+    workspace_id: str,
+    conversation_id: str,
+    turn_id: str,
+    turn_status: str,
+    assistant_text: str,
+) -> None:
+    """Persist the server-owned root answer and close one durable chat turn."""
+    if turn_status in {"completed", "stopped", "failed"} and assistant_text.strip():
+        conversation_cases.persist_assistant_turn_message(
+            activity_db,
+            execution_context,
+            workspace_id,
+            conversation_id=conversation_id,
+            turn_id=turn_id,
+            content=assistant_text,
+        )
+    TurnActivityService(activity_db).finish_turn(
+        workspace_id,
+        turn_id,
+        status=turn_status,
+        conversation_id=conversation_id,
+    )
+    _promote_unapplied_steering(
+        activity_db,
+        workspace_id,
+        turn_id,
+        conversation_id,
+    )
+
+
 @router.post("/{workspace_id}/chat", summary="Chat com o agente do workspace")
 async def workspace_chat(
     workspace_id: str,
@@ -2199,7 +2243,7 @@ async def workspace_chat(
     if db.in_transaction():
         db.rollback()
     turn_status = "completed"
-    text = []
+    assistant_text = ""
     runtime_stream = None
     try:
         await lease.start()
@@ -2215,35 +2259,42 @@ async def workspace_chat(
         async for event in runtime_stream:
             with activity_sessions() as activity_db:
                 activity = TurnActivityService(activity_db)
-                activity.record_event(workspace_id, turn_id, event)
-                if event.event_type is AgentEventType.ERROR:
+                activity_row = activity.record_event(workspace_id, turn_id, event)
+                parent_event = activity_row.turn_id == turn_id
+                if parent_event and event.event_type is AgentEventType.ERROR:
                     turn_status = "failed"
                     raise HTTPException(
                         status_code=502,
                         detail=public_runtime_error_message(event.payload.get("mensagem")),
                     )
                 if (
-                    event.event_type is AgentEventType.PIPELINE_STEP
+                    parent_event and event.event_type is AgentEventType.PIPELINE_STEP
                     and event.payload.get("status") in {"cancelled", "stopped"}
                 ):
                     turn_status = "stopped"
-                elif event.event_type is AgentEventType.CHECKPOINT:
+                elif parent_event and event.event_type is AgentEventType.CHECKPOINT:
                     turn_status = "awaiting_input"
                 elif (
-                    event.event_type is AgentEventType.PIPELINE_STEP
+                    parent_event and event.event_type is AgentEventType.PIPELINE_STEP
                     and event.payload.get("step") == "agent_run"
                     and event.payload.get("status") == "completed"
                 ):
                     turn_status = "completed"
-                if event.event_type is AgentEventType.CHECKPOINT:
+                if parent_event and event.event_type is AgentEventType.CHECKPOINT:
                     activity.mark_awaiting_input(
                         workspace_id,
                         turn_id,
                         conversation_id=conversation_id,
                     )
-            if event.event_type is AgentEventType.MESSAGE:
-                text.append(event.payload.get("text", ""))
-        return {"response": "".join(text)}
+            if parent_event and event.event_type is AgentEventType.MESSAGE:
+                assistant_text = _accumulate_assistant_text(assistant_text, event.payload)
+        return {"response": assistant_text}
+    except asyncio.CancelledError:
+        turn_status = "stopped"
+        raise
+    except Exception:
+        turn_status = "failed"
+        raise
     finally:
         try:
             if runtime_stream is not None:
@@ -2253,17 +2304,15 @@ async def workspace_chat(
             if control is not None and control.cancel_requested:
                 turn_status = "stopped"
             with activity_sessions() as activity_db:
-                TurnActivityService(activity_db).finish_turn(
-                    workspace_id,
-                    turn_id,
-                    status=turn_status,
-                    conversation_id=conversation_id,
-                )
-                _promote_unapplied_steering(
+                _finalize_workspace_chat_turn(
                     activity_db,
+                    conversation_cases,
+                    execution_context,
                     workspace_id,
-                    turn_id,
                     conversation_id,
+                    turn_id,
+                    turn_status,
+                    assistant_text,
                 )
             turn_execution_registry.unregister(turn_id)
             await lease.close()
@@ -2381,16 +2430,6 @@ async def workspace_chat_stream(
                 execution_context=execution_context,
             )
             async for event in runtime_stream:
-                if event.event_type is AgentEventType.MESSAGE:
-                    message_text = event.payload.get("text")
-                    if not isinstance(message_text, str):
-                        message_text = event.payload.get("content")
-                    if isinstance(message_text, str):
-                        if event.payload.get("delta") is False:
-                            assistant_text = message_text
-                        else:
-                            assistant_text += message_text
-
                 reasoning_cache_key = None
                 activity_payload = None
                 if event.event_type is AgentEventType.THOUGHT:
@@ -2451,6 +2490,12 @@ async def workspace_chat_stream(
                     if reasoning_cache_key is not None:
                         reasoning_activity_cache[reasoning_cache_key] = activity_payload
 
+                if (
+                    event.event_type is AgentEventType.MESSAGE
+                    and activity_payload.get("trajectory_kind") != "child"
+                ):
+                    assistant_text = _accumulate_assistant_text(assistant_text, event.payload)
+
                 payload = public_agent_event_payload(event)
                 if req.show_reasoning and event.event_type is AgentEventType.THOUGHT:
                     reasoning_text = event.payload.get("text")
@@ -2463,6 +2508,9 @@ async def workspace_chat_stream(
         except asyncio.CancelledError:
             turn_status = "stopped"
             raise
+        except Exception:
+            turn_status = "failed"
+            raise
         finally:
             try:
                 if runtime_stream is not None:
@@ -2474,26 +2522,15 @@ async def workspace_chat_stream(
                 if control is not None and control.cancel_requested:
                     turn_status = "stopped"
                 with activity_sessions() as activity_db:
-                    if turn_status == "completed" and assistant_text:
-                        conversation_cases.persist_assistant_turn_message(
-                            activity_db,
-                            execution_context,
-                            workspace_id,
-                            conversation_id=conversation_id,
-                            turn_id=turn_id,
-                            content=assistant_text,
-                        )
-                    TurnActivityService(activity_db).finish_turn(
-                        workspace_id,
-                        turn_id,
-                        status=turn_status,
-                        conversation_id=conversation_id,
-                    )
-                    _promote_unapplied_steering(
+                    _finalize_workspace_chat_turn(
                         activity_db,
+                        conversation_cases,
+                        execution_context,
                         workspace_id,
-                        turn_id,
                         conversation_id,
+                        turn_id,
+                        turn_status,
+                        assistant_text,
                     )
                 turn_execution_registry.unregister(turn_id)
 
