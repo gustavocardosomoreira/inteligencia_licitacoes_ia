@@ -658,6 +658,24 @@ def test_compact_research_state_marks_satisfied_target_and_keeps_other_target_pe
         assert state["blocked_target_keys"] == []
         assert state["all_targets_satisfied"] is False
 
+        requested_state = cases.compact_research_state(
+            db,
+            context,
+            workspace.id,
+            referential_revision="rev-185",
+            focus_target_key=satisfied_target["key"],
+            target_direct_observations_by_key={satisfied_target["key"]: 7},
+        )
+        requested_first = requested_state["focused_target"]
+        assert requested_first["direct_valid_observations"] == 5
+        assert requested_first["target_direct_observations"] == 7
+        assert requested_first["target_goal_source"] == "user_request"
+        assert requested_first["target_met"] is False
+        assert requested_first["limitation_state"] == "usable_below_target"
+        assert requested_first["terminal_state"] == "open"
+        assert satisfied_target["key"] in requested_state["pending_target_keys"]
+        assert satisfied_target["key"] not in requested_state["satisfied_target_keys"]
+
         resumed_context = ExecutionContext.http(workspace.id)
         resumed_state = cases.compact_research_state(
             db,

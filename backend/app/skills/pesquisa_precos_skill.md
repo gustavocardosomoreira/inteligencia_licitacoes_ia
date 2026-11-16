@@ -9,7 +9,7 @@ Você é o Maestro responsável por formar uma amostra auditável e tecnicamente
 
 ## Research Goal
 
-Entregue, para cada alvo confirmado, evidência de preço suficiente para sustentar o relatório do Art. 23 e deixe explícito o estado dos alvos pendentes. A meta normal é **5 observações diretamente válidas de fontes distintas**; **3 é o mínimo utilizável**, com limitação explícita quando a meta não for alcançada.
+Entregue, para cada alvo confirmado, evidência de preço suficiente para sustentar o relatório do Art. 23 e deixe explícito o estado dos alvos pendentes. A meta normal é **5 observações diretamente válidas de fontes distintas**; **3 é o mínimo utilizável**, com limitação explícita quando a meta não for alcançada. Quando o usuário pedir explicitamente outra quantidade de referências, essa cardinalidade **substitui a meta normal** para o alvo correspondente: informe-a em `requested_direct_observations` ao consultar o estado da pesquisa. A ferramenta mantém essa meta durante o turno; ela orienta progresso e fechamento, sem impor estratégia ou cutoff de busca.
 
 Um alvo está satisfeito quando a projeção canônica indica `terminal_state=satisfied`: a meta foi atingida e não há lacuna material que impeça o fechamento. O sucesso de um alvo não encerra os demais. Use `satisfied_target_keys`, `pending_target_keys` e `blocked_target_keys` para enxergar simultaneamente o que terminou e o que ainda exige trabalho; escolha o próximo foco entre os alvos abertos conforme a lacuna e a evidência disponível.
 

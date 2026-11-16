@@ -200,6 +200,7 @@ def create_domain_tools(
         return document_source_store
     investigation_context = investigation_context or InvestigationToolContext()
     current_investigation_id = str(investigation_context.investigation_id or "").strip() or None
+    requested_direct_observations_by_target: Dict[str, int] = {}
 
     def _ensure_price_research_investigation() -> Optional[str]:
         """Bind a real Price Research turn to its capability-owned Investigation."""
@@ -1396,6 +1397,7 @@ def create_domain_tools(
             workspace_id,
             referential_revision=revision or default_referential_revision,
             focus_target_key=focus_target_key,
+            target_direct_observations_by_key=requested_direct_observations_by_target,
         ))
 
     def gerar_relatorio_art23(
@@ -1445,6 +1447,31 @@ def create_domain_tools(
             "limitation_required": False,
             "below_minimum": True,
         }
+        runtime_state = compact_price_research_state(revision, target["key"])
+        runtime_target = runtime_state.get("focused_target") or {}
+        if runtime_target:
+            collection = dict(collection)
+            collection.update({
+                "target_direct_observations": runtime_target.get(
+                    "target_direct_observations",
+                    collection.get("target_direct_observations"),
+                ),
+                "target_goal_source": runtime_target.get("target_goal_source", "policy_default"),
+                "target_met": bool(runtime_target.get("target_met", False)),
+                "minimum_met": bool(runtime_target.get("minimum_met", False)),
+                "limitation_required": runtime_target.get("limitation_state") == "usable_below_target",
+                "below_minimum": runtime_target.get("limitation_state") == "below_minimum",
+            })
+        limitation = (projection or {}).get("limitation")
+        if (
+            runtime_target.get("target_goal_source") == "user_request"
+            and runtime_target.get("limitation_state") == "usable_below_target"
+        ):
+            limitation = (
+                f"A amostra contém {runtime_target.get('direct_valid_observations', 0)} "
+                "observações diretamente válidas de fontes distintas, abaixo da meta "
+                f"solicitada de {runtime_target.get('target_direct_observations')}."
+            )
         rows = [{
             "observation_id": row["id"],
             "assessment_id": row["assessment"]["id"],
@@ -1465,6 +1492,8 @@ def create_domain_tools(
                 "recommended_estimate", "estimator", "limitation", "reference_target_key",
             )
         }
+        compact_projection["collection"] = collection
+        compact_projection["limitation"] = limitation
         compact_projection["observations"] = rows
         # Candidate membership belongs to Workspace Core. Keep this agent adapter
         # on the owner interface instead of reaching through to Workspace ORM.
@@ -1492,7 +1521,7 @@ def create_domain_tools(
             "quorum_alcançado": bool(collection.get("minimum_met", False)),
             "meta_alcancada": bool(collection.get("target_met", False)),
             "collection": collection,
-            "limitation": projection["limitation"],
+            "limitation": limitation,
             "observations": rows,
             "price_evidence": compact_projection,
         }
@@ -1707,6 +1736,7 @@ def create_domain_tools(
         observation_id: Optional[str] = None,
         cursor: Optional[str] = None,
         include_observations: bool = False,
+        requested_direct_observations: Optional[int] = None,
     ) -> Dict[str, Any]:
         """Read compact canonical progress; request observation detail explicitly.
 
@@ -1714,9 +1744,50 @@ def create_domain_tools(
         research trajectories. Set include_observations=true to read the
         paginated observation ledger. Supplying candidate_id, observation_id or
         cursor also requests that detailed view. Collections are evaluated
-        separately for each confirmed research target.
+        separately for each confirmed research target. When the user explicitly
+        requests a number of comparable references, pass that number in
+        requested_direct_observations. It replaces the normal target for this
+        turn without changing the minimum usable sample or constraining search
+        strategy. With multiple targets and no reference_target_key, the same
+        requested goal applies to every included target.
         """
         _ensure_price_research_investigation()
+        if requested_direct_observations is not None:
+            if isinstance(requested_direct_observations, bool):
+                raise ValueError("requested_direct_observations deve ser um inteiro positivo")
+            requested_goal = int(requested_direct_observations)
+            if requested_goal < 1:
+                raise ValueError("requested_direct_observations deve ser um inteiro positivo")
+            target_state = price_research_cases.research_targets(
+                db,
+                tool_context,
+                workspace_id,
+                referential_revision=default_referential_revision,
+            )
+            included_targets = [
+                target
+                for target in target_state.get("targets", [])
+                if target.get("included", True)
+            ]
+            if reference_target_key is not None:
+                selected = next(
+                    (
+                        target for target in included_targets
+                        if target.get("key") == reference_target_key
+                    ),
+                    None,
+                )
+                if selected is None:
+                    return {
+                        "status": "rejected",
+                        "code": "invalid_reference_target",
+                        "targets": included_targets,
+                    }
+                goal_targets = [selected]
+            else:
+                goal_targets = included_targets
+            for target in goal_targets:
+                requested_direct_observations_by_target[target["key"]] = requested_goal
         compact_state = compact_price_research_state(
             default_referential_revision, reference_target_key
         )

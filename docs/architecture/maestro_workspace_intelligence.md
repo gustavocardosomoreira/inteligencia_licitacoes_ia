@@ -216,9 +216,10 @@ The persistence rule is broader than output eligibility: all grounded reusable f
 
 ### 7.2 Collection target and minimum sample
 
-- **Collection target:** 5 directly valid observations from distinct sources for each Reference Target.
+- **Default collection target:** 5 directly valid observations from distinct sources for each Reference Target.
 - **Minimum usable sample:** 3 directly valid observations for each Reference Target.
-- Five is the ideal acquisition target and provides room for later justified exclusions; reaching it does not technically block additional search requested or chosen for a material reason.
+- **Explicit user target:** when the user requests a different number of references, that number replaces the default collection target for the affected target during the turn. It guides progress and closure but does not prescribe query count, tool order, or a search cutoff.
+- Five is the default acquisition target and provides room for later justified exclusions; reaching the active target does not technically block additional search requested or chosen for a material reason.
 - With three or four, Maestro may proceed with an explicit limitation.
 - Below three, Maestro continues bounded search expansion and eventually requests direction if reasonable routes are exhausted.
 - The user may always request additional searching after Maestro stops.

@@ -78,9 +78,10 @@ The complete active flow is defined in [maestro_workspace_intelligence.md](./mae
    - One contratação may produce zero, one, or several item/lot Price Observations.
    - A directly valid observation has explicit verified evidence and structured comparability score $\ge 80\%$ under the active referential revision.
    - Similarity, price existence, source distinctness, and report eligibility are checked separately.
-2. **Target five; minimum three**:
-   - Maestro targets **5 directly valid observations from distinct sources for each confirmed Reference Target** to preserve room for justified exclusions.
-   - A final sample of 3 or 4 for a Reference Target may be used with an explicit limitation. Five is an acquisition target, not a universal legal-quorum claim or a technical cutoff on additional search.
+2. **Default target five; explicit user target; minimum three**:
+   - Maestro defaults to **5 directly valid observations from distinct sources for each confirmed Reference Target** to preserve room for justified exclusions.
+   - When the user explicitly requests another number of references, Maestro passes that cardinality as `requested_direct_observations`; it replaces the default acquisition target for the affected target during the turn and remains visible in progress/report projections.
+   - A final sample of 3 or 4 for a Reference Target may be used with an explicit limitation when the active target is higher. Three remains the minimum usable sample. The acquisition target is not a universal legal-quorum claim or a technical cutoff on additional search.
    - Below 3 for a Reference Target, Maestro continues bounded search expansion and eventually requests direction after reasonable routes are exhausted. The user may always request more searching.
    - Completing one Reference Target does not complete another target in the same Referential Revision.
 3. **Homologated-first evidence policy**:

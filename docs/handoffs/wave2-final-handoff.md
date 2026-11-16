@@ -1,6 +1,6 @@
 # Price Research effectiveness — active handoff
 
-Updated: 2026-11-15. Branch: `codex/price-research-evals`.
+Updated: 2026-11-16. Canonical integration target: `main`.
 
 ## Goal
 
@@ -21,6 +21,11 @@ for Maestro behavior. ChatGPT Web is a historical capability reference, not abso
 - Full live research is occasional end-to-end acceptance, not the normal inner loop.
 - Semantic judging uses the fixed 12-question rubric in the canonical spec and allows
   `not_evaluable`; no criterion assumes knowledge of the unknown universe of sources.
+  A technically justified, explicitly acknowledged deviation may remain acceptable; it
+  must not be presented as user-authorized when it was not.
+- Price Research defaults to 5 directly valid observations per target, but an explicit
+  user-requested cardinality replaces that acquisition target for the affected turn. The
+  minimum usable sample remains 3 and the target does not impose a rigid search cutoff.
 - Initial durable storage is immutable versioned files, not a second database.
 
 The earlier prototype note is retained as historical evidence at
@@ -45,8 +50,15 @@ superseded.
   12-question semantic judgment. Current Workspace state was not used as historical truth.
 - Before the next new Maestro research run used as evaluation evidence, capture its terminal
   state immediately as a durable packet. Full live research remains occasional acceptance.
-- Validation on 2026-11-15: 10 evaluator tests and 6 app-boundary tests pass; the focused
-  Price Research evidence/statistics regression set passes 75 tests with 1 skipped.
-- No Railway deployment, push, or production mutation is authorized by this handoff.
+- Integration validation: backend/evaluator regressions pass 203 tests with 5 skipped;
+  the frontend runtime adapter passes 82 tests; frontend build and lint pass with
+  existing warnings. Reorganized implementation has the same application/eval files
+  as the previously validated branch; only integration documentation changes.
+- The nine follow-up commits are consolidated into five logical commits after the
+  existing #185–#188 implementation. Historical evaluation packets are retained.
+- Railway DEV still runs GitHub branch `dev`, commit `6d60da8`; the explicit sample-goal
+  adjustment has local regression coverage but has not received another live acceptance.
+- Production frontend/backend autodeploys were explicitly disabled with user permission
+  before publishing `main`. Existing production deployments/data remain untouched.
 
 Railway production remains immutable. OpenAI models remain prohibited inside Maestro.

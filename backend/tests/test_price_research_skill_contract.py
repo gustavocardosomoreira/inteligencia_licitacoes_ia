@@ -15,6 +15,8 @@ def test_price_research_skill_states_research_goal_evidence_and_stopping_contrac
     assert "lacuna material" in text
     assert "alvos pendentes" in text
     assert "sem cutoff fixo" in text
+    assert "requested_direct_observations" in text
+    assert "substitui a meta normal" in text
 
 
 def test_price_research_skill_moves_focus_without_reopening_satisfied_targets():

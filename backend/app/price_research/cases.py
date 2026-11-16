@@ -502,6 +502,7 @@ class PriceResearchCases:
         *,
         referential_revision: Optional[str] = None,
         focus_target_key: Optional[str] = None,
+        target_direct_observations_by_key: Optional[dict[str, int]] = None,
     ) -> dict[str, Any]:
         """Project compact canonical progress for every confirmed research target."""
         self.revalidate_scope(db, context, workspace_id)
@@ -526,6 +527,20 @@ class PriceResearchCases:
             for target in self._referentials.targets(db, workspace_id, revision)
             if target.get("included", True)
         ]
+        requested_goals = dict(target_direct_observations_by_key or {})
+        confirmed_keys = {target["key"] for target in confirmed_targets}
+        unknown_keys = set(requested_goals) - confirmed_keys
+        if unknown_keys:
+            raise ValueError(
+                "Meta solicitada referencia alvo inexistente: "
+                + ", ".join(sorted(unknown_keys))
+            )
+        for key, value in requested_goals.items():
+            if isinstance(value, bool) or int(value) < 1:
+                raise ValueError(
+                    f"Meta solicitada para {key} deve ser um inteiro positivo"
+                )
+            requested_goals[key] = int(value)
         if focus_target_key is not None:
             self._referentials.require_target(
                 db, workspace_id, revision, focus_target_key
@@ -547,13 +562,18 @@ class PriceResearchCases:
                     self.policy.minimum_direct_observations,
                 )
             )
-            goal = int(
-                collection.get(
-                    "target_direct_observations",
-                    self.policy.target_direct_observations,
+            requested_goal = requested_goals.get(target["key"])
+            goal = (
+                requested_goal
+                if requested_goal is not None
+                else int(
+                    collection.get(
+                        "target_direct_observations",
+                        self.policy.target_direct_observations,
+                    )
                 )
             )
-            target_met = bool(collection.get("target_met", False))
+            target_met = direct_count >= goal
             material_gaps: list[dict[str, Any]] = []
             if direct_count < minimum:
                 material_gaps.append(
@@ -586,6 +606,9 @@ class PriceResearchCases:
                     ),
                     "minimum_direct_observations": minimum,
                     "target_direct_observations": goal,
+                    "target_goal_source": (
+                        "user_request" if requested_goal is not None else "policy_default"
+                    ),
                     "minimum_met": bool(collection.get("minimum_met", False)),
                     "target_met": target_met,
                     "material_gaps": material_gaps,

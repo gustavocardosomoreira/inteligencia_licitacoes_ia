@@ -700,13 +700,32 @@ def test_buscar_evidencias_preco_target_is_progress_not_search_cutoff(db_session
                 referential_revision="rev-target",
             )
         }
+        requested = tools["consultar_pesquisa_precos"](
+            reference_target_key=target_key,
+            requested_direct_observations=7,
+        )
+        requested_target = requested["research_state"]["focused_target"]
+        assert requested_target["target_direct_observations"] == 7
+        assert requested_target["target_goal_source"] == "user_request"
+        assert requested_target["terminal_state"] == "open"
+
         result = tools["buscar_evidencias_preco"](
             query="equipamento adicional",
             reference_target_key=target_key,
             search_limit=5,
         )
+        report = tools["gerar_relatorio_art23"](
+            referential_revision="rev-target",
+            reference_target_key=target_key,
+        )
 
     assert result["collection"]["target_met"] is True
+    assert result["research_state"]["focused_target"]["target_direct_observations"] == 7
+    assert result["research_state"]["focused_target"]["terminal_state"] == "open"
+    assert report["collection"]["target_direct_observations"] == 7
+    assert report["collection"]["target_goal_source"] == "user_request"
+    assert report["meta_alcancada"] is False
+    assert "meta solicitada de 7" in report["limitation"]
     assert result["phase"] == "homologated"
     assert result["candidates"][0]["numero_controle_pncp"] == "extra-after-target"
     assert ingestion.buscar_lista_contratacoes.call_count == 1

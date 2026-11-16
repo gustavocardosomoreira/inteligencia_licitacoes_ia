@@ -409,7 +409,7 @@ Este arquivo não substitui:
 ### Evidência e amostra
 
 - **DECIDIDO** — um `PriceObservation` é um preço factual por item ou lote, com fonte, unidade, quantidade, base de preço, citação e verificação. Comparabilidade é uma avaliação separada e vinculada à revisão do Research Referential. Referência: ADR-012.
-- **DECIDIDO** — alvo operacional de cinco observações diretamente comparáveis de fontes distintas; mínimo de três, com limitação explícita quando houver apenas três ou quatro.
+- **DECIDIDO** — alvo operacional padrão de cinco observações diretamente comparáveis de fontes distintas; se o usuário pedir explicitamente outra quantidade de referências, ela substitui a meta padrão para o alvo correspondente. O mínimo utilizável permanece três; quando a meta ativa não for alcançada, a limitação deve ser explícita. A meta não funciona como cutoff rígido de busca.
 - **DECIDIDO** — observações parciais permanecem visíveis, mas não entram automaticamente na estatística primária.
 - **DECIDIDO** — `PriceEvidenceService` é dono da evidência, comparabilidade revisionada, relações/transformações da #166 e da montagem canônica da população comparável. Essa montagem ocorre por um único caminho reutilizado por relatório ao vivo e congelamento; média, mediana, quartis, dispersão e saneamento pertencem exclusivamente ao módulo estatístico determinístico.
 - **DECIDIDO** — o conjunto amplo de evidências pode conter preço unitário e global, mas a população entregue ao módulo estatístico já deve estar tipada como preço unitário comparável. Se uma medida global chegar nessa população, é erro interno; não deve ser silenciosamente filtrada. Interfaces escalares `List[float]` sem proveniência não fazem parte do contrato final da #131.

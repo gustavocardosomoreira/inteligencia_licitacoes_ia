@@ -8,7 +8,7 @@ This document defines the ubiquitous domain language, architectural decisions (A
 
 ### 1. Pesquisa de Mercado (Art. 23 da Lei 14.133/2021)
 - **Pesquisa de Mercado**: Processo legalmente normatizado para estipular o valor estimado de uma contratação pública. Exige um rol de amostras de preços de contratações similares.
-- **Meta de Coleta**: Objetivo ideal de **5 observações de preço diretamente válidas e de fontes distintas**, preservando espaço para exclusões justificadas.
+- **Meta de Coleta**: Por padrão, **5 observações de preço diretamente válidas e de fontes distintas**, preservando espaço para exclusões justificadas. Se o usuário pedir explicitamente outra quantidade de referências, essa cardinalidade substitui a meta padrão para o alvo correspondente; não altera a amostra mínima utilizável nem impõe cutoff de busca.
 - **Amostra Mínima Utilizável**: **3 observações diretamente válidas**. Com 3 ou 4, o relatório explicita a limitação; não se trata de afirmar um quórum legal universal.
 - **Referencial da Pesquisa**: Entendimento confirmado e revisionado da necessidade, sintetizado de texto livre, TR, conjunto de documentos de planejamento e esclarecimentos do usuário.
 
