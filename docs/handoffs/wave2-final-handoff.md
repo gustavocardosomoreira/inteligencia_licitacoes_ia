@@ -1,8 +1,9 @@
 # Maestro — plano e estado atuais
 
 Atualizado: 2026-11-15. Branch: `codex/issue-188-research-resumption`.
-Meta ativa: lifecycle técnico concluído; próxima etapa é medir efetividade da pesquisa
-contra o padrão ouro antes de encerrar a #188.
+Meta ativa: lifecycle técnico concluído; duas causas estruturais de efetividade foram
+corrigidas localmente. Próxima etapa é validar a pesquisa real em DEV contra o padrão
+ouro antes de encerrar a #188.
 
 ## Escopo aprovado
 
@@ -37,6 +38,17 @@ indiscriminada dos adaptadores de compatibilidade.
   sínteses rejeitadas não satisfizeram a obrigação; a síntese seguinte foi aceita;
   raiz + seis filhos terminaram `completed`; resposta raiz durável foi reidratada
   pelo backend após a desconexão. Aceite técnico do lifecycle concluído.
+- Correções locais de efetividade em 2026-11-15: `target_direct_observations=5` voltou
+  a ser apenas meta de coleta e não corta a população estatística; Findings que
+  dependem de comparabilidade agora rejeitam assessments de `reference_target_key`
+  diferentes. Nenhuma regra de cutoff, ordem de ferramentas ou seleção automática de
+  fontes foi adicionada ao Maestro.
+- O harness orienta respostas multi-item a registrar cada conclusão comparativa ou
+  estatística como achado separado do respectivo alvo, sem restringir a apresentação
+  final do Maestro. O caso complementar foi coberto: mistura de alvos no mesmo achado
+  é rejeitada, enquanto achados separados de alvos distintos coexistem normalmente.
+- TDD/regressão dessas correções: suíte dirigida 138/138 e suíte backend completa
+  `1590 passed, 11 skipped`. Ainda não houve push/deploy desta alteração.
 
 ## Ambiente e próximo aceite
 
