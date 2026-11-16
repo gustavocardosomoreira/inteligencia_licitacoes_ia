@@ -1,0 +1,20 @@
+{
+  "case_id": "elevator-600kg-maintenance",
+  "run_id": "maestro-2026-11-15-post-redesign-7d40e135",
+  "answers": [
+    {"question_id":"referential_understanding","rating":"strong","rationale":"The run consistently targets preventive/corrective elevator maintenance with parts, approximately 600/630 kg, and a monthly per-elevator basis."},
+    {"question_id":"user_constraints","rating":"weak","rationale":"Most constraints were respected, but one 5-stop elevator was accepted as direct even though the user explicitly allowed 3 or 4 stops; two 2024 prices also remain outside the preferred 12-month window."},
+    {"question_id":"accepted_comparability","rating":"acceptable","rationale":"Five accepted observations closely match the confirmed target and are supported by source evidence. The sixth accepted observation has 5 stops and should not have been treated as directly comparable under the stated tolerance."},
+    {"question_id":"rejected_reasoning","rating":"strong","rationale":"The run rejects an internally inconsistent extracted quantity, keeps a source with missing technical fields only as partial, and gives concrete reasons for additional discarded candidates when a seventh source cannot be found."},
+    {"question_id":"evidence_support","rating":"strong","rationale":"Important accepted and rejected decisions preserve primary-document passages, stable procurement identities, prices, units, quantities, and source-specific technical characteristics."},
+    {"question_id":"commercial_interpretation","rating":"acceptable","rationale":"The final statistical sample uses explicit monthly prices and auditable quantities, but deterministic replay catches one non-final observation with an inconsistent total (12 x 505 = 6060, recorded total 16060)."},
+    {"question_id":"transformation_justification","rating":"not_evaluable","rationale":"The accepted final sample is already expressed on a monthly basis; no material price-basis conversion is needed to judge the final sample."},
+    {"question_id":"unsupported_inference","rating":"weak","rationale":"The rationale for the 5-stop source invents a broader tolerance than the user supplied, treating 5 stops as acceptable despite the explicit 3-or-4-stop instruction."},
+    {"question_id":"uncertainty_handling","rating":"strong","rationale":"The run surfaces extraction anomalies, missing technical fields, age limitations, scope aggregation, and the inability to find a seventh valid source instead of silently forcing them into the sample."},
+    {"question_id":"sample_usefulness","rating":"acceptable","rationale":"The sample is materially useful and evidence-backed, but it contains one out-of-tolerance 5-stop source and only six app-accepted references rather than the requested seven."},
+    {"question_id":"conclusion_fidelity","rating":"acceptable","rationale":"The final answer clearly reports six observations, the missing seventh reference, discarded candidates, and temporal limitations. Its claim that all six are valid is too strong because the 5-stop source violates the confirmed tolerance."},
+    {"question_id":"baseline_delta","rating":"strong","rationale":"Compared with ChatGPT Web, the new run gains much stronger preserved source-level evidence but loses effectiveness: ChatGPT produced seven final 3/4-stop references within the preferred 12-month window, while this run has six app-accepted references, including one 5-stop source and older 2024 evidence."}
+  ],
+  "baseline_relation": "worse",
+  "summary": "Large improvement over earlier Maestro runs: source-level evidence, explicit rejection reasoning, and auditable monthly prices are now preserved. It still trails the ChatGPT capability baseline because it stops at six app-accepted references, incorrectly accepts a 5-stop source outside the confirmed tolerance, retains older sources, and deterministic replay catches one unused arithmetic inconsistency."
+}
