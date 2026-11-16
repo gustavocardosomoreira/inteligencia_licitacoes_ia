@@ -343,10 +343,14 @@ export function WorkspacePage() {
         >
           {capability === 'benchmarking' ? (
             <div className="workspace-rail-stack">
-              {/* IMPLEMENTATION HANDOFF: pending Benchmarking questions/queries ledger and published answer surface. Reference: docs/architecture/benchmarking_question_mvp.md, Workspace page (left Questions rail + Research Artifact), and docs/roadmap/ux_master_plan.md Benchmarking workspace prototype page. Remove this comment when the Benchmarking backend question/query integration is connected. */}
-              <p className="workspace-rail-empty">
-                Nenhuma pergunta de Benchmarking está disponível nesta versão.
-              </p>
+              <WorkspaceResearchPanel
+                key={`${currentWorkspace.id}:${currentWorkspace.active_referential_revision || ''}`}
+                workspace={currentWorkspace}
+                browserQuery={browserQuery}
+              />
+              {/* #100 still owns the investigation ledger and published answers.
+                  The initial question above is confirmed input, not an analysis result.
+                  See docs/architecture/benchmarking_question_mvp.md. */}
               <button
                 type="button"
                 className="workspace-rail-action"
@@ -375,8 +379,12 @@ export function WorkspacePage() {
         <div className="workspace-content">
           {capability === 'benchmarking' && activeCapabilityUi.readerOpen && (
             <section className="workspace-benchmark-reader" data-testid="benchmark-reader">
-              <h3>Leitor de pergunta</h3>
-              <p>Nenhuma pergunta ou resposta publicada está disponível nesta versão.</p>
+              <h3>Base confirmada do Benchmarking</h3>
+              <WorkspaceResearchPanel
+                key={`${currentWorkspace.id}:${currentWorkspace.active_referential_revision || ''}:reader`}
+                workspace={currentWorkspace}
+              />
+              <p>Respostas e evidências publicadas ainda não estão disponíveis nesta versão.</p>
             </section>
           )}
           {!isPanelsCollapsed && (

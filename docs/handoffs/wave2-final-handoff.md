@@ -62,3 +62,7 @@ superseded.
   before publishing `main`. Existing production deployments/data remain untouched.
 
 Railway production remains immutable. OpenAI models remain prohibited inside Maestro.
+
+## UX #172 / Research Referential #189 — 2026-11-16
+
+#172 is closed after user acceptance of appearance, motion and Maestro UX, and a live DEV T10 mode-switch/reopen check in the existing cleaning Workspace. Mode switching is direct; it does not require initial capability confirmation. #189 tracks consultation/editing and successor revisions of the Research Referential separately. The confirmed Benchmarking object/initial question display from e31fd08 is reapplied selectively on current main, preserving later item-description behavior; no Home, runtime or evidence changes. The old ux-integration-172 remote branch was deleted after proving ancestry; issue-172-ux-finalization remains preserved.
