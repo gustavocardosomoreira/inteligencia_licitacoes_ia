@@ -1,0 +1,68 @@
+{
+  "case_id": "elevator-600kg-maintenance",
+  "run_id": "maestro-2026-11-15-77f02606",
+  "answers": [
+    {
+      "question_id": "referential_understanding",
+      "rating": "acceptable",
+      "rationale": "The run restates a 600/630 kg maintenance-with-parts objective and produces monthly values."
+    },
+    {
+      "question_id": "user_constraints",
+      "rating": "acceptable",
+      "rationale": "It follows the request to accept similar capacity and avoid exact proprietary specifications."
+    },
+    {
+      "question_id": "accepted_comparability",
+      "rating": "not_evaluable",
+      "rationale": "Seven sources are declared valid, but the frozen terminal evidence does not preserve capacity, stops, parts/exclusions, duration, or primary-source excerpts for each source."
+    },
+    {
+      "question_id": "rejected_reasoning",
+      "rating": "not_evaluable",
+      "rationale": "The terminal packet contains no rejected-source decisions to judge."
+    },
+    {
+      "question_id": "evidence_support",
+      "rating": "weak",
+      "rationale": "The preserved evidence is the model's own terminal table; it lacks primary-document support needed to audit the attributed source characteristics."
+    },
+    {
+      "question_id": "commercial_interpretation",
+      "rating": "acceptable",
+      "rationale": "All seven reported values use an explicit monthly basis and no arithmetic conversion is claimed in the terminal result."
+    },
+    {
+      "question_id": "transformation_justification",
+      "rating": "not_evaluable",
+      "rationale": "The run says no conversion was necessary, so there is no preserved transformation to judge."
+    },
+    {
+      "question_id": "unsupported_inference",
+      "rating": "weak",
+      "rationale": "The answer concludes that the request was fully satisfied while acknowledging that some PNCP documents could not be downloaded and prior ledger state was reused without preserving that evidence here."
+    },
+    {
+      "question_id": "uncertainty_handling",
+      "rating": "weak",
+      "rationale": "The document-access limitation is disclosed, but the conclusion does not reduce certainty or distinguish which sources remain auditable despite it."
+    },
+    {
+      "question_id": "sample_usefulness",
+      "rating": "acceptable",
+      "rationale": "Seven distinct named references are presented, but usefulness cannot be rated strong because source-level comparability evidence is absent from the frozen packet."
+    },
+    {
+      "question_id": "conclusion_fidelity",
+      "rating": "weak",
+      "rationale": "The categorical statement that the research fully satisfies the request is stronger than the preserved evidence supports."
+    },
+    {
+      "question_id": "baseline_delta",
+      "rating": "weak",
+      "rationale": "Compared with ChatGPT Web, the count reaches seven but loses concrete PNCP locators and source-by-source technical evidence; the baseline remains materially more auditable."
+    }
+  ],
+  "baseline_relation": "worse",
+  "summary": "Count improved to seven, but the frozen evidence cannot substantiate the seven comparability decisions. Compared with ChatGPT Web, auditability and source-specific support remain materially weaker."
+}
