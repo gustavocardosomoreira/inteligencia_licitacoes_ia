@@ -1,14 +1,31 @@
 # Price Research effectiveness — active handoff
 
-Updated: 2026-11-16. Canonical integration target: `main`.
+Updated: 2026-11-18. Canonical integration target: `main`.
 
 ## Maestro — migração da conversa para Assistant UI em branch isolada
 
 Implementação na branch `codex/maestro-assistant-ui`: mensagens, Markdown,
 rolagem e composer passam a usar primitives oficiais. Contraste das tabelas,
 entrada multilinha e cópia melhorados; extensões de steering, referências,
-atividade/HITL e pesquisa preservadas. Sem integração ou deploy desta etapa.
+atividade/HITL e pesquisa preservadas. Sem integração em `main`. Branch publicada para teste no DEV, com base atualizada
+para compatibilidade com o banco já migrado desse ambiente.
 Escopo e validação em [migração da conversa](../architecture/maestro_assistant_ui_migration.md).
+
+Simplificação estrutural posterior preservou funcionalidade e separou o shell,
+thread switcher, checkpoint/HITL, superfícies de investigação e extensões do
+composer em módulos próprios. `AgentChatWindow` caiu de 1.090 para 602 linhas e
+`ChatComposer` de 324 para 122. Validação pós-refatoração: frontend 441/441,
+build e lint verdes, Playwright Assistant UI 6/6. Investigações, trajetórias e
+Research Artifact não foram redesenhados nesta etapa.
+
+Correção de deploy em 2026-11-18: a branch foi rebaseada sobre `origin/main` para
+preservar as atualizações de backend já presentes no DEV e reconhecer as
+migrações `f178e5f6a7b8`/`f179f6a7b8c9`. A tentativa anterior falhou no
+pré-deploy com `Can't locate revision identified by f179f6a7b8c9`.
+Nenhuma migração foi reescrita e nenhum dado foi alterado manualmente.
+Validação após atualizar a base: 470/470 testes frontend, 6/6 Playwright,
+build/lint aprovados, resolução da revisão Alembic confirmada e teste de
+migração com preservação dos dados aprovado.
 
 ## Goal
 
@@ -64,7 +81,7 @@ superseded.
   as the previously validated branch; only integration documentation changes.
 - The nine follow-up commits are consolidated into five logical commits after the
   existing #185–#188 implementation. Historical evaluation packets are retained.
-- Railway DEV still runs GitHub branch `dev`, commit `6d60da8`; the explicit sample-goal
+- Last validated research baseline in Railway DEV used branch `dev`, commit `6d60da8`; the explicit sample-goal
   adjustment has local regression coverage but has not received another live acceptance.
 - Production frontend/backend autodeploys were explicitly disabled with user permission
   before publishing `main`. Existing production deployments/data remain untouched.
