@@ -10,6 +10,7 @@ export function ReportModal() {
     setReportModalOpen,
     isFetchingReportPreview,
     reportPreviewData,
+    reportPreviewError,
     fetchReportPreview,
     exportReport
   } = useWorkspaceStore();
@@ -79,15 +80,9 @@ export function ReportModal() {
     setIsExporting(false);
   };
 
-  const stats = reportPreviewData?.estatisticas || {
-    quantidade_amostras: 0,
-    media: 0,
-    mediana: 0,
-    percentil_25: 0,
-    percentil_75: 0,
-    desvio_padrao: 0,
-    referencia_recomendada: 0
-  };
+  const stats = reportPreviewData?.estatisticas;
+  const hasReportData = Number(stats?.quantidade_amostras) > 0;
+  const canExport = hasReportData && selectedIds.length > 0 && !isExporting;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-sm p-4 overflow-y-auto report-modal-overlay">
@@ -130,7 +125,7 @@ export function ReportModal() {
               <div className="p-8 text-center bg-slate-50 rounded-xl border border-slate-200 text-slate-500 animate-pulse">
                 Calculando estatísticas e sintetizando dados da amostra...
               </div>
-            ) : (
+            ) : hasReportData ? (
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 report-stats-grid">
                 <div className="bg-teal-50 border border-teal-200 rounded-xl p-3 text-center">
                   <div className="text-xs text-teal-700 font-semibold uppercase">Amostras Válidas</div>
@@ -157,6 +152,16 @@ export function ReportModal() {
                     R$ {stats.percentil_25?.toLocaleString('pt-BR', { minimumFractionDigits: 0 })} — R$ {stats.percentil_75?.toLocaleString('pt-BR', { minimumFractionDigits: 0 })}
                   </div>
                 </div>
+              </div>
+            ) : (
+              <div className="report-unavailable" role="status">
+                <div className="report-unavailable-title">Relatório Art. 23 indisponível</div>
+                <p>
+                  {reportPreviewError || 'A Pesquisa de Preços ainda não possui evidências admitidas para gerar este relatório.'}
+                </p>
+                <p className="report-unavailable-hint">
+                  Conclua a coleta e a avaliação das observações de preço para habilitar as estatísticas e os arquivos de exportação.
+                </p>
               </div>
             )}
 
@@ -190,11 +195,11 @@ export function ReportModal() {
               </div>
             </div>
 
-            <div className="mt-3 bg-slate-50 p-4 rounded-xl border border-slate-200 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+            <div className="mt-3 bg-slate-50 p-4 rounded-xl border border-slate-200 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 report-quantity-row">
               <label htmlFor="report-research-quantity" className="text-xs font-bold text-slate-700 uppercase">
                 Quantidade requerida da pesquisa
               </label>
-              <div className="flex items-center gap-3">
+              <div className="flex items-center gap-3 report-quantity-controls">
                 <input
                   id="report-research-quantity"
                   type="number"
@@ -294,7 +299,7 @@ export function ReportModal() {
           </div>
 
           {/* Prévia da Síntese Executiva / Parecer */}
-          {reportPreviewData && (
+          {hasReportData && (
             <div className="space-y-3">
               <div>
                 <h4 className="text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">
@@ -341,7 +346,7 @@ export function ReportModal() {
 
           <div className="flex flex-wrap items-center gap-2 report-modal-actions">
             <button
-              disabled={isExporting || selectedIds.length === 0}
+              disabled={!canExport}
               onClick={() => handleExport('json')}
               className="px-3 py-2 text-xs font-bold text-slate-700 bg-white border border-slate-300 rounded-xl hover:bg-slate-100 disabled:opacity-50 transition-colors flex items-center gap-1.5"
             >
@@ -349,7 +354,7 @@ export function ReportModal() {
             </button>
 
             <button
-              disabled={isExporting || selectedIds.length === 0}
+              disabled={!canExport}
               onClick={() => handleExport('pdf')}
               className="px-3 py-2 text-xs font-bold text-red-700 bg-red-50 border border-red-200 rounded-xl hover:bg-red-100 disabled:opacity-50 transition-colors flex items-center gap-1.5"
             >
@@ -357,7 +362,7 @@ export function ReportModal() {
             </button>
 
             <button
-              disabled={isExporting || selectedIds.length === 0}
+              disabled={!canExport}
               onClick={() => handleExport('excel')}
               className="px-4 py-2 text-xs font-bold text-white bg-emerald-700 hover:bg-emerald-800 rounded-xl shadow-sm disabled:opacity-50 transition-colors flex items-center gap-2"
             >

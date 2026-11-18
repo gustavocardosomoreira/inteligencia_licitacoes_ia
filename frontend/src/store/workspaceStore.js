@@ -150,8 +150,12 @@ export const useWorkspaceStore = create((set, get) => ({
   isReportModalOpen: false,
   isFetchingReportPreview: false,
   reportPreviewData: null,
+  reportPreviewError: null,
 
-  setReportModalOpen: (open) => set({ isReportModalOpen: open }),
+  setReportModalOpen: (open) => set({
+    isReportModalOpen: open,
+    ...(open ? { reportPreviewData: null, reportPreviewError: null } : {}),
+  }),
   toggleCandidateExpansion: (candidateId) => set(state => ({
     expandedCandidateId: state.expandedCandidateId === candidateId ? null : candidateId,
   })),
@@ -171,6 +175,10 @@ export const useWorkspaceStore = create((set, get) => ({
       selectedCandidateDetail: null,
       isPreviewOpen: false,
       expandedCandidateId: null,
+      isReportModalOpen: false,
+      isFetchingReportPreview: false,
+      reportPreviewData: null,
+      reportPreviewError: null,
       threads: [{ id: 'default', title: 'Conversa Principal', createdAt: Date.now(), messages: [], thoughts: [], activity: [], sdkConversationId: null }],
       activeThreadId: 'default',
       conversationsLoadedForWorkspace: null,
@@ -758,7 +766,11 @@ export const useWorkspaceStore = create((set, get) => ({
     const ws = get().currentWorkspace;
     if (!ws) return null;
 
-    set({ isFetchingReportPreview: true });
+    set({
+      isFetchingReportPreview: true,
+      reportPreviewData: null,
+      reportPreviewError: null,
+    });
     try {
       const res = await fetch(`${API_BASE}/workspace/${ws.id}/relatorio/preview`, {
         method: 'POST',
@@ -772,15 +784,32 @@ export const useWorkspaceStore = create((set, get) => ({
       });
 
       if (!res.ok) {
-        throw new Error(`Erro ao gerar prévia do relatório: ${res.statusText}`);
+        let detail = '';
+        try {
+          const errorPayload = await res.json();
+          detail = typeof errorPayload?.detail === 'string' ? errorPayload.detail : '';
+        } catch {
+          // Some API failures have no JSON body. Keep the fallback message below.
+        }
+        throw new Error(detail || `Não foi possível gerar a prévia do relatório (${res.status}).`);
       }
 
       const data = await res.json();
-      set({ reportPreviewData: data, isFetchingReportPreview: false });
+      set({
+        reportPreviewData: data,
+        reportPreviewError: null,
+        isFetchingReportPreview: false,
+      });
       return data;
     } catch (err) {
       console.error('Erro no preview do relatório:', err);
-      set({ isFetchingReportPreview: false });
+      set({
+        reportPreviewData: null,
+        reportPreviewError: err instanceof Error
+          ? err.message
+          : 'Não foi possível gerar a prévia do relatório.',
+        isFetchingReportPreview: false,
+      });
       return null;
     }
   },
