@@ -6,7 +6,7 @@ import { BatchControls } from '../components/BatchControls';
 import { AgentChatWindow } from '../components/AgentChatWindow';
 import { CandidateQueue } from '../components/CandidateQueue';
 import { ReportModal } from '../components/ReportModal';
-import { Archive, FileText, MoreHorizontal, RefreshCw, SlidersHorizontal, Sparkles, X } from 'lucide-react';
+import { Archive, MoreHorizontal, RefreshCw, Sparkles, X } from 'lucide-react';
 import { WorkspaceRail } from '../components/workspace-shell/WorkspaceRail';
 import { WorkspaceStatisticsPanel } from '../components/workspace-shell/WorkspaceStatisticsPanel';
 import { WorkspaceResearchPanel } from '../components/workspace-shell/WorkspaceResearchPanel';
@@ -255,22 +255,11 @@ export function WorkspacePage() {
                 type="button"
                 role="menuitem"
                 onClick={() => {
-                  setIsPanelsCollapsed((collapsed) => !collapsed);
-                  closeActionsMenu({ restoreFocus: true });
-                }}
-              >
-                <SlidersHorizontal size={13} aria-hidden="true" />
-                {isPanelsCollapsed ? 'Mostrar filtros' : 'Ocultar filtros'}
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
                   loadWorkspace(currentWorkspace.id);
                   closeActionsMenu({ restoreFocus: true });
                 }}
               >
-                <RefreshCw size={13} aria-hidden="true" /> Atualizar fila
+                <RefreshCw size={13} aria-hidden="true" /> Recarregar dados do workspace
               </button>
               <button
                 type="button"
@@ -287,23 +276,15 @@ export function WorkspacePage() {
               >
                 <Sparkles size={13} aria-hidden="true" /> Análise profunda
               </button>
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setReportModalOpen(true);
-                  closeActionsMenu({ restoreFocus: true });
-                }}
-              >
-                <FileText size={13} aria-hidden="true" /> Relatório Art. 23
-              </button>
-              <div className="workspace-actions-separator" role="separator" />
+              {(browserView === 'editais' || capability === 'benchmarking') && (
+                <div className="workspace-actions-separator" role="separator" />
+              )}
               {browserView === 'editais' && (
                 <button type="button" role="menuitem" disabled={isDownloadingZip} onClick={() => {
                   downloadAllFilesZip();
                   closeActionsMenu({ restoreFocus: true });
                 }}>
-                  <Archive size={13} aria-hidden="true" /> {isDownloadingZip ? 'Baixando…' : 'Baixar Anexos ZIP'}
+                  <Archive size={13} aria-hidden="true" /> {isDownloadingZip ? 'Baixando…' : 'Baixar todos os anexos do Workspace (ZIP)'}
                 </button>
               )}
               {capability === 'benchmarking' && (

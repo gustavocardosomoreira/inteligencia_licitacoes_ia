@@ -8,9 +8,12 @@ import { useWorkspaceStore } from '../store/workspaceStore';
 vi.mock('../components/CriteriaPanel', () => ({ CriteriaPanel: () => null }));
 vi.mock('../components/BatchControls', () => ({ BatchControls: () => null }));
 vi.mock('../components/CandidateQueue', () => ({
-  CandidateQueue: ({ toolbarActions, onVisibleCandidateIdsChange }) => (
+  CandidateQueue: ({ toolbarActions, filtersOpen, onToggleFilters, onVisibleCandidateIdsChange }) => (
     <div data-testid="candidate-queue-mock">
       {toolbarActions}Fila
+      <button type="button" aria-label="Abrir filtros" aria-expanded={filtersOpen} onClick={onToggleFilters}>
+        Filtros
+      </button>
       <button
         type="button"
         data-testid="candidate-queue-visible-two"
@@ -95,9 +98,9 @@ describe('Workspace chat layout preference', () => {
     trigger.focus();
     openWorkspaceActions();
 
-    const first = screen.getByRole('menuitem', { name: 'Mostrar filtros' });
-    const second = screen.getByRole('menuitem', { name: 'Atualizar fila' });
-    const last = screen.getByRole('menuitem', { name: 'Baixar Anexos ZIP' });
+    const first = screen.getByRole('menuitem', { name: 'Recarregar dados do workspace' });
+    const second = screen.getByRole('menuitem', { name: 'Análise profunda' });
+    const last = screen.getByRole('menuitem', { name: 'Baixar todos os anexos do Workspace (ZIP)' });
     expect(document.activeElement).toBe(first);
 
     fireEvent.keyDown(first, { key: 'ArrowDown' });
@@ -118,8 +121,7 @@ describe('Workspace chat layout preference', () => {
   it('opens and dismisses filters without adding another toolbar row', () => {
     render(<WorkspacePage />);
     const queue = screen.getByTestId('candidate-queue-mock');
-    openWorkspaceActions();
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Mostrar filtros' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Abrir filtros' }));
     const filters = screen.getByRole('region', { name: 'Filtros do Workspace' });
     expect(filters.classList.contains('workspace-filter-popover')).toBe(true);
     expect(screen.getByTestId('candidate-queue-mock')).toBe(queue);
@@ -195,10 +197,12 @@ describe('Workspace chat layout preference', () => {
     expect(screen.queryByRole('button', { name: 'Overlay Drawer' })).toBeNull();
     openWorkspaceActions();
 
-    expect(screen.getByRole('menuitem', { name: 'Mostrar filtros' })).toBeDefined();
-    expect(screen.getByRole('menuitem', { name: 'Atualizar fila' })).toBeDefined();
+    expect(screen.getByRole('menuitem', { name: 'Recarregar dados do workspace' })).toBeDefined();
     expect(screen.getByRole('menuitem', { name: 'Análise profunda' })).toBeDefined();
-    expect(screen.getByRole('menuitem', { name: 'Relatório Art. 23' })).toBeDefined();
+    expect(screen.queryByRole('menuitem', { name: 'Mostrar filtros' })).toBeNull();
+    expect(screen.queryByRole('menuitem', { name: 'Relatório Art. 23' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Abrir filtros' })).toBeDefined();
+    expect(screen.getByRole('button', { name: 'Relatório Art. 23' })).toBeDefined();
     expect(screen.queryByRole('menuitemradio')).toBeNull();
 
     fireEvent.keyDown(document, { key: 'Escape' });
