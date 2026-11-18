@@ -1,182 +1,22 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useWorkspaceStore } from '../store/workspaceStore';
 import { useMaestroRuntimeAdapter } from '../adapters/MaestroRuntimeAdapter';
-import { AssistantRuntimeProvider } from '@assistant-ui/react';
-import ReactMarkdown from 'react-markdown';
-import remarkGfm from 'remark-gfm';
+import { AssistantRuntimeProvider, ThreadPrimitive } from '@assistant-ui/react';
+import { MaestroConversation } from './MaestroConversation';
 import ChatComposer from './ChatComposer';
-import CitationBadge from './CitationBadge';
-import { GroupedReasoning } from './ReasoningAccordion';
 import { DesktopPanelResizeHandle } from './DesktopPanelResizeHandle';
 import { MobilePanelResizeHandle } from './MobilePanelResizeHandle';
 import { InvestigationIndexPanel, ResearchArtifactPanel, TrajectoryInspectorPanel } from './InvestigationPanels';
 import { useDesktopPanelBounds } from './desktopPanelBounds';
 import { useDialogFocusTrap } from '../hooks/useDialogFocusTrap';
 import {
-  Send, Loader2, Sparkles,
+  Loader2, Sparkles,
   CheckCircle2, AlertCircle,
   X, Minimize2,
   HelpCircle, Pencil, Trash2, Check, Search
 } from 'lucide-react';
 import '../styles/reasoning.css';
 import styles from './AgentChatWindow.module.css';
-
-/**
- * Helper to extract string text from message content structures.
- */
-function extractMessageText(content) {
-  if (typeof content === 'string') return content;
-  if (!content) return '';
-  if (Array.isArray(content)) {
-    return content
-      .filter((part) => part.type === 'text')
-      .map((part) => part.text || '')
-      .join('\n');
-  }
-  if (content.text) return content.text;
-  return String(content);
-}
-
-function reasoningThoughtsForAssistantMessage(message) {
-  if (message?.role !== 'assistant' || !Array.isArray(message.content)) return [];
-  const turnId = message.metadata?.custom?.turn_id || message.metadata?.turn_id || message.turn_id;
-  return message.content
-    .filter((part) => part?.type === 'reasoning' && typeof part.reasoning === 'string' && part.reasoning.trim())
-    .map((part, index) => ({
-      id: `${message.id || 'assistant'}-reasoning-${index}`,
-      text: part.reasoning,
-      turn_id: turnId,
-    }));
-}
-
-/**
- * Returns only the persisted activity that is explicitly attributable to an
- * assistant message.  Activity must never be assigned by message position:
- * an earlier assistant answer may legitimately have no turn/activity at all.
- */
-export function activityForAssistantMessage(messages, message, activity) {
-  if (message?.role !== 'assistant' || !Array.isArray(activity)) return [];
-
-  const turnId = message.metadata?.custom?.turn_id || message.metadata?.turn_id;
-  if (turnId) return activity.filter((item) => item?.turn_id === turnId
-    || (item?.parent_turn_id === turnId
-      && item.trajectory_kind === 'child'
-      && item.trajectory_attribution === 'verified'));
-
-  const assistantMessages = (Array.isArray(messages) ? messages : [])
-    .filter((entry) => entry?.role === 'assistant');
-  return assistantMessages.length === 1 && assistantMessages[0]?.id === message.id
-    ? activity
-    : [];
-}
-
-/**
- * Message Markdown renderer supporting clean tables via remarkGfm and ReactMarkdown.
- */
-function MessageMarkdown({ content }) {
-  let text = extractMessageText(content);
-
-  // Transform [document.pdf] into a citation link to be parsed by ReactMarkdown.
-  // Avoid replacing existing markdown links [text](url).
-  text = text.replace(/\[([^\]]+)\](?!\()/g, (match, p1) => {
-    if (/(\.pdf|ata|termo|art|p\.|edital|candidato|doc|lei|decreto)/i.test(p1) || p1.length < 40) {
-      return `[${p1}](citation://${encodeURIComponent(p1)})`;
-    }
-    return match;
-  });
-
-  return (
-    <div style={{ wordBreak: 'break-word', overflowWrap: 'break-word', fontSize: '12px', lineHeight: '1.45' }}>
-      <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
-        components={{
-          a: ({ node, href, children, ...props }) => {
-            if (href && href.startsWith('citation://')) {
-              const citation = decodeURIComponent(href.replace('citation://', ''));
-              return <CitationBadge citation={citation} onClick={(c) => {
-                const match = c.match(/candidato:(\S+)/i);
-                if (match) {
-                  useWorkspaceStore.getState().setSelectedCandidateDetail(match[1]);
-                } else {
-                  console.log('Abrir citação:', c);
-                }
-              }} />;
-            }
-            return <a href={href} style={{ color: '#38bdf8', textDecoration: 'underline' }} target="_blank" rel="noopener noreferrer" {...props}>{children}</a>;
-          },
-          table: ({ node, ...props }) => (
-            <div
-              style={{
-                overflowX: 'auto',
-                margin: '8px 0',
-                borderRadius: '6px',
-                border: '1px solid var(--color-border)',
-                maxWidth: '100%'
-              }}
-            >
-              <table
-                style={{
-                  width: '100%',
-                  borderCollapse: 'collapse',
-                  fontSize: '11px',
-                  textAlign: 'left'
-                }}
-                {...props}
-              />
-            </div>
-          ),
-          thead: ({ node, ...props }) => (
-            <thead style={{ backgroundColor: 'rgba(255, 255, 255, 0.08)', borderBottom: '1px solid var(--color-border)' }} {...props} />
-          ),
-          th: ({ node, ...props }) => (
-            <th style={{ padding: '6px 10px', fontWeight: '600', color: 'var(--color-text)' }} {...props} />
-          ),
-          td: ({ node, ...props }) => (
-            <td style={{ padding: '6px 10px', borderBottom: '1px solid rgba(255, 255, 255, 0.05)', color: 'var(--color-text)' }} {...props} />
-          ),
-          p: ({ node, ...props }) => <p style={{ margin: '4px 0' }} {...props} />,
-          ul: ({ node, ...props }) => <ul style={{ margin: '4px 0', paddingLeft: '18px' }} {...props} />,
-          ol: ({ node, ...props }) => <ol style={{ margin: '4px 0', paddingLeft: '18px' }} {...props} />,
-          code: ({ node, inline, className, children, ...props }) => {
-            if (inline) {
-              return (
-                <code
-                  style={{
-                    backgroundColor: 'rgba(255, 255, 255, 0.1)',
-                    padding: '1px 5px',
-                    borderRadius: '4px',
-                    fontFamily: 'var(--font-mono)',
-                    fontSize: '11px'
-                  }}
-                  {...props}
-                >
-                  {children}
-                </code>
-              );
-            }
-            return (
-              <pre
-                style={{
-                  backgroundColor: 'rgba(0, 0, 0, 0.3)',
-                  padding: '8px 12px',
-                  borderRadius: '6px',
-                  overflowX: 'auto',
-                  fontFamily: 'var(--font-mono)',
-                  fontSize: '11px',
-                  margin: '6px 0'
-                }}
-              >
-                <code {...props}>{children}</code>
-              </pre>
-            );
-          }
-        }}
-      >
-        {text}
-      </ReactMarkdown>
-    </div>
-  );
-}
 
 /**
  * AGY 2.0 Question Modal Dialog (Rendered on top of chat for HITL decisions).
@@ -585,7 +425,6 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
     runtime,
     messages,
     activity,
-    thoughts,
     turns,
     isRunning,
     sendError,
@@ -789,9 +628,6 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
     setIsDragging(false);
   };
 
-  const messagesEndRef = useRef(null);
-  const followLatestRef = useRef(true);
-  const readingThreadRef = useRef(activeThreadId);
 
   useEffect(() => {
     const handleResize = () => {
@@ -831,21 +667,6 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [artifactInvestigationId, inspectingSubagent, isInvestigationIndexOpen, isQuestionModalOpen, isMinimized, panelVisible]);
-
-  const scrollToBottom = () => {
-    if (typeof messagesEndRef.current?.scrollIntoView === 'function') {
-      const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-      messagesEndRef.current.scrollIntoView({ behavior: reduceMotion ? 'auto' : 'smooth' });
-    }
-  };
-
-  useEffect(() => {
-    if (readingThreadRef.current !== activeThreadId) {
-      readingThreadRef.current = activeThreadId;
-      followLatestRef.current = true;
-    }
-    if (panelVisible && followLatestRef.current) scrollToBottom();
-  }, [messages, thoughts, analysisStatus, activeThreadId, panelVisible]);
 
   const isDrawer = layoutMode === 'drawer' && !isMobile;
   if (!currentWorkspace) return null;
@@ -991,7 +812,7 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
         onKeyDown={(event) => {
           if (!isMobile || event.key !== 'Tab' || isQuestionModalOpen) return;
           const focusable = [...panelRef.current.querySelectorAll('*')]
-            .filter((element) => element.matches('button:not(:disabled), input:not(:disabled), a[href], [tabindex="0"]')
+            .filter((element) => element.matches('button:not(:disabled), input:not(:disabled), textarea:not(:disabled), a[href], [tabindex="0"]')
               && !element.closest('[inert]'));
           const first = focusable[0];
           const last = focusable.at(-1);
@@ -1062,7 +883,7 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
           onClose={closeQuestionModal}
           onAction={handleHitlAction}
         />
-        <div className={styles.content} inert={isQuestionModalOpen && panelVisible}>
+        <ThreadPrimitive.Root className={styles.content} inert={isQuestionModalOpen && panelVisible}>
         {/* Mobile Top Drag Handle Bar with Swipe-down Gesture */}
         {isMobile && (
           <div
@@ -1251,16 +1072,9 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
             onOpenArtifact={(investigationId) => setArtifactInvestigationId(investigationId)}
           />
         ) : (
-          <div
-            role="log"
-            aria-live="polite"
-            className="maestro-message-feed"
-            onScroll={(event) => {
-              const feed = event.currentTarget;
-              followLatestRef.current = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 48;
-            }}
-            style={{ flex: 1, overflowY: 'auto', overflowX: 'hidden', padding: '12px 14px', display: 'flex', flexDirection: 'column', gap: '10px' }}
-          >
+          <MaestroConversation key={activeThreadId} messages={messages} activity={activity} turns={turns || []}
+            showThinking={showThinking} isRunning={isRunning} activeStreamTurnId={activeStreamTurnId}
+            onInspectSubagent={setInspectingSubagent}>
           {analysisStatus === 'erro' && analysisMessage && (
             <div
               role="alert"
@@ -1281,120 +1095,6 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
               <span>{analysisMessage}</span>
             </div>
           )}
-          {(() => {
-            const activityAssigned = new Set();
-            return (
-              <>
-                {messages.map((msg) => {
-                  let msgActivity = [];
-                  let msgTurn = null;
-                  let msgReasoningThoughts = [];
-                  const hasVisibleMessage = msg.role !== 'assistant'
-                    || extractMessageText(msg.content).trim().length > 0;
-
-                  if (msg.role === 'assistant') {
-                    msgActivity = activityForAssistantMessage(messages, msg, activity);
-                    msgReasoningThoughts = reasoningThoughtsForAssistantMessage(msg);
-                    msgActivity.forEach(a => activityAssigned.add(a.id));
-
-                    const turnId = msg.metadata?.custom?.turn_id || msg.metadata?.turn_id || msg.turn_id;
-                    if (turnId && Array.isArray(turns)) {
-                      msgTurn = turns.find(t => t.id === turnId) || null;
-                    }
-                  }
-
-                  return (
-                    <React.Fragment key={msg.id}>
-                      {msg.role === 'assistant' && (msgActivity.length > 0 || msgReasoningThoughts.length > 0) && (
-                        <GroupedReasoning
-                          activity={msgActivity}
-                          turn={msgTurn}
-                          showReasoning={showThinking}
-                          thoughts={msgReasoningThoughts}
-                          isStreaming={isRunning && Boolean(activeStreamTurnId) && msgTurn?.id === activeStreamTurnId}
-                          onInspectSubagent={setInspectingSubagent}
-                        />
-                      )}
-                      {hasVisibleMessage && (
-                        <div
-                          data-testid="chat-message"
-                          data-message-role={msg.role}
-                          data-message-id={msg.id}
-                          data-message-kind={msg.id === 'welcome' ? 'welcome' : 'conversation'}
-                          data-turn-id={msg.metadata?.custom?.turn_id || msg.metadata?.turn_id || msg.turn_id || undefined}
-                          data-message-status={msg.status?.type || msg.status || 'complete'}
-                          style={{
-                            display: 'flex',
-                            flexDirection: 'column',
-                            alignItems: msg.role === 'user' ? 'flex-end' : 'flex-start',
-                            animation: 'message-slide-in 0.25s ease-out'
-                          }}
-                        >
-                          <div
-                            className="maestro-message-bubble"
-                            style={{
-                              maxWidth: '88%',
-                              backgroundColor: msg.role === 'user' ? '#0284c7' : 'rgba(255, 255, 255, 0.07)',
-                              color: '#ffffff',
-                              padding: '8px 12px',
-                              borderRadius: msg.role === 'user' ? '12px 12px 2px 12px' : '12px 12px 12px 2px',
-                              border: msg.role === 'user' ? 'none' : '1px solid rgba(255, 255, 255, 0.09)',
-                              fontSize: '12px',
-                              lineHeight: '1.45',
-                              boxShadow: '0 2px 8px rgba(0,0,0,0.2)'
-                            }}
-                          >
-                            <MessageMarkdown content={msg.content} />
-                          </div>
-                        </div>
-                      )}
-                    </React.Fragment>
-                  );
-                })}
-
-                {/* Leftover / Streaming Activity */}
-                {(() => {
-                  const leftoverActivity = Array.isArray(activity)
-                    ? activity.filter(a => !activityAssigned.has(a.id))
-                    : [];
-
-                  // Removemos o fallback de "thoughts legacy" de acordo com os limites da spec
-
-
-                  // Agrupe as atividades restantes por turn_id para evitar mesclar turnos órfãos distintos
-                  if (leftoverActivity.length > 0) {
-                    const activityByTurn = new Map();
-                    leftoverActivity.forEach(a => {
-                      const tId = a.turn_id || 'unknown';
-                      if (!activityByTurn.has(tId)) activityByTurn.set(tId, []);
-                      activityByTurn.get(tId).push(a);
-                    });
-
-                    return Array.from(activityByTurn.entries()).map(([tId, actGroup]) => {
-                      const leftoverTurn = tId !== 'unknown' && Array.isArray(turns)
-                        ? turns.find(t => t.id === tId) || null
-                        : null;
-
-                      return (
-                        <GroupedReasoning
-                          key={`leftover-${tId}`}
-                          activity={actGroup}
-                          turn={leftoverTurn}
-                          showReasoning={showThinking}
-                          thoughts={[]}
-                          isStreaming={isRunning && Boolean(activeStreamTurnId) && tId !== 'unknown' && tId === activeStreamTurnId}
-                          onInspectSubagent={setInspectingSubagent}
-                        />
-                      );
-                    });
-                  }
-
-                  return null;
-                })()}
-              </>
-            );
-          })()}
-
           {/* AGY 2.0 Question Trigger Pill inside stream if checkpoint active */}
           {analysisStatus === 'checkpoint' && (
             <div style={{ padding: '10px 12px', backgroundColor: 'rgba(234, 179, 8, 0.12)', border: '1px solid rgba(234, 179, 8, 0.35)', borderRadius: '8px', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
@@ -1442,8 +1142,7 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
             </div>
           )}
 
-            <div ref={messagesEndRef} />
-          </div>
+          </MaestroConversation>
         )}
 
         {/* Input Composer */}
@@ -1452,7 +1151,7 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
           isRunning={isRunning}
           draftRef={draftRef}
         />
-        </div>
+        </ThreadPrimitive.Root>
       </div>
       )}
     </AssistantRuntimeProvider>

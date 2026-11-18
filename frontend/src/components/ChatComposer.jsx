@@ -1,5 +1,6 @@
 import React, { useState, useRef, useEffect, useMemo } from 'react';
-import { Send, Loader2 } from 'lucide-react';
+import { Send } from 'lucide-react';
+import { ComposerPrimitive, useAuiState, useComposerRuntime } from '@assistant-ui/react';
 import { useWorkspaceStore } from '../store/workspaceStore';
 
 const SKILLS = [
@@ -21,16 +22,19 @@ const SKILLS = [
 export default function ChatComposer({ handleSendMessage, isRunning, draftRef }) {
   const searchBrowserReferences = useWorkspaceStore(state => state.searchBrowserReferences);
 
-  const [draft, setDraftState] = useState(() => draftRef?.current || '');
-  const setDraft = (nextDraft) => {
-    setDraftState(nextDraft);
-    if (draftRef) draftRef.current = nextDraft;
-  };
+  const composer = useComposerRuntime();
+  const draft = useAuiState((s) => s.composer.text);
+  const setDraft = (text) => composer.setText(text);
+  useEffect(() => {
+    if (draftRef?.current && !composer.getState().text) composer.setText(draftRef.current);
+  }, [composer, draftRef]);
+  useEffect(() => {
+    if (draftRef) draftRef.current = draft;
+  }, [draft, draftRef]);
   const [showPopover, setShowPopover] = useState(false);
   const [popoverType, setPopoverType] = useState(null); // 'candidates' or 'skills'
   const [filterText, setFilterText] = useState('');
   const [selectedIndex, setSelectedIndex] = useState(0);
-  const [isFocused, setIsFocused] = useState(false);
   const [referenceSuggestions, setReferenceSuggestions] = useState([]);
   const [selectedReferences, setSelectedReferences] = useState([]);
 
@@ -82,7 +86,14 @@ export default function ChatComposer({ handleSendMessage, isRunning, draftRef })
   }, [popoverType, filterText, referenceSuggestions]);
 
   const handleKeyDown = (e) => {
-    if (!showPopover || filteredItems.length === 0) return;
+    if (!showPopover || filteredItems.length === 0) {
+      // Maestro accepts immediate steering while the native composer is busy.
+      if (isRunning && e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+        e.preventDefault();
+        e.currentTarget.closest('form')?.requestSubmit();
+      }
+      return;
+    }
     
     if (e.key === 'ArrowDown') {
       e.preventDefault();
@@ -96,6 +107,7 @@ export default function ChatComposer({ handleSendMessage, isRunning, draftRef })
         applyCompletion(filteredItems[selectedIndex]);
       }
     } else if (e.key === 'Escape') {
+      e.preventDefault();
       setShowPopover(false);
     }
   };
@@ -148,7 +160,12 @@ export default function ChatComposer({ handleSendMessage, isRunning, draftRef })
     ? `autocomplete-opt-${popoverType}-${itemIdentity(filteredItems[selectedIndex])}`
     : undefined;
 
+  const usesMaestroTransport = isRunning || selectedReferences.length > 0;
+
   const handleSubmit = (event) => {
+    // Ordinary sends use the library lifecycle. Canonical references and
+    // instructions during a run retain the Maestro transport contract.
+    if (!usesMaestroTransport) return;
     event.preventDefault();
     const referenceText = selectedReferences.map((reference) => {
       if (!reference.ataPncpId) return reference.reference;
@@ -169,6 +186,8 @@ export default function ChatComposer({ handleSendMessage, isRunning, draftRef })
     setDraft('');
     setSelectedReferences([]);
   };
+
+  const SendButton = usesMaestroTransport ? 'button' : ComposerPrimitive.Send;
 
   return (
     <div className="maestro-composer" style={{ position: 'relative' }}>
@@ -268,7 +287,7 @@ export default function ChatComposer({ handleSendMessage, isRunning, draftRef })
         </div>
       )}
 
-      <form
+      <ComposerPrimitive.Root
         onSubmit={handleSubmit}
         className="maestro-composer-form"
         style={{
@@ -280,28 +299,28 @@ export default function ChatComposer({ handleSendMessage, isRunning, draftRef })
           flexShrink: 0
         }}
       >
-        <input
+        <ComposerPrimitive.Input
           data-testid="chat-composer-input"
           className="maestro-composer-input"
           ref={inputRef}
-          type="text"
           role="combobox"
           aria-autocomplete="list"
           aria-expanded={showPopover}
           aria-controls="autocomplete-listbox"
           aria-activedescendant={activeDescendantId}
-          value={draft}
-          onChange={(e) => setDraft(e.target.value)}
           onKeyDown={handleKeyDown}
-          onFocus={() => setIsFocused(true)}
-          onBlur={() => setIsFocused(false)}
+          cancelOnEscape={false}
+          unstable_focusOnRunStart={false}
+          unstable_focusOnScrollToBottom={false}
+          unstable_focusOnThreadSwitched={false}
+          rows={1}
+          maxRows={6}
           placeholder="Digite sua instrução para o Agente Maestro... (@ ou /)"
           style={{
             flex: 1,
             padding: '7px 12px',
-            fontSize: '12px',
-            border: isFocused ? '1px solid #38bdf8' : '1px solid rgba(255, 255, 255, 0.12)',
-            boxShadow: isFocused ? '0 0 0 2px rgba(56, 189, 248, 0.25)' : 'none',
+            fontSize: '14px',
+            border: '1px solid #64748b',
             borderRadius: '8px',
             backgroundColor: 'rgba(255, 255, 255, 0.05)',
             color: '#ffffff',
@@ -309,17 +328,18 @@ export default function ChatComposer({ handleSendMessage, isRunning, draftRef })
             transition: 'border-color 0.15s ease, box-shadow 0.15s ease'
           }}
         />
-        <button
+        <SendButton
           data-testid="chat-send"
-          type="submit"
+          {...(usesMaestroTransport ? { type: "submit" } : {})}
           disabled={!draft.trim() && selectedReferences.length === 0}
           className="codex-pill-btn interactive-btn"
           aria-label="Enviar mensagem ao Maestro"
-          style={{ padding: '7px 14px', fontSize: '12px', backgroundColor: '#0284c7', color: '#ffffff', border: 'none' }}
+          style={{ padding: '7px 14px', fontSize: '12px', backgroundColor: 'var(--color-primary)', color: 'var(--color-text-inverse)', border: 'none' }}
         >
-          {isRunning ? <Loader2 size={12} className="animate-spin" /> : <Send size={12} />} Enviar
-        </button>
-      </form>
+          <Send size={14} /> Enviar
+        </SendButton>
+      </ComposerPrimitive.Root>
+      <p className="maestro-composer-hint">{isRunning ? "Envie uma orientação enquanto o Maestro trabalha." : "Enter para enviar · Shift+Enter para nova linha"}</p>
     </div>
   );
 }

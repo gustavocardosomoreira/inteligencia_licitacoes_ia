@@ -2,6 +2,7 @@
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { useExternalStoreRuntime } from '@assistant-ui/react';
 import { WorkspacePage } from './WorkspacePage';
 import { useWorkspaceStore } from '../store/workspaceStore';
 
@@ -22,15 +23,26 @@ vi.mock('../components/CandidateQueue', () => ({
   ),
 }));
 vi.mock('../components/ReportModal', () => ({ ReportModal: () => null }));
-vi.mock('@assistant-ui/react', () => ({
-  AssistantRuntimeProvider: ({ children }) => <>{children}</>,
-}));
-vi.mock('../adapters/MaestroRuntimeAdapter', () => ({
-  useMaestroRuntimeAdapter: () => ({
-    runtime: {}, messages: [], activity: [], thoughts: [], turns: [],
-    isRunning: false, onNewMessage: vi.fn(),
-  }),
-}));
+vi.mock('../adapters/MaestroRuntimeAdapter', async (importOriginal) => {
+  const actual = await importOriginal();
+  const messages = [];
+  const onNewMessage = vi.fn();
+  return {
+    ...actual,
+    useMaestroRuntimeAdapter: () => {
+      const runtime = useExternalStoreRuntime({
+        messages,
+        convertMessage: actual.toAssistantUIMessage,
+        isRunning: false,
+        onNew: (message) => onNewMessage(actual.extractUserText(message)),
+      });
+      return {
+        runtime, messages, activity: [], thoughts: [], turns: [],
+        isRunning: false, onNewMessage,
+      };
+    },
+  };
+});
 
 function openChat() {
   fireEvent.click(screen.getByTestId('resting-chat-pill'));
@@ -76,7 +88,7 @@ describe('Workspace chat layout preference', () => {
 
   it('closes the Workspace actions menu immediately when reduced motion is enabled', () => {
     const originalMatchMedia = window.matchMedia;
-    window.matchMedia = vi.fn(() => ({ matches: true }));
+    window.matchMedia = vi.fn((query) => ({ ...originalMatchMedia(query), matches: true }));
     try {
       render(<WorkspacePage />);
       openWorkspaceActions();
@@ -271,7 +283,7 @@ describe('Workspace capability shell', () => {
 
   it('switches capability without motion when reduced motion is enabled', async () => {
     const originalMatchMedia = window.matchMedia;
-    window.matchMedia = vi.fn(() => ({ matches: true }));
+    window.matchMedia = vi.fn((query) => ({ ...originalMatchMedia(query), matches: true }));
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
       ok: true,
       json: async () => ({

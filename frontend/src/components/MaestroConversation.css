@@ -1,0 +1,63 @@
+.maestro-transcript {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  color: var(--color-border);
+  background: var(--color-text);
+}
+.maestro-message-feed {
+  flex: 1;
+  min-width: 0;
+  overflow: auto;
+  padding: 20px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  scrollbar-gutter: stable;
+}
+.maestro-message { min-width: 0; display: flex; flex-direction: column; align-items: flex-start; }
+.maestro-message-bubble { min-width: 0; max-width: 100%; color: var(--color-border); }
+.maestro-message[data-message-role='user'] { align-items: flex-end; }
+.maestro-message[data-message-role='user'] .maestro-message-bubble {
+  max-width: 90%; padding: 10px 14px; border-radius: 16px 16px 4px 16px; background: var(--color-primary); color: var(--color-text-inverse);
+}
+.maestro-markdown { font-size: 14px; line-height: 1.65; overflow-wrap: anywhere; }
+.maestro-markdown > :first-child { margin-top: 0; }
+.maestro-markdown > :last-child { margin-bottom: 0; }
+.maestro-markdown p { margin: 0 0 12px; }
+.maestro-markdown :is(h1,h2,h3,h4) { font-size: 1.1em; line-height: 1.4; margin: 20px 0 10px; color: var(--color-surface-subtle); }
+.maestro-markdown :is(ul,ol) { padding-left: 22px; margin: 10px 0; }
+.maestro-markdown li + li { margin-top: 4px; }
+.maestro-markdown a { color: var(--color-info-border); text-decoration: underline; text-underline-offset: 3px; }
+.maestro-markdown blockquote { margin: 12px 0; border-left: 3px solid var(--color-text-muted); padding-left: 12px; color: var(--color-border); }
+.maestro-markdown hr { border: 0; border-top: 1px solid var(--color-text-muted); margin: 16px 0; }
+.maestro-markdown-table { max-width: 100%; overflow-x: auto; margin: 12px 0; border: 1px solid var(--color-text-muted); border-radius: 8px; }
+.maestro-markdown table { width: 100%; border-collapse: collapse; font-size: 13px; line-height: 1.5; color: inherit; background: var(--color-text); }
+.maestro-markdown :is(th,td) { padding: 10px 12px; border-bottom: 1px solid var(--color-text-secondary); text-align: start; vertical-align: top; color: var(--color-border); min-width: 110px; }
+.maestro-markdown th { color: var(--color-surface-subtle); background: var(--color-primary); font-weight: 600; }
+.maestro-markdown :is(th,td)[style*='text-align: right'] { white-space: nowrap; }
+.maestro-markdown tbody tr:nth-child(even) { background: var(--color-primary-hover); }
+.maestro-markdown tr:last-child td { border-bottom: 0; }
+.maestro-markdown code { font-family: var(--font-mono); font-size: .9em; }
+.maestro-markdown :not(pre) > code { background: var(--color-primary-hover); padding: 2px 5px; border-radius: 4px; }
+.maestro-markdown pre { overflow-x: auto; max-width: 100%; background: var(--color-primary-hover); color: var(--color-border); padding: 14px; border-radius: 8px; margin: 12px 0; }
+.maestro-message-actions { margin-top: 6px; }
+.maestro-copy { display: flex; align-items: center; justify-content: center; width: 36px; height: 36px; color: var(--color-border); background: transparent; border: 1px solid var(--color-text-muted); border-radius: 6px; cursor: pointer; }
+.maestro-copy-done { display: none; }
+.maestro-copy[data-copied] .maestro-copy-idle { display: none; }
+.maestro-copy[data-copied] .maestro-copy-done { display: block; }
+.maestro-scroll-latest { position: absolute; bottom: 10px; left: 50%; translate: -50% 0; display: flex; align-items: center; gap: 6px; padding: 8px 12px; border: 1px solid var(--color-text-muted); border-radius: 20px; background: var(--color-primary-hover); color: var(--color-text-inverse); font-size: 12px; cursor: pointer; box-shadow: 0 2px 8px rgba(0, 0, 0, .35); white-space: nowrap; }
+.maestro-scroll-latest:disabled { display: none; }
+.maestro-composer { background: var(--color-text); color: var(--color-border); }
+.maestro-composer-form { align-items: flex-end; }
+.maestro-composer .maestro-composer-input { resize: none; max-height: 180px; min-height: 44px; line-height: 1.5; font-size: 14px; font-family: inherit; border: 1px solid var(--color-text-muted); }
+.maestro-composer-input::placeholder { color: var(--color-border-hover); opacity: 1; }
+.maestro-composer-input:focus { border-color: var(--color-info-border) !important; box-shadow: 0 0 0 2px rgba(56, 189, 248, .25); }
+.maestro-composer-hint { padding: 0 14px 10px; margin: 0; font-size: 11px; line-height: 1.5; color: var(--color-border); }
+.maestro-composer-form > button { min-height: 44px; }
+.maestro-transcript :where(button, [tabindex]):focus-visible { outline: 2px solid var(--color-info-border); outline-offset: 2px; }
+@media (max-width: 767px) {
+  .maestro-copy { min-width: 44px; min-height: 44px; }
+}

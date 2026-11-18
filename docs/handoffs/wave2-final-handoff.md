@@ -2,6 +2,14 @@
 
 Updated: 2026-11-16. Canonical integration target: `main`.
 
+## Maestro — migração da conversa para Assistant UI em branch isolada
+
+Implementação na branch `codex/maestro-assistant-ui`: mensagens, Markdown,
+rolagem e composer passam a usar primitives oficiais. Contraste das tabelas,
+entrada multilinha e cópia melhorados; extensões de steering, referências,
+atividade/HITL e pesquisa preservadas. Sem integração ou deploy desta etapa.
+Escopo e validação em [migração da conversa](../architecture/maestro_assistant_ui_migration.md).
+
 ## Goal
 
 Build an evaluator that remains independent from the app's live state while giving Codex
