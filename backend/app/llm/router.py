@@ -17,6 +17,7 @@ from litellm.exceptions import Timeout as ProviderTimeout
 
 from app.llm.circuit_breaker import circuit_breaker
 from app.llm.reasoning import displayable_reasoning_parts
+from app.llm.rate_limits import get_rate_limit_config
 
 logger = logging.getLogger(__name__)
 
@@ -106,22 +107,6 @@ def extract_reasoning_deltas(delta: Any) -> List[str]:
     payloads never become user-facing SSE events.
     """
     return displayable_reasoning_parts(delta)
-
-
-def get_rate_limit_config(model_name: str) -> Dict[str, int]:
-    """
-    Retorna a configuração de rate limit (RPM/RPD) para um dado modelo.
-    Realiza match por substring (case-insensitive) contra as chaves definidas em settings.LLM_RATE_LIMITS.
-    Faz fallback para a entrada 'default' se nenhuma chave corresponder.
-    """
-    from app.core.config import settings
-    model_lower = model_name.lower()
-    for key, limits in settings.LLM_RATE_LIMITS.items():
-        if key == "default":
-            continue
-        if key.lower() in model_lower or model_lower in key.lower():
-            return limits
-    return settings.LLM_RATE_LIMITS.get("default", {"RPM": 60, "RPD": 10000})
 
 
 def check_model_rate_limit(model_name: str) -> Tuple[bool, Optional[str], Optional[float]]:

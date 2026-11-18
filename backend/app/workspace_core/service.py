@@ -1050,7 +1050,7 @@ class WorkspaceCoreService:
     def _default_conversation_storage_path(self, workspace_id: str) -> str:
         if self._default_storage_path_provider is not None:
             return self._default_storage_path_provider(workspace_id)
-        from app.services.maestro_agent import default_sdk_storage_path
+        from app.services.agy_storage import default_sdk_storage_path
 
         return default_sdk_storage_path(workspace_id)
 

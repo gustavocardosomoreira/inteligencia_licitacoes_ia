@@ -167,7 +167,7 @@ def test_worker_selection_failure_releases_lifecycle_for_a_later_wake(sessions):
         sleep_fn=lambda _seconds: None,
     )
 
-    first = coordinator.wake(reason="startup")
+    first = coordinator.wake(reason="workspace_opened", active_workspace_id="ws-170")
     assert first.status is HydrationWakeStatus.STARTED
     assert coordinator.wait_for_idle(timeout=2)
     assert coordinator.snapshot().state is HydrationLifecycle.IDLE_DEFERRED
@@ -244,7 +244,7 @@ def test_drain_reconstructs_cache_state_and_completes_every_track(sessions):
         sleep_fn=lambda _seconds: None,
     )
 
-    coordinator.wake(reason="startup")
+    coordinator.wake(reason="workspace_opened", active_workspace_id="ws-170")
 
     assert coordinator.wait_for_idle(timeout=2)
     assert coordinator.snapshot().state is HydrationLifecycle.IDLE_COMPLETE
@@ -425,7 +425,7 @@ def test_repeated_wake_reuses_worker_and_later_wake_starts_new_session(sessions)
         sleep_fn=lambda _seconds: None,
     )
 
-    first = coordinator.wake(reason="startup")
+    first = coordinator.wake(reason="workspace_opened", active_workspace_id="ws-170")
     assert first.status is HydrationWakeStatus.STARTED
     assert transport.started.wait(2)
     repeated = coordinator.wake(reason="candidate_committed")
@@ -550,7 +550,7 @@ def test_failed_resource_is_deferred_once_per_session_and_recovers_later(session
         sleep_fn=lambda _seconds: None,
     )
 
-    first = coordinator.wake(reason="startup")
+    first = coordinator.wake(reason="workspace_opened", active_workspace_id="ws-170")
     assert transport.contrato_started.wait(2)
     repeated = coordinator.wake(reason="workspace_opened")
     assert repeated.session_id == first.session_id
@@ -609,7 +609,7 @@ def test_new_candidate_committed_during_final_empty_check_is_not_lost(sessions):
     assert "ncp-arrived-during-idle" in {ncp for ncp, _key in transport.calls}
 
 
-def test_active_workspace_drains_before_inactive_workspace(sessions):
+def test_active_workspace_does_not_drain_inactive_workspace(sessions):
     _candidate(sessions, "ws-inactive", "ncp-inactive")
     _candidate(sessions, "ws-active", "ncp-active")
     transport = FakeTransport()
@@ -622,8 +622,8 @@ def test_active_workspace_drains_before_inactive_workspace(sessions):
     coordinator.wake(reason="workspace_opened", active_workspace_id="ws-active")
 
     assert coordinator.wait_for_idle(timeout=2)
-    assert [ncp for ncp, _key in transport.calls[:5]] == ["ncp-active"] * 5
-    assert [ncp for ncp, _key in transport.calls[5:]] == ["ncp-inactive"] * 5
+    assert [ncp for ncp, _key in transport.calls] == ["ncp-active"] * 5
+    assert "ncp-inactive" not in {ncp for ncp, _key in transport.calls}
 
 
 def test_focused_candidate_drains_before_the_workspace_natural_order(sessions):
@@ -860,14 +860,14 @@ def test_exhausted_track_never_blocks_remaining_tracks(
         sleep_fn=lambda _seconds: None,
     )
 
-    coordinator.wake(reason="startup")
+    coordinator.wake(reason="workspace_opened", active_workspace_id="ws-exhausted")
 
     assert coordinator.wait_for_idle(timeout=2)
     assert [key for _ncp, key in transport.calls] == expected_calls
     assert coordinator.snapshot().state is HydrationLifecycle.IDLE_COMPLETE
 
 
-def test_inactive_workspaces_keep_global_recency_order(sessions):
+def test_wake_without_workspace_scope_does_not_scan_historical_workspaces(sessions):
     _candidate(sessions, "ws-older", "ncp-older")
     _candidate(sessions, "ws-newer", "ncp-newer")
     now = datetime.now(timezone.utc)
@@ -886,8 +886,8 @@ def test_inactive_workspaces_keep_global_recency_order(sessions):
         sleep_fn=lambda _seconds: None,
     )
 
-    coordinator.wake(reason="startup")
+    acknowledgement = coordinator.wake(reason="startup")
 
     assert coordinator.wait_for_idle(timeout=2)
-    assert [ncp for ncp, _key in transport.calls[:5]] == ["ncp-newer"] * 5
-    assert [ncp for ncp, _key in transport.calls[5:]] == ["ncp-older"] * 5
+    assert acknowledgement.status is HydrationWakeStatus.IDLE
+    assert transport.calls == []

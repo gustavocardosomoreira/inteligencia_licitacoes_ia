@@ -126,7 +126,7 @@ def test_status_endpoint_projects_public_lifecycle_without_private_state(state):
     }
 
 
-def test_application_startup_real_foreground_path_resumes_background_and_reaches_idle(
+def test_workspace_open_real_foreground_path_resumes_background_and_reaches_idle(
     tmp_path,
     monkeypatch,
 ):
@@ -221,9 +221,9 @@ def test_application_startup_real_foreground_path_resumes_background_and_reaches
     response_box = {}
     try:
         with TestClient(app) as client:
-            assert background_started.wait(timeout=3)
             opened = client.get(f"/api/workspace/{workspace_id}")
             assert opened.status_code == 200
+            assert background_started.wait(timeout=3)
 
             def request_candidate_detail():
                 response_box["response"] = client.get(

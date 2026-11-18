@@ -1,7 +1,7 @@
 import asyncio
 import json
 import logging
-from typing import Literal
+from typing import Any, Literal
 
 from fastapi import (
     APIRouter,
@@ -30,11 +30,6 @@ from app.entry_preparation import (
 )
 from app.entry_preparation.cases import EntryPreparationCaseError, EntryPreparationCases
 from app.entry_preparation.item_table import ItemTableError
-from app.entry_preparation.agent import (
-    EntryPreparationAgent,
-    EntryPreparationAgentError,
-    entry_preparation_agent,
-)
 from app.entry_preparation.confirmation import (
     EntryConfirmationError,
     EntryConfirmationService,
@@ -95,7 +90,9 @@ def get_entry_preparation_store() -> EntryPreparationStore:
     return entry_preparation_store
 
 
-def get_entry_preparation_agent() -> EntryPreparationAgent:
+def get_entry_preparation_agent():
+    from app.entry_preparation.agent import entry_preparation_agent
+
     return entry_preparation_agent
 
 
@@ -398,10 +395,12 @@ async def run_entry_preparation_turn(
     request: EntryPreparationTurnRequest,
     preparation_token: str = Header(alias="X-Preparation-Token"),
     store: EntryPreparationStore = Depends(get_entry_preparation_store),
-    agent: EntryPreparationAgent = Depends(get_entry_preparation_agent),
+    agent: Any = Depends(get_entry_preparation_agent),
     context: ExecutionContext = Depends(get_execution_context),
     policy: AuthorizationPolicy = Depends(get_authorization_policy),
 ):
+    from app.entry_preparation.agent import EntryPreparationAgentError
+
     cases, context = _entry_cases(store, context, policy)
     try:
         claim = cases.claim_turn(

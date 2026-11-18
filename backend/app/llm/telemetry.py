@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import and_, case, func
 
 from app.db.models import LLMCallLog
-from app.llm.router import get_rate_limit_config
+from app.llm.rate_limits import get_rate_limit_config
 
 
 def _naive_utc(value):

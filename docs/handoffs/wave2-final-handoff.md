@@ -1,6 +1,22 @@
 # Price Research effectiveness — active handoff
 
-Updated: 2026-11-15. Branch: `codex/price-research-evals`.
+Updated: 2026-11-18. Active branch: `codex/fix-idle-resources-20261118`.
+
+## Railway DEV idle-resource remediation
+
+- DEV was observed at about 667 MiB RSS, 51 threads, and roughly 28–34% CPU while
+  hydration remained in `draining`.
+- Background hydration is now workspace-scoped. Startup no longer drains historical
+  workspaces, and candidate commits wake only their owning workspace.
+- The global `LLMStatusBar` no longer polls `/api/llm/status` every 12 seconds; it
+  refreshes on mount and user interaction.
+- Heavy AGY/LLM/report/XLSX dependencies are lazy-loaded. A fresh local `main` import
+  dropped from about 332 MiB to about 99 MiB and no longer imports Antigravity,
+  LiteLLM, NumPy, OpenPyXL, or ReportLab.
+- OpenBLAS/OMP/NumExpr worker counts are capped at one in the backend image.
+- Focused validation: 65 scheduler/hydration/import tests, 167 affected backend
+  functional tests, 18 frontend tests, frontend build, and focused frontend lint pass.
+- Next step is DEV-only deployment and direct post-deploy RAM/CPU/log verification.
 
 ## Goal
 

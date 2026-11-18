@@ -7,7 +7,6 @@ import inspect
 import json
 import logging
 import re
-import tempfile
 from dataclasses import asdict
 from importlib.metadata import PackageNotFoundError, version as package_version
 from pathlib import Path
@@ -41,6 +40,13 @@ from app.domain.tools import (
 from app.llm.router import RouterLLM, provider_to_router_config
 from app.llm.router_bridge import RouterLLMBridge
 from app.core.config import settings
+from app.services.agy_storage import (
+    AgentStorageConfigurationError,
+    check_agy_storage_readiness,
+    default_agy_app_data_dir,
+    default_sdk_storage_path,
+    validate_agy_storage_configuration,
+)
 from app.services.workspace_trajectory import (
     normalize_sdk_trajectory_id,
     normalize_trajectory_kind,
@@ -523,81 +529,6 @@ def validate_saved_agent_conversation_id(conversation_id: Optional[str]) -> None
         raise InvalidSavedAgentConversationError(
             "A conversa salva do agente é inválida e não pode ser retomada."
         )
-
-
-class AgentStorageConfigurationError(ValueError):
-    """Production cannot safely resume AGY without shared persistent storage."""
-
-
-def _configured_sdk_storage_root() -> Path:
-    """Resolve the application-owned AGY storage root.
-
-    A PostgreSQL deployment must opt into a mounted volume explicitly.  The
-    local fallback is intentionally available only for SQLite/development,
-    where the process-local directory is an appropriate test default.
-    """
-    configured_root = settings.AGY_STORAGE_DIR
-    if configured_root:
-        root = Path(configured_root).expanduser()
-        if not root.is_absolute():
-            raise AgentStorageConfigurationError(
-                "AGY_STORAGE_DIR deve ser um caminho absoluto para garantir a retomada durável."
-            )
-        return root.resolve()
-
-    database_url = (settings.DATABASE_URL or "").lower()
-    if database_url.startswith(("postgresql://", "postgres://", "postgresql+")):
-        raise AgentStorageConfigurationError(
-            "AGY_STORAGE_DIR deve apontar para um volume persistente compartilhado em produção."
-        )
-    return (Path(__file__).resolve().parents[2] / "storage" / "agy").resolve()
-
-
-def default_sdk_storage_path(workspace_id: str) -> str:
-    """Returns the stable AGY trajectory directory for one workspace."""
-    return str((_configured_sdk_storage_root() / workspace_id).resolve())
-
-
-def default_agy_app_data_dir() -> str:
-    """Return a writable persistent home for the AGY local harness."""
-    return str((_configured_sdk_storage_root() / "_app_data").resolve())
-
-
-def validate_agy_storage_configuration() -> str:
-    """Validate and provision the AGY root before accepting application traffic.
-
-    The write probe is deliberately performed once during startup.  It catches
-    missing Railway volume mounts, file paths, and permission failures before a
-    user starts a conversation that could not be resumed after a restart.
-    """
-    root = _configured_sdk_storage_root()
-    try:
-        root.mkdir(parents=True, exist_ok=True)
-        if not root.is_dir():
-            raise NotADirectoryError(str(root))
-        with tempfile.NamedTemporaryFile(
-            prefix=".agy-storage-check-", dir=root, delete=True
-        ):
-            pass
-    except (OSError, ValueError) as exc:
-        raise AgentStorageConfigurationError(
-            "O armazenamento AGY não está disponível para gravação; "
-            "configure um volume persistente e gravável em AGY_STORAGE_DIR."
-        ) from exc
-    return str(root)
-
-
-def check_agy_storage_readiness() -> str:
-    """Check AGY storage without mutating it, for recurring health probes."""
-    root = _configured_sdk_storage_root()
-    try:
-        if not root.is_dir() or not os.access(root, os.W_OK):
-            raise OSError(str(root))
-    except (OSError, ValueError) as exc:
-        raise AgentStorageConfigurationError(
-            "O armazenamento AGY não está disponível para gravação."
-        ) from exc
-    return str(root)
 
 
 def default_agent_skills_path() -> str:
