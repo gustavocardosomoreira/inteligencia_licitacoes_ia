@@ -7,9 +7,10 @@ import { Layers, Archive, Loader2 } from 'lucide-react';
 export function CandidateQueue() {
   const candidates = useWorkspaceStore((state) => state.candidates);
   const isLoadingCandidates = useWorkspaceStore((state) => state.isLoadingCandidates);
-  const downloadAllFilesZip = useWorkspaceStore((state) => state.downloadAllFilesZip);
+  const downloadSelectedFilesZip = useWorkspaceStore((state) => state.downloadSelectedFilesZip);
   const isDownloadingZip = useWorkspaceStore((state) => state.isDownloadingZip);
   const [textSearch, setTextSearch] = useState('');
+  const [selectedCandidateIds, setSelectedCandidateIds] = useState([]);
   const [highlightedCandidateId, setHighlightedCandidateId] = useState(null);
   const [recentlyAddedCandidateIds, setRecentlyAddedCandidateIds] = useState([]);
   const [recentlyAddedOnly, setRecentlyAddedOnly] = useState(false);
@@ -21,6 +22,14 @@ export function CandidateQueue() {
 
   const handleScroll = (e) => {
     savedScrollTopRef.current = e.currentTarget.scrollTop;
+  };
+
+  const toggleCandidateSelection = (candidateId) => {
+    setSelectedCandidateIds((current) => (
+      current.includes(candidateId)
+        ? current.filter((id) => id !== candidateId)
+        : [...current, candidateId]
+    ));
   };
 
   const filteredCandidates = candidates.filter((c) => {
@@ -195,11 +204,13 @@ export function CandidateQueue() {
         {/* Right: Baixar Anexos ZIP + Live Search Input */}
         <div className="candidate-queue-actions">
           <button
-            onClick={downloadAllFilesZip}
-            disabled={isDownloadingZip}
+            onClick={() => downloadSelectedFilesZip(selectedCandidateIds)}
+            disabled={isDownloadingZip || selectedCandidateIds.length === 0}
             className="codex-pill-btn codex-pill-btn-secondary"
             style={{ padding: '3px 10px', fontSize: '11px', display: 'inline-flex', alignItems: 'center', gap: '4px', fontFamily: "'Raleway', sans-serif", fontWeight: '700' }}
-            title="Baixar e compactar em formato ZIP todos os anexos e editais"
+            title={selectedCandidateIds.length > 0
+              ? `Baixar os ZIPs de ${selectedCandidateIds.length} contratação(ões) selecionada(s)`
+              : 'Selecione ao menos uma contratação para baixar os ZIPs'}
           >
             {isDownloadingZip ? (
               <>
@@ -207,7 +218,7 @@ export function CandidateQueue() {
               </>
             ) : (
               <>
-                <Archive size={11} /> Baixar Anexos ZIP
+                <Archive size={11} /> Baixar ZIPs selecionados ({selectedCandidateIds.length})
               </>
             )}
           </button>
@@ -281,6 +292,8 @@ export function CandidateQueue() {
             >
               <CandidateCard
                 candidate={candidate}
+                isSelected={selectedCandidateIds.includes(candidate.id)}
+                onToggleSelection={toggleCandidateSelection}
                 isHighlighted={
                   String(candidate.id) === String(highlightedCandidateId)
                   || recentlyAddedCandidateIds.some((id) => String(id) === String(candidate.id))

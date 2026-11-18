@@ -248,6 +248,47 @@ def test_download_all_files_zip_endpoint(client, mock_ingestion):
         assert dl_res.headers["content-type"] == "application/zip"
 
 
+def test_download_selected_files_zip_endpoint_deduplicates_candidate_ids(client, tmp_path):
+    payload = {
+        "descricao_necessidade": "Água mineral",
+        "criterios": {"objeto": "água mineral"},
+        "max_pncp_results": 10,
+    }
+    create_res = client.post("/api/workspace", json=payload)
+    ws_id = create_res.json()["id"]
+
+    selected_zip = tmp_path / "selecionadas.zip"
+    selected_zip.write_bytes(b"selected-zip")
+    with patch.object(
+        WorkspaceDocumentDownloadService,
+        "download_selected_files_zip",
+        return_value=(str(selected_zip), "selecionadas.zip"),
+    ) as selected_download:
+        response = client.get(
+            f"/api/workspace/{ws_id}/download-selected-files",
+            params=[("candidate_ids", 1), ("candidate_ids", 2), ("candidate_ids", 1)],
+        )
+
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "application/zip"
+    assert "selecionadas.zip" in response.headers["content-disposition"]
+    assert selected_download.call_args.args[2] == [1, 2]
+
+
+def test_download_selected_files_zip_endpoint_requires_selection(client):
+    payload = {
+        "descricao_necessidade": "Água mineral",
+        "criterios": {"objeto": "água mineral"},
+        "max_pncp_results": 10,
+    }
+    create_res = client.post("/api/workspace", json=payload)
+    ws_id = create_res.json()["id"]
+
+    response = client.get(f"/api/workspace/{ws_id}/download-selected-files")
+
+    assert response.status_code == 422
+
+
 def test_download_candidate_files_zip_endpoint(client, mock_ingestion):
     payload = {
         "descricao_necessidade": "Água mineral",

@@ -1,13 +1,16 @@
 import logging
 import json
 import asyncio
+import os
 import re
 from typing import List, Dict, Any, Optional, AsyncGenerator
 from datetime import datetime
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.orm import Session, sessionmaker
 from sse_starlette.sse import EventSourceResponse
+from starlette.background import BackgroundTask
 
 from app.db.session import get_db
 from app.domain.agent_contract import AgentEventType
@@ -2211,6 +2214,44 @@ def download_all_files_zip(
             "Content-Disposition": f'attachment; filename="{filename}"'
         }
     )
+
+
+@router.get(
+    "/{workspace_id}/download-selected-files",
+    summary="Baixar ZIPs das contratações selecionadas",
+)
+def download_selected_files_zip(
+    workspace_id: str,
+    candidate_ids: List[int] = Query(...),
+    db: Session = Depends(get_db),
+    context: ExecutionContext = Depends(get_execution_context),
+    workspace_cases: WorkspaceLifecycleCases = Depends(get_workspace_cases),
+    downloads: WorkspaceDocumentDownloadService = Depends(get_document_download_service),
+):
+    candidate_ids = list(dict.fromkeys(candidate_ids))
+    if not candidate_ids:
+        raise HTTPException(status_code=400, detail="Selecione ao menos uma contratação")
+    try:
+        if workspace_cases.get(db, context, workspace_id) is None:
+            raise HTTPException(status_code=404, detail="Workspace não encontrado")
+    except AuthorizationDenied as exc:
+        _raise_case_error(exc)
+
+    result = downloads.download_selected_files_zip(db, workspace_id, candidate_ids)
+    if not result:
+        raise HTTPException(
+            status_code=404,
+            detail="Nenhum arquivo encontrado para as contratações selecionadas",
+        )
+
+    zip_path, filename = result
+    return FileResponse(
+        path=zip_path,
+        media_type="application/zip",
+        filename=filename,
+        background=BackgroundTask(os.unlink, zip_path),
+    )
+
 
 @router.get("/{workspace_id}/candidate/{candidate_id}/download-files", summary="Baixar e compactar (ZIP) todos os arquivos anexos de uma contratação")
 def download_candidate_files_zip(

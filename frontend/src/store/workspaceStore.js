@@ -598,6 +598,25 @@ export const useWorkspaceStore = create((set, get) => ({
   })),
 
   isDownloadingZip: false,
+  downloadSelectedFilesZip: (candidateIds) => {
+    const ws = get().currentWorkspace;
+    const ids = Array.isArray(candidateIds)
+      ? [...new Set(candidateIds.filter((id) => id !== null && id !== undefined))]
+      : [];
+    if (!ws || ids.length === 0) return false;
+
+    const params = new URLSearchParams();
+    ids.forEach((id) => params.append('candidate_ids', String(id)));
+    const a = document.createElement('a');
+    a.href = `${API_BASE}/workspace/${ws.id}/download-selected-files?${params.toString()}`;
+    a.target = '_blank';
+    a.rel = 'noopener';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    return true;
+  },
+
   downloadAllFilesZip: async () => {
     const ws = get().currentWorkspace;
     if (!ws) return;

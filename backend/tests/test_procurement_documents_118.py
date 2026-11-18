@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import pytest
 from sqlalchemy import create_engine
@@ -268,6 +269,43 @@ def test_bounded_document_materialization_streams_to_disk_and_stops_at_limit(tmp
 
     assert transport.yielded == 3
     assert not list((tmp_path / "downloads").rglob(".download-*"))
+
+
+def test_unbounded_streaming_materialization_writes_chunks_without_download_buffer(tmp_path):
+    sessions = _sessions(tmp_path)
+
+    class Transport:
+        def __init__(self):
+            self.stream_calls = 0
+
+        def stream(self, _ref):
+            self.stream_calls += 1
+            yield b"%PDF-1.4\n"
+            yield b"streamed-body"
+
+        def download(self, _ref):
+            raise AssertionError("streaming materialization must not use download()")
+
+    transport = Transport()
+    service = ProcurementDocumentService(
+        transport=transport,
+        store=ProcurementDocumentStore(tmp_path / "downloads"),
+    )
+    ref = DocumentRef(
+        numero_controle_pncp=ROOT_NCP,
+        source_entity_id=ATA_A,
+        document_id=19,
+        source=PNCPFileSource.ata,
+        name="ata.pdf",
+        url="https://example.test/ata.pdf",
+    )
+
+    with sessions() as db:
+        path = service.materialize_streaming(db, ref)
+
+    assert path is not None
+    assert Path(path).read_bytes() == b"%PDF-1.4\nstreamed-body"
+    assert transport.stream_calls == 1
 
 
 def test_bounded_document_materialization_reuses_cache_without_streaming(tmp_path):

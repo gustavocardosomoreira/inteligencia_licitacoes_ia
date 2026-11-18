@@ -7,9 +7,15 @@ import { useWorkspaceStore } from '../store/workspaceStore';
 import { CandidateQueue } from './CandidateQueue';
 
 vi.mock('./CandidateCard', () => ({
-  CandidateCard: ({ candidate, isHighlighted }) => (
+  CandidateCard: ({ candidate, isHighlighted, isSelected, onToggleSelection }) => (
     <div data-testid={`candidate-${candidate.id}`} data-highlighted={String(Boolean(isHighlighted))}>
       {candidate.title}
+      <input
+        type="checkbox"
+        aria-label={`Selecionar ${candidate.title}`}
+        checked={isSelected}
+        onChange={() => onToggleSelection(candidate.id)}
+      />
     </div>
   ),
 }));
@@ -27,7 +33,7 @@ describe('Candidate Browser recently-added lens (#150)', () => {
       ],
       isLoadingCandidates: false,
       isDownloadingZip: false,
-      downloadAllFilesZip: vi.fn(),
+      downloadSelectedFilesZip: vi.fn(),
     });
   });
 
@@ -57,5 +63,22 @@ describe('Candidate Browser recently-added lens (#150)', () => {
     expect(screen.getByTestId('candidate-1501')).toBeDefined();
     expect(screen.getByTestId('candidate-1502')).toBeDefined();
     expect(useWorkspaceStore.getState().candidates).toHaveLength(2);
+  });
+
+  it('downloads only the candidates explicitly selected in the browser', () => {
+    const downloadSelectedFilesZip = vi.fn();
+    useWorkspaceStore.setState({ downloadSelectedFilesZip });
+    render(<CandidateQueue />);
+
+    const downloadButton = screen.getByRole('button', { name: /Baixar ZIPs selecionados \(0\)/i });
+    expect(downloadButton.disabled).toBe(true);
+
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Selecionar Notebook histórico' }));
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Selecionar Notebook novo' }));
+
+    const enabledButton = screen.getByRole('button', { name: /Baixar ZIPs selecionados \(2\)/i });
+    expect(enabledButton.disabled).toBe(false);
+    fireEvent.click(enabledButton);
+    expect(downloadSelectedFilesZip).toHaveBeenCalledWith([1501, 1502]);
   });
 });

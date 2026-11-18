@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import os
 import re
+import tempfile
 import time
 import zipfile
 from typing import Optional
@@ -61,6 +62,7 @@ class WorkspaceDocumentDownloadService:
         numero_controle_pncp: str,
         arquivos: list[dict],
         folder: str = "",
+        stream_to_disk: bool = False,
     ) -> int:
         downloaded = 0
         for item in arquivos:
@@ -82,7 +84,12 @@ class WorkspaceDocumentDownloadService:
                 continue
             if db.in_transaction():
                 db.rollback()
-            file_path = self._procurement_documents.materialize(db, ref)
+            materialize = (
+                self._procurement_documents.materialize_streaming
+                if stream_to_disk
+                else self._procurement_documents.materialize
+            )
+            file_path = materialize(db, ref)
             elapsed = time.time() - started_at
             if file_path and os.path.exists(file_path):
                 relative_name = f"{doc_id}_{safe_filename}"
@@ -159,3 +166,83 @@ class WorkspaceDocumentDownloadService:
             return None
         buffer.seek(0)
         return buffer.getvalue(), f"contratacao_{safe_pncp}_arquivos.zip"
+
+    def download_selected_files_zip(
+        self,
+        db: Session,
+        workspace_id: str,
+        candidate_ids: list[int],
+    ) -> Optional[tuple[str, str]]:
+        """Package one candidate ZIP per selection using disk-backed temp files."""
+        if self._workspace_core.get_workspace(db, workspace_id) is None:
+            return None
+
+        unique_ids = list(dict.fromkeys(candidate_ids))
+        if not unique_ids:
+            return None
+
+        outer_tmp = tempfile.NamedTemporaryFile(delete=False, suffix=".zip")
+        outer_path = outer_tmp.name
+        outer_tmp.close()
+        packaged = 0
+        try:
+            # Candidate archives are already compressed. ZIP_STORED keeps the
+            # outer package cheap while archive.write() copies from disk.
+            with zipfile.ZipFile(outer_path, "w", zipfile.ZIP_STORED) as outer_archive:
+                for candidate_id in unique_ids:
+                    candidate = self._workspace_core.get_candidate(
+                        db, workspace_id, candidate_id
+                    )
+                    if candidate is None:
+                        continue
+
+                    numero_controle_pncp = candidate.numero_controle_pncp
+                    arquivos = self._candidate_files(db, candidate)
+                    if not arquivos:
+                        continue
+
+                    inner_tmp = tempfile.NamedTemporaryFile(delete=False, suffix=".zip")
+                    inner_path = inner_tmp.name
+                    inner_tmp.close()
+                    try:
+                        with zipfile.ZipFile(
+                            inner_path, "w", zipfile.ZIP_DEFLATED
+                        ) as candidate_archive:
+                            downloaded = self._add_files(
+                                db,
+                                candidate_archive,
+                                numero_controle_pncp=numero_controle_pncp,
+                                arquivos=arquivos,
+                                stream_to_disk=True,
+                            )
+                        if downloaded == 0:
+                            continue
+
+                        safe_pncp = self._safe_name(
+                            numero_controle_pncp, fallback=str(candidate_id)
+                        )
+                        filename = f"contratacao_{safe_pncp}_arquivos.zip"
+                        outer_archive.write(
+                            inner_path,
+                            arcname=f"{candidate_id}_{filename}",
+                        )
+                        packaged += 1
+                    finally:
+                        try:
+                            os.unlink(inner_path)
+                        except FileNotFoundError:
+                            pass
+
+            if packaged == 0:
+                os.unlink(outer_path)
+                return None
+            return (
+                outer_path,
+                f"workspace_{workspace_id[:8]}_contratacoes_selecionadas.zip",
+            )
+        except Exception:
+            try:
+                os.unlink(outer_path)
+            except FileNotFoundError:
+                pass
+            raise

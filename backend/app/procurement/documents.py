@@ -144,9 +144,9 @@ class ProcurementDocumentStore:
         ref: DocumentRef,
         chunks: Iterable[bytes],
         *,
-        max_bytes: int,
+        max_bytes: Optional[int] = None,
     ) -> Optional[str]:
-        if max_bytes < 1:
+        if max_bytes is not None and max_bytes < 1:
             raise ValueError("max_bytes must be positive")
         self._storage_dir.mkdir(parents=True, exist_ok=True)
         staged_path: Optional[Path] = None
@@ -164,7 +164,7 @@ class ProcurementDocumentStore:
                     if not chunk:
                         continue
                     total += len(chunk)
-                    if total > max_bytes:
+                    if max_bytes is not None and total > max_bytes:
                         raise DocumentSizeLimitExceeded(
                             f"document exceeds byte limit ({max_bytes})"
                         )
@@ -203,6 +203,26 @@ class ProcurementDocumentService:
         if not content:
             return None
         return self._store.persist(db, ref, content)
+
+    def materialize_streaming(self, db: Session, ref: DocumentRef) -> Optional[str]:
+        """Materialize a remote document to disk without buffering its full body."""
+        cached = self._store.cached_path(db, ref)
+        if cached:
+            return cached
+
+        def remote_chunks():
+            chunks = iter(self._transport.stream(ref))
+            while True:
+                if db.in_transaction():
+                    raise RuntimeError(
+                        "streaming remote document materialization requires an idle caller transaction"
+                    )
+                try:
+                    yield next(chunks)
+                except StopIteration:
+                    return
+
+        return self._store.persist_stream(db, ref, remote_chunks())
 
     def cached_path(self, db: Session, ref: DocumentRef) -> Optional[str]:
         return self._store.cached_path(db, ref)

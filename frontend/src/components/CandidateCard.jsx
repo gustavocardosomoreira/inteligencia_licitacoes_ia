@@ -17,7 +17,13 @@ function formatDateOnly(isoString) {
   return isoString;
 }
 
-export function CandidateCard({ candidate, isHighlighted = false, variant = 'B' }) {
+export function CandidateCard({
+  candidate,
+  isHighlighted = false,
+  variant = 'B',
+  isSelected = false,
+  onToggleSelection = null,
+}) {
   const [isDeepAnalysisExpanded, setIsDeepAnalysisExpanded] = useState(false);
   const [isUpdatingDisposition, setIsUpdatingDisposition] = useState(false);
 
@@ -182,7 +188,21 @@ export function CandidateCard({ candidate, isHighlighted = false, variant = 'B' 
         {/* Left Column: Authentic PNCP 5-Line Schema */}
         <div className="candidate-card-copy" style={{ minWidth: 0 }}>
           {/* Line 1 (L1): Title / Edital Number */}
-          <div style={{ marginBottom: '4px' }}>
+          <div style={{ marginBottom: '4px', display: 'flex', alignItems: 'flex-start', gap: '8px' }}>
+            {onToggleSelection && (
+              <label
+                onClick={(event) => event.stopPropagation()}
+                title="Selecionar contratação para download"
+                style={{ display: 'inline-flex', alignItems: 'center', paddingTop: '3px', cursor: 'pointer' }}
+              >
+                <input
+                  type="checkbox"
+                  checked={isSelected}
+                  onChange={() => onToggleSelection(candidate.id)}
+                  aria-label={`Selecionar contratação ${titleText} para download`}
+                />
+              </label>
+            )}
             <a
               href="#"
               onClick={(e) => {
