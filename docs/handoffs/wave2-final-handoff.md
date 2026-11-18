@@ -16,7 +16,11 @@ Updated: 2026-11-18. Active branch: `codex/fix-idle-resources-20261118`.
 - OpenBLAS/OMP/NumExpr worker counts are capped at one in the backend image.
 - Focused validation: 65 scheduler/hydration/import tests, 167 affected backend
   functional tests, 18 frontend tests, frontend build, and focused frontend lint pass.
-- Next step is DEV-only deployment and direct post-deploy RAM/CPU/log verification.
+- DEV deployment verified on 2026-11-18. Backend deployment `60d6a599-f815-4409-9e41-051d108b8bf6`
+  and frontend deployment `3090f767-78e2-42f6-8119-9cfd32435ae6` succeeded.
+- Post-deploy backend idle measurement: about 111 MiB RSS/HWM, 2 threads, and 0.30% CPU
+  over 10 seconds. `/health` is OK, hydration reports `idle_complete`, and no
+  `/api/llm/status` requests were observed in the following five-minute HTTP-log window.
 
 ## Goal
 
