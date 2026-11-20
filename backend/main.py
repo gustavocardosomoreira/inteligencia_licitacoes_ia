@@ -70,6 +70,7 @@ def startup_event():
             reconciled_turns,
         )
     if os.environ.get("E2E_TEST_MODE", "").strip().lower() not in {"1", "true", "yes", "on"}:
+        scheduler.wake(reason="startup")
         initial_discovery_waker.wake_pending()
 
 # Registra os endpoints no app

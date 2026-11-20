@@ -828,9 +828,11 @@ class WorkspaceCoreService:
         active_workspace_id: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
         """Return immutable scheduler candidates in the established queue order."""
-        base = db.query(WorkspaceCandidate).filter(
-            WorkspaceCandidate.merged_into_candidate_id.is_(None)
-        )
+        base = db.query(
+            WorkspaceCandidate.id,
+            WorkspaceCandidate.workspace_id,
+            WorkspaceCandidate.numero_controle_pncp,
+        ).filter(WorkspaceCandidate.merged_into_candidate_id.is_(None))
         if active_workspace_id:
             active = (
                 base.filter(WorkspaceCandidate.workspace_id == active_workspace_id)
@@ -845,9 +847,8 @@ class WorkspaceCoreService:
             # fallback when the active workspace has no eligible candidates.
             return self._background_candidate_payloads(db, active)
         rows = (
-            db.query(WorkspaceCandidate)
+            base
             .join(Workspace, WorkspaceCandidate.workspace_id == Workspace.id)
-            .filter(WorkspaceCandidate.merged_into_candidate_id.is_(None))
             .order_by(
                 Workspace.updated_at.desc(),
                 WorkspaceCandidate.es_rank.asc().nullslast(),
@@ -860,26 +861,29 @@ class WorkspaceCoreService:
     def _background_candidate_payloads(
         self,
         db: Session,
-        candidates: Sequence[WorkspaceCandidate],
+        candidates: Sequence[Any],
     ) -> List[Dict[str, Any]]:
         candidate_ids = [candidate.id for candidate in candidates]
         rich_edital_ids: set[int] = set()
         if candidate_ids:
-            occurrences = (
-                db.query(
-                    CandidateDiscoveryOccurrence.candidate_id,
-                    CandidateDiscoveryOccurrence.payload_json,
+            for offset in range(0, len(candidate_ids), 256):
+                occurrences = (
+                    db.query(
+                        CandidateDiscoveryOccurrence.candidate_id,
+                        CandidateDiscoveryOccurrence.payload_json,
+                    )
+                    .filter(
+                        CandidateDiscoveryOccurrence.candidate_id.in_(
+                            candidate_ids[offset : offset + 256]
+                        ),
+                        CandidateDiscoveryOccurrence.source_type == "edital",
+                    )
+                    .all()
                 )
-                .filter(
-                    CandidateDiscoveryOccurrence.candidate_id.in_(candidate_ids),
-                    CandidateDiscoveryOccurrence.source_type == "edital",
-                )
-                .all()
-            )
-            for candidate_id, payload_json in occurrences:
-                payload = self._json_dict(payload_json)
-                if self._EDITAL_SEARCH_SUMMARY_KEYS.issubset(payload):
-                    rich_edital_ids.add(int(candidate_id))
+                for candidate_id, payload_json in occurrences:
+                    payload = self._json_dict(payload_json)
+                    if self._EDITAL_SEARCH_SUMMARY_KEYS.issubset(payload):
+                        rich_edital_ids.add(int(candidate_id))
 
         return [
             self._background_candidate_payload(
@@ -891,7 +895,7 @@ class WorkspaceCoreService:
 
     @staticmethod
     def _background_candidate_payload(
-        candidate: WorkspaceCandidate,
+        candidate: Any,
         *,
         edital_search_summary_complete: bool = False,
     ) -> Dict[str, Any]:

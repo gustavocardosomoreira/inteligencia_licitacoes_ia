@@ -1,7 +1,7 @@
 # Plano de execução para um hidratador mínimo compatível com o aplicativo
 
-Data: 2026-11-20. Estado: planejamento concluído; implementação, protótipos e
-implantação não iniciados nesta etapa. Linguagem ainda não escolhida.
+Data: 2026-11-20. Estado: E0–E4 executadas localmente; integração escolhida é o
+backend Python único otimizado. E5/E6 e qualquer implantação permanecem pendentes.
 
 ## Decisão e escopo
 
@@ -12,7 +12,7 @@ escolher a implementação e decidir a integração. Não reescrever o aplicativ
 O usuário autorizou expressamente que o plano contemple um hidratador implantável
 separadamente da API **se a economia total for comprovada**. Isso é uma exceção
 condicional à forma de implantação do ADR-014, não autorização para criar serviços,
-alterar configuração, implementar ou fazer deploy nesta etapa.
+alterar configuração ou fazer deploy sem passar pelos gates.
 
 Este é o plano canônico de implementação futura. Substitui o sequenciamento da
 [proposta inicial](idle_resources_and_global_hydration_proposal.md), preservando seu
@@ -30,7 +30,42 @@ Decisões fechadas para o planejamento:
 - Tratar linguagem e implantação como decisões por evidência, não como promessa
   de uma quantidade de megabytes.
 - Incluir as abas esquecidas no plano: um runtime menor não elimina tráfego inútil.
-- Terminar esta etapa com documentação; preservar código, dados e Railway atuais.
+- Preservar código, dados e Railway atuais durante a avaliação e integração local.
+
+## Resultado da execução E0–E4
+
+A meta executada nesta rodada foi concluir a caracterização, comparar os núcleos
+mínimos Python/Go, aplicar os gates de arquitetura e integrar localmente a opção
+aprovada, sem deploy.
+
+- **E0:** comportamento global foi restaurado como referência: foco/workspace ativo
+  primeiro, demais workspaces por recência, `wake -> drain -> idle`, sem polling em
+  repouso. O comportamento restrito ao workspace ativo do hotfix deixou de ser o alvo.
+- **E1/E2:** o seletor puro foi extraído para `app.hydration_selection`, sem importar
+  SQLAlchemy, FastAPI ou Pydantic. Python e Go produzem exatamente o mesmo traço no
+  corpus determinístico. Em medições WSL do núcleo puro, Go foi substancialmente menor
+  e mais barato em CPU; isso demonstra vantagem do runtime isolado, não do conjunto.
+- **E3:** a separação foi rejeitada nesta rodada. Não há PostgreSQL 18 local nem
+  adaptação/coordenação completa equivalente nos dois protótipos, portanto G2 e G3
+  não podem ser demonstrados honestamente. Pelo próprio plano, ausência dessa prova
+  mantém o backend único otimizado. Go não entra no caminho de produção.
+- **E4:** o monólito foi otimizado com leitura agrupada, projeção leve derivada do
+  cache, índice de seleção por sessão, consultas leves de candidatos e invalidação por
+  commit/TTL. A migration aditiva `f180a7b8c9d0` introduz os campos derivados, faz
+  backfill em lotes dos envelopes v1 existentes e o writer faz dual-write mantendo
+  fallback para dados legados ou inválidos.
+
+Benchmark local integrado com SQLite e 5.000 candidatos satisfeitos: processo já
+carregado em 104,2 MiB, 115,8 MiB após construir o índice (+11,5 MiB), primeira seleção
+em 1,0625 s de CPU e seleções seguintes em 0,0625/0,0469 s. No caso de 5.000 candidatos
+pendentes, o índice acrescentou 4,2 MiB, a primeira seleção custou 0,5469 s e as 100
+seleções seguintes consumiram 0,0312 s no total (0,312 ms por unidade). Esses números
+servem para comparar o caminho local e comprovar ausência de rescan global por unidade;
+não substituem medição Linux/PostgreSQL/Railway.
+
+A regressão focada terminou com 216 testes passando. A migration foi exercitada em
+upgrade/downgrade SQLite. O corpus Python/Go continuou idêntico. A parte do G5 referente
+a abas esquecidas pertence à E5 e permanece explicitamente pendente.
 
 ## Evidência existente e suas limitações
 

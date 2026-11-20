@@ -6,8 +6,9 @@ Updated: 2026-11-20. Active branch: `codex/fix-idle-resources-20261118`.
 
 - DEV was observed at about 667 MiB RSS, 51 threads, and roughly 28–34% CPU while
   hydration remained in `draining`.
-- Background hydration is now workspace-scoped. Startup no longer drains historical
-  workspaces, and candidate commits wake only their owning workspace.
+- Railway DEV still runs the 2026-11-18 hotfix in which background hydration is
+  workspace-scoped. The local branch described below restores the required global
+  behavior but has **not** been deployed.
 - The global `LLMStatusBar` no longer polls `/api/llm/status` every 12 seconds; it
   refreshes on mount and user interaction.
 - Heavy AGY/LLM/report/XLSX dependencies are lazy-loaded. A fresh local `main` import
@@ -26,12 +27,24 @@ Updated: 2026-11-20. Active branch: `codex/fix-idle-resources-20261118`.
   efficient global selection preserving ADR-003. The revised proposal is saved in
   [idle resources and global hydration](../architecture/idle_resources_and_global_hydration_proposal.md).
   The canonical next-work plan is
-  [minimal hydration runtime](../architecture/minimal_hydrator_execution_plan.md):
-  characterize global behavior, compare lean Python and Go, then select/integrate
-  only if compatibility and total-cost gates pass. The user permits planning a
-  separate deployable under that condition; ADR-014 records the limited exception.
-  Browser inactivity is included. Planning is complete; prototypes, application
-  implementation and any Railway deployment remain unstarted by this task.
+  [minimal hydration runtime](../architecture/minimal_hydrator_execution_plan.md).
+- E0–E4 were executed locally on `codex/fix-idle-resources-20261118`. Python and Go
+  selector prototypes match the same deterministic trace; Go is much smaller for the
+  isolated selector, but G2/G3 were not demonstrated with equivalent PostgreSQL and
+  coordination runtimes. The selected E3 architecture is therefore the optimized
+  single Python backend; no second service is introduced.
+- E4 restores startup/global hydration, preserves active/focused priority, batches
+  cache reads, stores a lightweight derived cache-state projection, uses a per-session
+  selection index, and avoids global DB rescans for every hydration unit. Migration
+  `f180a7b8c9d0` is additive, backfills existing v1 envelopes in batches, and dual-write
+  keeps legacy/invalid-record fallback.
+- Integrated local benchmark, 5,000 satisfied candidates: 104.2 MiB process before
+  index and 115.8 MiB after (+11.5 MiB); first selection 1.0625 CPU-seconds. With
+  5,000 pending candidates, the next 100 in-memory selections used 0.0312 CPU-seconds
+  total (0.312 ms/unit). These are SQLite/local comparison numbers, not Railway cost.
+- Focused E4 regression: 216 tests pass; migration upgrade/downgrade/backfill passes;
+  Python/Go deterministic traces match. E5 remains responsible for forgotten-tab
+  traffic suppression. No Railway deployment was performed for E0–E4.
 
 ## Goal
 

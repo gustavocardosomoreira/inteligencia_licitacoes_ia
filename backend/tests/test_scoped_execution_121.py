@@ -235,7 +235,7 @@ def test_scheduler_denial_uses_scheduler_origin_before_candidate_query():
     assert policy.calls[0][0].workspace_id == "ws-scheduler-121"
 
 
-def test_scheduler_empty_active_scope_does_not_fall_back_globally(database):
+def test_scheduler_global_fallback_requires_separate_authorization(database):
     seed = database()
     seed.add_all(
         [
@@ -273,12 +273,17 @@ def test_scheduler_empty_active_scope_does_not_fall_back_globally(database):
     scheduler.set_active_workspace_id("ws-active-121")
     session = database()
     try:
-        assert scheduler._next_work_item(session) is None
+        with pytest.raises(AuthorizationDenied, match="fallback global negado"):
+            scheduler._next_work_item(session)
     finally:
         session.close()
 
-    assert [call[1]["workspace_id"] for call in policy.calls] == ["ws-active-121"]
+    assert [call[1]["workspace_id"] for call in policy.calls[:2]] == [
+        "ws-active-121",
+        None,
+    ]
     assert policy.calls[0][0].origin is ExecutionOrigin.SCHEDULER
+    assert policy.calls[1][0].origin is ExecutionOrigin.SCHEDULER
     procurement.hydrate.assert_not_called()
 
 

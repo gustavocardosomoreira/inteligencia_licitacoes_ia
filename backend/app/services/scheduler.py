@@ -4,13 +4,19 @@ import logging
 import threading
 import uuid
 from dataclasses import dataclass, replace
+from datetime import datetime
 from enum import Enum
-from fractions import Fraction
 from types import SimpleNamespace
-from typing import Iterable, List, Mapping, Optional, Sequence
+from typing import List, Mapping, Optional, Sequence
 
 from sqlalchemy.orm import Session
 
+from app.hydration_selection import (
+    CandidateSnapshot,
+    ResourceSnapshot,
+    choose_weighted_track,
+    select_workspace,
+)
 from app.db.session import SessionLocal
 from app.procurement import (
     ExecutionClass,
@@ -66,6 +72,14 @@ class _WorkItem:
     focused_priority: bool = False
 
 
+@dataclass(frozen=True)
+class _SelectionIndex:
+    groups: Mapping[str, tuple[CandidateSnapshot, ...]]
+    workspace_order: tuple[str, ...]
+    candidate_generation: int
+    refresh_at: Optional[datetime]
+
+
 _TRACK_RESOURCES: dict[str, tuple[ResourceKind, ...]] = {
     "metadata": (
         ResourceKind.METADATA,
@@ -75,31 +89,7 @@ _TRACK_RESOURCES: dict[str, tuple[ResourceKind, ...]] = {
     "atas": (ResourceKind.ATA_ENTITIES,),
     "contratos": (ResourceKind.CONTRATO_ENTITIES,),
 }
-_TRACK_WEIGHTS = {"metadata": 70, "atas": 15, "contratos": 15}
-_TRACK_TIE_ORDER = {"metadata": 0, "atas": 1, "contratos": 2}
 _SATISFIED_STATES = {ResourceState.FRESH, ResourceState.EMPTY}
-
-
-def choose_weighted_track(
-    coverage: Mapping[str, int],
-    eligible_tracks: Iterable[str],
-) -> str:
-    """Choose the largest 70/15/15 deficit with a stable metadata/ata/contrato tie order."""
-    eligible_set = set(eligible_tracks)
-    eligible = [track for track in _TRACK_RESOURCES if track in eligible_set]
-    if not eligible:
-        raise ValueError("at least one hydration track must be eligible")
-    total_coverage = sum(int(coverage.get(track, 0)) for track in _TRACK_RESOURCES)
-
-    def priority(track: str):
-        target_after_next = Fraction(
-            _TRACK_WEIGHTS[track] * (total_coverage + 1),
-            100,
-        )
-        deficit = target_after_next - int(coverage.get(track, 0))
-        return (-deficit, _TRACK_TIE_ORDER[track])
-
-    return min(eligible, key=priority)
 
 
 class HydrationCoordinator:
@@ -120,12 +110,17 @@ class HydrationCoordinator:
         self._state = HydrationLifecycle.IDLE_COMPLETE
         self._session_id: Optional[str] = None
         self._wake_generation = 0
+        self._candidate_generation = 0
         self._idle_event = threading.Event()
         self._idle_event.set()
         self._stop_event = threading.Event()
         self._deferred_resources: set[tuple[str, int, ResourceKind]] = set()
         self._completed_resources: set[tuple[str, int, ResourceKind]] = set()
         self._yielded_focused_candidates: set[tuple[str, int]] = set()
+        self._excluded_candidates: set[tuple[str, int]] = set()
+        self._active_selection_index: Optional[_SelectionIndex] = None
+        self._active_selection_workspace_id: Optional[str] = None
+        self._global_selection_index: Optional[_SelectionIndex] = None
         self._procurement = procurement_acquisition or get_procurement_acquisition()
         self._sleep = sleep_fn
         self._session_factory = session_factory
@@ -185,8 +180,9 @@ class HydrationCoordinator:
         active_workspace_id: Optional[str] = None,
     ) -> HydrationWakeAcknowledgement:
         """Wake one reconstructible drain session, reusing an active worker."""
-        del reason  # retained for the public seam/correlation added by #171
         with self._lock:
+            if reason == "candidate_committed":
+                self._candidate_generation += 1
             if active_workspace_id is not None:
                 self._active_workspace_id = active_workspace_id
             self._wake_generation += 1
@@ -202,6 +198,10 @@ class HydrationCoordinator:
             self._deferred_resources.clear()
             self._completed_resources.clear()
             self._yielded_focused_candidates.clear()
+            self._excluded_candidates.clear()
+            self._active_selection_index = None
+            self._active_selection_workspace_id = None
+            self._global_selection_index = None
             self._idle_event.clear()
             self._stop_event.clear()
 
@@ -242,6 +242,9 @@ class HydrationCoordinator:
 
                 self._state = HydrationLifecycle.IDLE_COMPLETE
                 self._thread = None
+                self._active_selection_index = None
+                self._active_selection_workspace_id = None
+                self._global_selection_index = None
                 self._idle_event.set()
                 return HydrationWakeAcknowledgement(
                     HydrationWakeStatus.IDLE,
@@ -283,6 +286,9 @@ class HydrationCoordinator:
                         else HydrationLifecycle.IDLE_COMPLETE
                     )
                     self._thread = None
+                    self._active_selection_index = None
+                    self._active_selection_workspace_id = None
+                    self._global_selection_index = None
                     self._idle_event.set()
                     return
         except Exception:
@@ -293,6 +299,9 @@ class HydrationCoordinator:
                     if self._state is HydrationLifecycle.DRAINING:
                         self._state = HydrationLifecycle.IDLE_DEFERRED
                     self._thread = None
+                    self._active_selection_index = None
+                    self._active_selection_workspace_id = None
+                    self._global_selection_index = None
                     self._idle_event.set()
 
     def _has_immediately_eligible_work(self) -> bool:
@@ -332,163 +341,204 @@ class HydrationCoordinator:
             return self.DELAY_STAGE3
 
     def _next_work_item(self, db: Session) -> Optional[_WorkItem]:
-        """Choose one unit only from the workspace that caused the wake."""
+        """Choose from one bounded per-session snapshot, rebuilding only when invalid."""
         active_id, focused_candidate = self._active_scope()
-        if active_id is None:
-            return None
-
-        active_candidates = self._get_candidates_needing_enrichment(db, active_id)
-        if (
-            focused_candidate is not None
-            and focused_candidate[0] == active_id
-            and focused_candidate not in self._yielded_focused_candidates
-        ):
-            focused_id = focused_candidate[1]
-            focused_rows = [
-                candidate
-                for candidate in active_candidates
-                if candidate.id == focused_id
-            ]
-            selected = self._select_for_workspace(db, focused_rows)
+        if active_id is not None:
+            active_index = self._ensure_active_selection_index(db, active_id)
+            active_candidates = active_index.groups.get(active_id, ())
+            if (
+                focused_candidate is not None
+                and focused_candidate[0] == active_id
+                and focused_candidate not in self._yielded_focused_candidates
+            ):
+                focused_id = focused_candidate[1]
+                focused_rows = [
+                    candidate
+                    for candidate in active_candidates
+                    if candidate.candidate_id == focused_id
+                ]
+                selected = self._select_snapshots(focused_rows)
+                if selected is not None:
+                    return replace(selected, focused_priority=True)
+            selected = self._select_snapshots(active_candidates)
             if selected is not None:
-                return replace(selected, focused_priority=True)
-        return self._select_for_workspace(db, active_candidates)
+                return selected
 
-    def _satisfied_in_session(self, candidate, resource, result) -> bool:
+        global_index = self._ensure_global_selection_index(db)
+        for workspace_id in global_index.workspace_order:
+            if workspace_id == active_id:
+                continue
+            selected = self._select_snapshots(
+                global_index.groups.get(workspace_id, ())
+            )
+            if selected is not None:
+                return selected
+        return None
+
+    def _candidate_generation_snapshot(self) -> int:
+        with self._lock:
+            return self._candidate_generation
+
+    def _selection_index_valid(self, index: Optional[_SelectionIndex]) -> bool:
+        if index is None:
+            return False
+        if index.candidate_generation != self._candidate_generation_snapshot():
+            return False
+        return (
+            index.refresh_at is None
+            or self._procurement.selection_now() < index.refresh_at
+        )
+
+    def _ensure_active_selection_index(
+        self,
+        db: Session,
+        workspace_id: str,
+    ) -> _SelectionIndex:
         if (
-            resource is ResourceKind.METADATA
-            and getattr(candidate, "edital_search_summary_complete", False)
-            and result.state is ResourceState.UNATTEMPTED
+            self._active_selection_workspace_id == workspace_id
+            and self._selection_index_valid(self._active_selection_index)
         ):
-            # Current Editais search hits already establish the base summary
-            # used by the browser/navigation path. Keep detail resources eager,
-            # but avoid a redundant first metadata request for that candidate.
-            return True
-        return result.state in _SATISFIED_STATES or (
-            candidate.workspace_id, candidate.id, resource
-        ) in self._completed_resources
+            return self._active_selection_index
+        generation = self._candidate_generation_snapshot()
+        candidates = self._get_candidates_needing_enrichment(db, workspace_id)
+        index = self._build_selection_index(db, candidates, generation)
+        self._active_selection_workspace_id = workspace_id
+        self._active_selection_index = index
+        return index
+
+    def _ensure_global_selection_index(self, db: Session) -> _SelectionIndex:
+        if self._selection_index_valid(self._global_selection_index):
+            return self._global_selection_index
+        generation = self._candidate_generation_snapshot()
+        candidates = self._get_global_candidates(db)
+        index = self._build_selection_index(db, candidates, generation)
+        self._global_selection_index = index
+        return index
+
+    def _build_selection_index(
+        self,
+        db: Session,
+        candidates: Sequence[SimpleNamespace],
+        candidate_generation: int,
+    ) -> _SelectionIndex:
+        if not candidates:
+            return _SelectionIndex({}, (), candidate_generation, None)
+
+        all_resources = tuple(
+            resource
+            for track_resources in _TRACK_RESOURCES.values()
+            for resource in track_resources
+        )
+        batch = self._procurement.read_state_batch(
+            db,
+            (candidate.numero_controle_pncp for candidate in candidates),
+            all_resources,
+        )
+        groups: dict[str, list[CandidateSnapshot]] = {}
+        workspace_order: list[str] = []
+        refresh_at: Optional[datetime] = None
+        positions: dict[str, int] = {}
+        for candidate in candidates:
+            workspace_id = candidate.workspace_id
+            if workspace_id not in groups:
+                groups[workspace_id] = []
+                workspace_order.append(workspace_id)
+                positions[workspace_id] = 0
+            local = batch[candidate.numero_controle_pncp]
+            resources: dict[str, ResourceSnapshot] = {}
+            for resource in all_resources:
+                result = local.get(resource)
+                resources[resource.value] = ResourceSnapshot(
+                    state=result.state.value,
+                    attempted=result.attempted_at is not None,
+                )
+                deadline = self._procurement.selection_refresh_at(result)
+                if deadline is not None and (
+                    refresh_at is None or deadline < refresh_at
+                ):
+                    refresh_at = deadline
+            groups[workspace_id].append(
+                CandidateSnapshot(
+                    workspace_id=workspace_id,
+                    candidate_id=candidate.id,
+                    numero_controle_pncp=candidate.numero_controle_pncp,
+                    position=positions[workspace_id],
+                    edital_search_summary_complete=bool(
+                        getattr(candidate, "edital_search_summary_complete", False)
+                    ),
+                    resources=resources,
+                )
+            )
+            positions[workspace_id] += 1
+        return _SelectionIndex(
+            groups={
+                workspace_id: tuple(rows)
+                for workspace_id, rows in groups.items()
+            },
+            workspace_order=tuple(workspace_order),
+            candidate_generation=candidate_generation,
+            refresh_at=refresh_at,
+        )
 
     def _select_for_workspace(
         self,
         db: Session,
         candidates: Sequence[SimpleNamespace],
     ) -> Optional[_WorkItem]:
+        """Compatibility seam for tests/legacy callers; normal drains use the index."""
         if not candidates:
             return None
+        generation = self._candidate_generation_snapshot()
+        index = self._build_selection_index(db, candidates, generation)
+        workspace_id = candidates[0].workspace_id
+        return self._select_snapshots(index.groups.get(workspace_id, ()))
 
-        coverage = {track: 0 for track in _TRACK_RESOURCES}
-        pending: list[tuple[str, int, SimpleNamespace, tuple[ResourceKind, ...], bool]] = []
-        all_resources = tuple(
-            resource
-            for track_resources in _TRACK_RESOURCES.values()
-            for resource in track_resources
-        )
-        snapshots: list[tuple[int, SimpleNamespace, object]] = []
-
-        for position, candidate in enumerate(candidates):
-            local = self._procurement.local_state(
-                db,
-                candidate.numero_controle_pncp,
-                all_resources,
-            )
-            snapshots.append((position, candidate, local))
-
-        metadata_pending: list[tuple[bool, int, SimpleNamespace]] = []
-        for position, candidate, local in snapshots:
-            result = local.get(ResourceKind.METADATA)
-            deferred_key = (
-                candidate.workspace_id,
-                candidate.id,
-                ResourceKind.METADATA,
-            )
-            if self._satisfied_in_session(candidate, ResourceKind.METADATA, result):
-                self._deferred_resources.discard(deferred_key)
-                continue
-            if deferred_key in self._deferred_resources:
-                continue
-            if result.state in {
-                ResourceState.UNATTEMPTED,
-                ResourceState.STALE,
-                ResourceState.FAILED,
-            }:
-                metadata_pending.append(
-                    (result.attempted_at is not None, position, candidate)
-                )
-
-        if metadata_pending:
-            _attempted, _position, candidate = min(
-                metadata_pending,
-                key=lambda entry: (int(entry[0]), entry[1], entry[2].id),
-            )
-            return _WorkItem(
-                workspace_id=candidate.workspace_id,
-                candidate_id=candidate.id,
-                numero_controle_pncp=candidate.numero_controle_pncp,
-                track="metadata",
-                resources=(ResourceKind.METADATA,),
-            )
-
-        for position, candidate, local in snapshots:
-            for track, track_resources in _TRACK_RESOURCES.items():
-                results = [local.get(resource) for resource in track_resources]
-                if all(self._satisfied_in_session(candidate, resource, result)
-                       for resource, result in zip(track_resources, results)):
-                    coverage[track] += 1
-                    for resource in track_resources:
-                        self._deferred_resources.discard(
-                            (candidate.workspace_id, candidate.id, resource)
-                        )
-                    continue
-
-                eligible: list[ResourceKind] = []
-                for resource, result in zip(track_resources, results):
-                    deferred_key = (candidate.workspace_id, candidate.id, resource)
-                    if self._satisfied_in_session(candidate, resource, result):
-                        self._deferred_resources.discard(deferred_key)
-                        continue
-                    if deferred_key in self._deferred_resources:
-                        continue
-                    if result.state in {
-                        ResourceState.UNATTEMPTED,
-                        ResourceState.STALE,
-                        ResourceState.FAILED,
-                    }:
-                        eligible.append(resource)
-                if not eligible:
-                    continue
-
-                previously_attempted = all(
-                    local.get(resource).attempted_at is not None
-                    for resource in eligible
-                )
-                pending.append(
-                    (
-                        track,
-                        position,
-                        candidate,
-                        tuple(eligible),
-                        previously_attempted,
-                    )
-                )
-
-        if not pending:
+    def _select_snapshots(
+        self,
+        snapshots: Sequence[CandidateSnapshot],
+    ) -> Optional[_WorkItem]:
+        snapshots = [
+            candidate
+            for candidate in snapshots
+            if (candidate.workspace_id, candidate.candidate_id)
+            not in self._excluded_candidates
+        ]
+        if not snapshots:
             return None
-
-        selected_track = choose_weighted_track(
-            coverage,
-            {entry[0] for entry in pending},
+        selection = select_workspace(
+            snapshots,
+            deferred=frozenset(
+                (workspace_id, candidate_id, resource.value)
+                for workspace_id, candidate_id, resource in self._deferred_resources
+            ),
+            completed=frozenset(
+                (workspace_id, candidate_id, resource.value)
+                for workspace_id, candidate_id, resource in self._completed_resources
+            ),
         )
-        track, _position, candidate, resources, _attempted = min(
-            (entry for entry in pending if entry[0] == selected_track),
-            key=lambda entry: (int(entry[4]), entry[1], entry[2].id),
-        )
+        for workspace_id, candidate_id, resource_name in selection.clear_deferred:
+            self._deferred_resources.discard(
+                (workspace_id, candidate_id, ResourceKind(resource_name))
+            )
+        if selection.decision is None:
+            return None
+        decision = selection.decision
         return _WorkItem(
-            workspace_id=candidate.workspace_id,
-            candidate_id=candidate.id,
-            numero_controle_pncp=candidate.numero_controle_pncp,
-            track=track,
-            resources=resources,
+            workspace_id=decision.workspace_id,
+            candidate_id=decision.candidate_id,
+            numero_controle_pncp=decision.numero_controle_pncp,
+            track=decision.track,
+            resources=tuple(ResourceKind(resource) for resource in decision.resources),
         )
+
+    def _get_global_candidates(self, db: Session) -> List[SimpleNamespace]:
+        global_context = ExecutionContext.system(
+            None,
+            subject="metadata-scheduler",
+            origin=ExecutionOrigin.SCHEDULER,
+        )
+        rows = self._background_cases.list_candidates(db, global_context, None)
+        return [SimpleNamespace(**row) for row in rows]
 
     def _execute_work_item(self, work: _WorkItem) -> None:
         db = self._session_factory()
@@ -505,6 +555,9 @@ class HydrationCoordinator:
                 work.candidate_id,
             )
             if scoped_candidate is None:
+                self._excluded_candidates.add(
+                    (work.workspace_id, work.candidate_id)
+                )
                 return
             execution_class = (
                 ExecutionClass.ACTIVE_BACKGROUND
@@ -519,13 +572,18 @@ class HydrationCoordinator:
                 work.resources,
                 execution_class=execution_class,
             )
-            self._background_cases.apply_hydration(
+            applied = self._background_cases.apply_hydration(
                 db,
                 context,
                 work.workspace_id,
                 work.candidate_id,
                 hydration,
             )
+            if not applied:
+                self._excluded_candidates.add(
+                    (work.workspace_id, work.candidate_id)
+                )
+                return
             focused_failed = False
             for resource in work.resources:
                 result = hydration.get(resource)
@@ -566,22 +624,30 @@ class HydrationCoordinator:
         self, db: Session, workspace_id: Optional[str] = None
     ) -> List[SimpleNamespace]:
         """
-        Query candidates eligible for background enrichment in the active scope.
+        Query candidates eligible for background enrichment.
 
-        Background hydration never discovers work by scanning historical
-        workspaces. A wake must identify a workspace explicitly or reuse the
-        coordinator's already-active workspace.
+        If workspace_id is given, returns only candidates from that workspace.
+        Otherwise, returns candidates from all workspaces ordered by updated_at DESC.
+        Procurement owns cache/freshness decisions, so legacy candidate projection
+        columns never exclude a candidate from acquisition.
         """
         active_id = workspace_id if workspace_id is not None else self.get_active_workspace_id()
-        if active_id is None:
-            return []
+        if active_id is not None:
+            context = ExecutionContext.system(
+                active_id,
+                subject="metadata-scheduler",
+                origin=ExecutionOrigin.SCHEDULER,
+            )
+            rows = self._background_cases.list_candidates(db, context, active_id)
+            if rows or workspace_id is not None:
+                return [SimpleNamespace(**row) for row in rows]
 
-        context = ExecutionContext.system(
-            active_id,
+        global_context = ExecutionContext.system(
+            None,
             subject="metadata-scheduler",
             origin=ExecutionOrigin.SCHEDULER,
         )
-        rows = self._background_cases.list_candidates(db, context, active_id)
+        rows = self._background_cases.list_candidates(db, global_context, None)
         return [SimpleNamespace(**row) for row in rows]
 
     def _enrich_one_candidate(
@@ -651,7 +717,4 @@ scheduler = HydrationCoordinator()
 
 def wake_after_candidate_commit(_workspace_id: str) -> None:
     """Application composition hook invoked only after eligible candidate commit."""
-    scheduler.wake(
-        reason="candidate_committed",
-        active_workspace_id=_workspace_id,
-    )
+    scheduler.wake(reason="candidate_committed")

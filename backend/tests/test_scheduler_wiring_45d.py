@@ -20,7 +20,7 @@ def test_singleton_exposes_event_driven_coordinator_seam():
     assert callable(scheduler.stop)
 
 
-def test_startup_rechecks_pending_discovery_without_global_hydration(monkeypatch):
+def test_startup_wakes_scheduler_and_rechecks_pending_discovery(monkeypatch):
     mod = importlib.import_module("main")
     from app.services.turn_activity import TurnActivityService
 
@@ -38,7 +38,7 @@ def test_startup_rechecks_pending_discovery_without_global_hydration(monkeypatch
 
     mod.startup_event()
 
-    scheduler.wake.assert_not_called()
+    scheduler.wake.assert_called_once_with(reason="startup")
     wake_pending.assert_called_once_with()
 
 
@@ -86,12 +86,9 @@ def test_missing_workspace_does_not_change_active_priority():
     scheduler.wake.assert_not_called()
 
 
-def test_candidate_commit_hook_scopes_hydration_to_committed_workspace():
+def test_candidate_commit_hook_uses_same_wake_operation():
     scheduler.wake.reset_mock()
 
     wake_after_candidate_commit("ws-committed")
 
-    scheduler.wake.assert_called_once_with(
-        reason="candidate_committed",
-        active_workspace_id="ws-committed",
-    )
+    scheduler.wake.assert_called_once_with(reason="candidate_committed")

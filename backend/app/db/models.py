@@ -16,6 +16,11 @@ class CacheContratacao(Base):
     numero_controle_pncp = Column(String, index=True)
     source_type = Column(String, default="metadata")  # "metadata", "arquivos", "atas", "contratos"
     dados_json = Column(String)  # JSON serializado retornado pela API
+    cache_version = Column(Integer, nullable=True)
+    cache_state = Column(String, nullable=True)
+    cache_fetched_at = Column(DateTime(timezone=True), nullable=True)
+    cache_attempted_at = Column(DateTime(timezone=True), nullable=True)
+    cache_is_empty = Column(Boolean, nullable=True)
     updated_at = Column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
 
 class CacheArquivo(Base):
