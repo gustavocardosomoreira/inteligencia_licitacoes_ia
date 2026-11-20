@@ -1,6 +1,6 @@
 # Price Research effectiveness — active handoff
 
-Updated: 2026-11-18. Active branch: `codex/fix-idle-resources-20261118`.
+Updated: 2026-11-20. Active branch: `codex/fix-idle-resources-20261118`.
 
 ## Railway DEV idle-resource remediation
 
@@ -21,6 +21,11 @@ Updated: 2026-11-18. Active branch: `codex/fix-idle-resources-20261118`.
 - Post-deploy backend idle measurement: about 111 MiB RSS/HWM, 2 threads, and 0.30% CPU
   over 10 seconds. `/health` is OK, hydration reports `idle_complete`, and no
   `/api/llm/status` requests were observed in the following five-minute HTTP-log window.
+- User clarification on 2026-11-20: global hydration and forgotten browser tabs are
+  expected behavior. The deployed workspace-only restriction must be replaced by
+  efficient global selection preserving ADR-003. The revised proposal is saved in
+  [idle resources and global hydration](../architecture/idle_resources_and_global_hydration_proposal.md).
+  Implementation/performance validation are pending; this step only records the plan.
 
 ## Goal
 
