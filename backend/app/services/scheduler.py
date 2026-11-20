@@ -7,7 +7,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from enum import Enum
 from types import SimpleNamespace
-from typing import List, Mapping, Optional, Sequence
+from typing import Iterable, List, Mapping, Optional, Sequence
 
 from sqlalchemy.orm import Session
 
@@ -77,6 +77,7 @@ class _SelectionIndex:
     groups: Mapping[str, tuple[CandidateSnapshot, ...]]
     workspace_order: tuple[str, ...]
     candidate_generation: int
+    workspace_generations: Mapping[str, int]
     refresh_at: Optional[datetime]
 
 
@@ -111,6 +112,7 @@ class HydrationCoordinator:
         self._session_id: Optional[str] = None
         self._wake_generation = 0
         self._candidate_generation = 0
+        self._workspace_candidate_generations: dict[str, int] = {}
         self._idle_event = threading.Event()
         self._idle_event.set()
         self._stop_event = threading.Event()
@@ -178,11 +180,21 @@ class HydrationCoordinator:
         *,
         reason: str,
         active_workspace_id: Optional[str] = None,
+        candidate_workspace_id: Optional[str] = None,
     ) -> HydrationWakeAcknowledgement:
         """Wake one reconstructible drain session, reusing an active worker."""
         with self._lock:
             if reason == "candidate_committed":
                 self._candidate_generation += 1
+                if candidate_workspace_id is not None:
+                    self._workspace_candidate_generations[candidate_workspace_id] = (
+                        self._candidate_generation
+                    )
+                else:
+                    # Legacy/internal callers that cannot identify the workspace
+                    # retain the safe full-invalidation behavior.
+                    self._active_selection_index = None
+                    self._global_selection_index = None
             if active_workspace_id is not None:
                 self._active_workspace_id = active_workspace_id
             self._wake_generation += 1
@@ -379,10 +391,12 @@ class HydrationCoordinator:
         with self._lock:
             return self._candidate_generation
 
+    def _candidate_generation_state(self) -> tuple[int, dict[str, int]]:
+        with self._lock:
+            return self._candidate_generation, dict(self._workspace_candidate_generations)
+
     def _selection_index_valid(self, index: Optional[_SelectionIndex]) -> bool:
         if index is None:
-            return False
-        if index.candidate_generation != self._candidate_generation_snapshot():
             return False
         return (
             index.refresh_at is None
@@ -398,22 +412,98 @@ class HydrationCoordinator:
             self._active_selection_workspace_id == workspace_id
             and self._selection_index_valid(self._active_selection_index)
         ):
-            return self._active_selection_index
-        generation = self._candidate_generation_snapshot()
-        candidates = self._get_candidates_needing_enrichment(db, workspace_id)
-        index = self._build_selection_index(db, candidates, generation)
+            current_generation = self._workspace_generation_snapshot(workspace_id)
+            if (
+                self._active_selection_index.workspace_generations.get(workspace_id, 0)
+                == current_generation
+            ):
+                return self._active_selection_index
+        generation, workspace_generations = self._candidate_generation_state()
+        index = self._build_selection_index_batches(
+            db,
+            self._candidate_batches(db, workspace_id),
+            generation,
+            workspace_generations,
+        )
         self._active_selection_workspace_id = workspace_id
         self._active_selection_index = index
         return index
 
     def _ensure_global_selection_index(self, db: Session) -> _SelectionIndex:
         if self._selection_index_valid(self._global_selection_index):
-            return self._global_selection_index
-        generation = self._candidate_generation_snapshot()
-        candidates = self._get_global_candidates(db)
-        index = self._build_selection_index(db, candidates, generation)
+            index = self._refresh_changed_global_workspaces(
+                db, self._global_selection_index
+            )
+            self._global_selection_index = index
+            return index
+        generation, workspace_generations = self._candidate_generation_state()
+        index = self._build_selection_index_batches(
+            db,
+            self._candidate_batches(db, None),
+            generation,
+            workspace_generations,
+        )
         self._global_selection_index = index
         return index
+
+    def _workspace_generation_snapshot(self, workspace_id: str) -> int:
+        with self._lock:
+            return self._workspace_candidate_generations.get(workspace_id, 0)
+
+    def _refresh_changed_global_workspaces(
+        self,
+        db: Session,
+        index: _SelectionIndex,
+    ) -> _SelectionIndex:
+        generation, workspace_generations = self._candidate_generation_state()
+        if generation == index.candidate_generation:
+            return index
+        changed = [
+            workspace_id
+            for workspace_id, workspace_generation in workspace_generations.items()
+            if index.workspace_generations.get(workspace_id, 0) != workspace_generation
+        ]
+        if not changed:
+            return replace(index, candidate_generation=generation)
+
+        groups = dict(index.groups)
+        indexed_generations = dict(index.workspace_generations)
+        refresh_at = index.refresh_at
+        for workspace_id in changed:
+            local = self._build_selection_index_batches(
+                db,
+                self._candidate_batches(db, workspace_id),
+                generation,
+                workspace_generations,
+            )
+            rows = local.groups.get(workspace_id)
+            if rows:
+                groups[workspace_id] = rows
+            else:
+                groups.pop(workspace_id, None)
+            indexed_generations[workspace_id] = workspace_generations[workspace_id]
+            if local.refresh_at is not None and (
+                refresh_at is None or local.refresh_at < refresh_at
+            ):
+                refresh_at = local.refresh_at
+
+        context = ExecutionContext.system(
+            None,
+            subject="metadata-scheduler",
+            origin=ExecutionOrigin.SCHEDULER,
+        )
+        workspace_order = tuple(
+            workspace_id
+            for workspace_id in self._background_cases.workspace_order(db, context)
+            if workspace_id in groups
+        )
+        return _SelectionIndex(
+            groups=groups,
+            workspace_order=workspace_order,
+            candidate_generation=generation,
+            workspace_generations=indexed_generations,
+            refresh_at=refresh_at,
+        )
 
     def _build_selection_index(
         self,
@@ -421,55 +511,73 @@ class HydrationCoordinator:
         candidates: Sequence[SimpleNamespace],
         candidate_generation: int,
     ) -> _SelectionIndex:
-        if not candidates:
-            return _SelectionIndex({}, (), candidate_generation, None)
+        return self._build_selection_index_batches(
+            db,
+            (candidates,),
+            candidate_generation,
+            self._candidate_generation_state()[1],
+        )
 
+    def _build_selection_index_batches(
+        self,
+        db: Session,
+        candidate_batches: Iterable[Sequence[SimpleNamespace]],
+        candidate_generation: int,
+        workspace_generations: Mapping[str, int],
+    ) -> _SelectionIndex:
+        groups: dict[str, list[CandidateSnapshot]] = {}
+        workspace_order: list[str] = []
+        refresh_at: Optional[datetime] = None
+        positions: dict[str, int] = {}
         all_resources = tuple(
             resource
             for track_resources in _TRACK_RESOURCES.values()
             for resource in track_resources
         )
-        batch = self._procurement.read_state_batch(
-            db,
-            (candidate.numero_controle_pncp for candidate in candidates),
-            all_resources,
-        )
-        groups: dict[str, list[CandidateSnapshot]] = {}
-        workspace_order: list[str] = []
-        refresh_at: Optional[datetime] = None
-        positions: dict[str, int] = {}
-        for candidate in candidates:
-            workspace_id = candidate.workspace_id
-            if workspace_id not in groups:
-                groups[workspace_id] = []
-                workspace_order.append(workspace_id)
-                positions[workspace_id] = 0
-            local = batch[candidate.numero_controle_pncp]
-            resources: dict[str, ResourceSnapshot] = {}
-            for resource in all_resources:
-                result = local.get(resource)
-                resources[resource.value] = ResourceSnapshot(
-                    state=result.state.value,
-                    attempted=result.attempted_at is not None,
-                )
-                deadline = self._procurement.selection_refresh_at(result)
-                if deadline is not None and (
-                    refresh_at is None or deadline < refresh_at
-                ):
-                    refresh_at = deadline
-            groups[workspace_id].append(
-                CandidateSnapshot(
-                    workspace_id=workspace_id,
-                    candidate_id=candidate.id,
-                    numero_controle_pncp=candidate.numero_controle_pncp,
-                    position=positions[workspace_id],
-                    edital_search_summary_complete=bool(
-                        getattr(candidate, "edital_search_summary_complete", False)
-                    ),
-                    resources=resources,
-                )
+        had_candidates = False
+        for candidates in candidate_batches:
+            if not candidates:
+                continue
+            had_candidates = True
+            batch = self._procurement.read_state_batch(
+                db,
+                (candidate.numero_controle_pncp for candidate in candidates),
+                all_resources,
             )
-            positions[workspace_id] += 1
+            for candidate in candidates:
+                workspace_id = candidate.workspace_id
+                if workspace_id not in groups:
+                    groups[workspace_id] = []
+                    workspace_order.append(workspace_id)
+                    positions[workspace_id] = 0
+                local = batch[candidate.numero_controle_pncp]
+                resources: dict[str, ResourceSnapshot] = {}
+                for resource in all_resources:
+                    result = local.get(resource)
+                    resources[resource.value] = ResourceSnapshot(
+                        state=result.state.value,
+                        attempted=result.attempted_at is not None,
+                    )
+                    deadline = self._procurement.selection_refresh_at(result)
+                    if deadline is not None and (
+                        refresh_at is None or deadline < refresh_at
+                    ):
+                        refresh_at = deadline
+                groups[workspace_id].append(
+                    CandidateSnapshot(
+                        workspace_id=workspace_id,
+                        candidate_id=candidate.id,
+                        numero_controle_pncp=candidate.numero_controle_pncp,
+                        position=positions[workspace_id],
+                        edital_search_summary_complete=bool(
+                            getattr(candidate, "edital_search_summary_complete", False)
+                        ),
+                        resources=resources,
+                    )
+                )
+                positions[workspace_id] += 1
+        if not had_candidates:
+            return _SelectionIndex({}, (), candidate_generation, {}, None)
         return _SelectionIndex(
             groups={
                 workspace_id: tuple(rows)
@@ -477,8 +585,30 @@ class HydrationCoordinator:
             },
             workspace_order=tuple(workspace_order),
             candidate_generation=candidate_generation,
+            workspace_generations={
+                workspace_id: workspace_generations.get(workspace_id, 0)
+                for workspace_id in groups
+            },
             refresh_at=refresh_at,
         )
+
+    def _candidate_batches(
+        self,
+        db: Session,
+        workspace_id: Optional[str],
+    ) -> Iterable[list[SimpleNamespace]]:
+        context = ExecutionContext.system(
+            workspace_id,
+            subject="metadata-scheduler",
+            origin=ExecutionOrigin.SCHEDULER,
+        )
+        for rows in self._background_cases.iter_candidate_batches(
+            db,
+            context,
+            workspace_id,
+            batch_size=256,
+        ):
+            yield [SimpleNamespace(**row) for row in rows]
 
     def _select_for_workspace(
         self,
@@ -715,6 +845,9 @@ MetadataScheduler = HydrationCoordinator
 scheduler = HydrationCoordinator()
 
 
-def wake_after_candidate_commit(_workspace_id: str) -> None:
+def wake_after_candidate_commit(workspace_id: str) -> None:
     """Application composition hook invoked only after eligible candidate commit."""
-    scheduler.wake(reason="candidate_committed")
+    scheduler.wake(
+        reason="candidate_committed",
+        candidate_workspace_id=workspace_id,
+    )

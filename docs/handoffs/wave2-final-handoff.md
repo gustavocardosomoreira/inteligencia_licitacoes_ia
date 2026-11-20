@@ -28,23 +28,32 @@ Updated: 2026-11-20. Active branch: `codex/fix-idle-resources-20261118`.
   [idle resources and global hydration](../architecture/idle_resources_and_global_hydration_proposal.md).
   The canonical next-work plan is
   [minimal hydration runtime](../architecture/minimal_hydrator_execution_plan.md).
-- E0–E4 were executed locally on `codex/fix-idle-resources-20261118`. Python and Go
-  selector prototypes match the same deterministic trace; Go is much smaller for the
-  isolated selector, but G2/G3 were not demonstrated with equivalent PostgreSQL and
-  coordination runtimes. The selected E3 architecture is therefore the optimized
-  single Python backend; no second service is introduced.
+- Audit on 2026-11-20: the original claim that E0–E4 were fully executed was too
+  strong. Actions 1–4 of the optimized single backend are implemented and validated,
+  but G2/G3 remain unproven because Python and Go do not yet have equivalent
+  PostgreSQL/coordination runtimes. The optimized single Python backend is therefore
+  the provisional architecture, not evidence that Go loses.
 - E4 restores startup/global hydration, preserves active/focused priority, batches
-  cache reads, stores a lightweight derived cache-state projection, uses a per-session
-  selection index, and avoids global DB rescans for every hydration unit. Migration
+  candidate and cache reads in bounded groups, stores a lightweight derived cache-state
+  projection, uses a per-session selection index, and refreshes only the workspace
+  affected by a candidate commit instead of rebuilding the global corpus. Migration
   `f180a7b8c9d0` is additive, backfills existing v1 envelopes in batches, and dual-write
   keeps legacy/invalid-record fallback.
-- Integrated local benchmark, 5,000 satisfied candidates: 104.2 MiB process before
-  index and 115.8 MiB after (+11.5 MiB); first selection 1.0625 CPU-seconds. With
-  5,000 pending candidates, the next 100 in-memory selections used 0.0312 CPU-seconds
-  total (0.312 ms/unit). These are SQLite/local comparison numbers, not Railway cost.
-- Focused E4 regression: 216 tests pass; migration upgrade/downgrade/backfill passes;
-  Python/Go deterministic traces match. E5 remains responsible for forgotten-tab
-  traffic suppression. No Railway deployment was performed for E0–E4.
+- PostgreSQL benchmark after the audit fix: 5,019 candidates / 25,095 cache states,
+  RSS 85.96 -> 101.79 MiB (+15.83 MiB), index build 1.0156 CPU-s, then 100 selections
+  in 0.03125 CPU-s with no SQL. An affected workspace of 169 rows refreshes only those
+  169 rows. Ten idle seconds used zero process CPU and no additional RSS.
+- Affected regression: 195 tests pass with no failures, including explicit 256/256/88
+  batching and per-workspace invalidation tests. Migration upgrade/downgrade/backfill
+  and Python/Go deterministic trace evidence remain valid. E5 remains responsible for
+  forgotten-tab traffic suppression. The optimized global implementation is not deployed.
+- Full backend regression initially reported 1,602 passed / 11 skipped / 3 failed. One
+  failure was an outdated wake mock and was fixed; two were unrelated Maestro/LiteLLM
+  timeouts. All three failing tests passed on isolated rerun.
+- Railway evidence on 2026-11-20: deployed backend 7-day average 578.6 MB / 0.1176 vCPU
+  because the window includes the earlier expensive behavior; its latest light sample is
+  105.6 MB / 0.00034 vCPU. Current PostgreSQL sample is about 280 MB / 0.00126 vCPU.
+  Official container rates are $10/GB-month RAM and $20/vCPU-month CPU.
 
 ## Goal
 

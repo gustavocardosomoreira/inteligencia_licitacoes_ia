@@ -91,4 +91,7 @@ def test_candidate_commit_hook_uses_same_wake_operation():
 
     wake_after_candidate_commit("ws-committed")
 
-    scheduler.wake.assert_called_once_with(reason="candidate_committed")
+    scheduler.wake.assert_called_once_with(
+        reason="candidate_committed",
+        candidate_workspace_id="ws-committed",
+    )

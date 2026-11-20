@@ -1,8 +1,8 @@
 # Proposta para hidratação global e abas ociosas com baixo consumo
 
-Data: 2026-11-20. Estado: direção aprovada pelo usuário para registro;
-implementação e validação de desempenho pendentes. O sequenciamento e os critérios
-de aceite foram detalhados e substituídos pelo
+Data: 2026-11-20. Estado: ações 1–4 da seleção eficiente implementadas e auditadas
+localmente; ações 5–6, abas ociosas e implantação permanecem pendentes. O
+sequenciamento e os critérios de aceite foram detalhados e substituídos pelo
 [plano do hidratador mínimo](minimal_hydrator_execution_plan.md). Este documento
 preserva o contexto da proposta revisada e não substitui o ADR-003.
 
@@ -69,6 +69,13 @@ A proposta inicial é otimizar os módulos existentes:
    foreground concorrente; conferir candidato e escopo antes de aplicar a projeção.
 6. Ao acabar, encerrar o executor e liberar suas estruturas. Banco e cache seguem
    como fontes de verdade; reinícios reconstroem o trabalho por essas fontes.
+
+Auditoria de 2026-11-20 das ações 1–4: **cumpridas localmente**. Candidatos e estados
+de cache são lidos em lotes limitados; o índice de sessão retém somente snapshots
+compactos; seleções seguintes não repetem SQL global; e commits de candidatos
+reconstroem somente o workspace afetado. Em 5.019 candidatos, o índice acrescentou
+15,83 MiB e 100 seleções consumiram 0,03125 CPU-s; uma alteração em workspace com
+169 candidatos releu somente 169 candidatos, sem reconstruir o corpus global.
 
 Não introduzir inicialmente Redis, fila persistente paralela, worker permanente
 de polling ou agendamento automático de retentativas. Essas escolhas exigiriam

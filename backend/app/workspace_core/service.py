@@ -10,9 +10,9 @@ import stat
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Sequence
+from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence
 
-from sqlalchemy import text
+from sqlalchemy import exists, text
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 
@@ -828,35 +828,71 @@ class WorkspaceCoreService:
         active_workspace_id: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
         """Return immutable scheduler candidates in the established queue order."""
+        return [
+            candidate
+            for batch in self.background_candidate_batches(db, active_workspace_id)
+            for candidate in batch
+        ]
+
+    def background_candidate_batches(
+        self,
+        db: Session,
+        active_workspace_id: Optional[str] = None,
+        *,
+        batch_size: int = 256,
+    ) -> Iterator[List[Dict[str, Any]]]:
+        """Stream small scheduler projections without materializing the full corpus."""
+        if batch_size <= 0:
+            raise ValueError("batch_size must be positive")
         base = db.query(
             WorkspaceCandidate.id,
             WorkspaceCandidate.workspace_id,
             WorkspaceCandidate.numero_controle_pncp,
         ).filter(WorkspaceCandidate.merged_into_candidate_id.is_(None))
         if active_workspace_id:
-            active = (
+            query = (
                 base.filter(WorkspaceCandidate.workspace_id == active_workspace_id)
                 .order_by(
                     WorkspaceCandidate.es_rank.asc().nullslast(),
                     WorkspaceCandidate.id.asc(),
                 )
+            )
+        else:
+            query = (
+                base
+                .join(Workspace, WorkspaceCandidate.workspace_id == Workspace.id)
+                .order_by(
+                    Workspace.updated_at.desc(),
+                    WorkspaceCandidate.es_rank.asc().nullslast(),
+                    WorkspaceCandidate.id.asc(),
+                )
+            )
+
+        batch: list[Any] = []
+        for candidate in query.execution_options(stream_results=True).yield_per(batch_size):
+            batch.append(candidate)
+            if len(batch) < batch_size:
+                continue
+            yield self._background_candidate_payloads(db, batch)
+            batch = []
+        if batch:
+            yield self._background_candidate_payloads(db, batch)
+
+    def background_workspace_order(self, db: Session) -> List[str]:
+        """Return the small recency projection used when one workspace changes."""
+        has_candidate = exists().where(
+            WorkspaceCandidate.workspace_id == Workspace.id,
+            WorkspaceCandidate.merged_into_candidate_id.is_(None),
+        )
+        return [
+            str(workspace_id)
+            for (workspace_id,) in (
+                db.query(Workspace.id)
+                .filter(has_candidate)
+                .order_by(Workspace.updated_at.desc(), Workspace.id.asc())
                 .all()
             )
-            # A workspace-scoped read must never silently widen into a global
-            # query. The scheduler may request a separately authorized global
-            # fallback when the active workspace has no eligible candidates.
-            return self._background_candidate_payloads(db, active)
-        rows = (
-            base
-            .join(Workspace, WorkspaceCandidate.workspace_id == Workspace.id)
-            .order_by(
-                Workspace.updated_at.desc(),
-                WorkspaceCandidate.es_rank.asc().nullslast(),
-                WorkspaceCandidate.id.asc(),
-            )
-            .all()
-        )
-        return self._background_candidate_payloads(db, rows)
+        ]
 
     def _background_candidate_payloads(
         self,

@@ -1,7 +1,10 @@
 # Plano de execução para um hidratador mínimo compatível com o aplicativo
 
-Data: 2026-11-20. Estado: E0–E4 executadas localmente; integração escolhida é o
-backend Python único otimizado. E5/E6 e qualquer implantação permanecem pendentes.
+Data: 2026-11-20. Estado: as ações 1–4 da otimização do backend foram implementadas
+e validadas localmente. E0/E1/E4 têm evidência funcional e de desempenho; E2 foi
+validada apenas no núcleo puro e E3 permanece uma decisão provisória porque G2/G3
+não foram medidos com runtimes Python/Go equivalentes. E5/E6 e qualquer implantação
+permanecem pendentes.
 
 ## Decisão e escopo
 
@@ -32,11 +35,12 @@ Decisões fechadas para o planejamento:
 - Incluir as abas esquecidas no plano: um runtime menor não elimina tráfego inútil.
 - Preservar código, dados e Railway atuais durante a avaliação e integração local.
 
-## Resultado da execução E0–E4
+## Resultado da execução e auditoria E0–E4
 
-A meta executada nesta rodada foi concluir a caracterização, comparar os núcleos
-mínimos Python/Go, aplicar os gates de arquitetura e integrar localmente a opção
-aprovada, sem deploy.
+A auditoria desta rodada confirmou a implementação das ações 1–4 da proposta de
+seleção eficiente, recuperando duas lacunas: a projeção global ainda materializava
+todo o corpus e um novo candidato invalidava o índice global inteiro. O código agora
+lê candidatos/cache em lotes de 256 e recompõe somente o workspace alterado.
 
 - **E0:** comportamento global foi restaurado como referência: foco/workspace ativo
   primeiro, demais workspaces por recência, `wake -> drain -> idle`, sem polling em
@@ -45,33 +49,48 @@ aprovada, sem deploy.
   SQLAlchemy, FastAPI ou Pydantic. Python e Go produzem exatamente o mesmo traço no
   corpus determinístico. Em medições WSL do núcleo puro, Go foi substancialmente menor
   e mais barato em CPU; isso demonstra vantagem do runtime isolado, não do conjunto.
-- **E3:** a separação foi rejeitada nesta rodada. Não há PostgreSQL 18 local nem
-  adaptação/coordenação completa equivalente nos dois protótipos, portanto G2 e G3
-  não podem ser demonstrados honestamente. Pelo próprio plano, ausência dessa prova
-  mantém o backend único otimizado. Go não entra no caminho de produção.
+- **E3:** a separação **não foi rejeitada por evidência suficiente**. Não existe ainda
+  adaptação/coordenação PostgreSQL equivalente nos dois protótipos, portanto G2 e G3
+  não podem ser demonstrados honestamente. Até essa comparação existir, o backend
+  único otimizado é a escolha provisória de menor risco; Go não foi disprovido.
 - **E4:** o monólito foi otimizado com leitura agrupada, projeção leve derivada do
-  cache, índice de seleção por sessão, consultas leves de candidatos e invalidação por
-  commit/TTL. A migration aditiva `f180a7b8c9d0` introduz os campos derivados, faz
+  cache, índice de seleção por sessão, candidatos paginados em lotes de 256 e
+  invalidação localizada por workspace em commits de candidatos. A migration aditiva
+  `f180a7b8c9d0` introduz os campos derivados, faz
   backfill em lotes dos envelopes v1 existentes e o writer faz dual-write mantendo
   fallback para dados legados ou inválidos.
 
-Benchmark local integrado com SQLite e 5.000 candidatos satisfeitos: processo já
-carregado em 104,2 MiB, 115,8 MiB após construir o índice (+11,5 MiB), primeira seleção
-em 1,0625 s de CPU e seleções seguintes em 0,0625/0,0469 s. No caso de 5.000 candidatos
-pendentes, o índice acrescentou 4,2 MiB, a primeira seleção custou 0,5469 s e as 100
-seleções seguintes consumiram 0,0312 s no total (0,312 ms por unidade). Esses números
-servem para comparar o caminho local e comprovar ausência de rescan global por unidade;
-não substituem medição Linux/PostgreSQL/Railway.
+Benchmark PostgreSQL com 30 workspaces, 5.019 candidatos e 25.095 estados de cache,
+após a correção de batching/invalidação: RSS 85,96 -> 101,79 MiB (+15,83 MiB),
+construção inicial 1,0156 CPU-s e 100 seleções seguintes em 0,03125 CPU-s no total
+(0,3125 ms/unidade), sem novas consultas SQL. Dez segundos em idle consumiram 0 CPU
+e não aumentaram RSS. Ao inserir candidato em um workspace de 169 candidatos, somente
+esses 169 foram relidos; o índice global de 5.020 candidatos não foi reconstruído.
 
-A regressão focada terminou com 216 testes passando. A migration foi exercitada em
-upgrade/downgrade SQLite. O corpus Python/Go continuou idêntico. A parte do G5 referente
-a abas esquecidas pertence à E5 e permanece explicitamente pendente.
+Em um drain local integrado, 300 candidatos/1.500 aquisições falsas consumiram
+32,14 CPU-s sem a cadência real. Normalizando esse trabalho pelos intervalos do
+scheduler (10 s/unidade após as primeiras 30), a estimativa de longa duração fica em
+aproximadamente 0,3% de 1 vCPU; 0,5% é adotado como envelope prudente até uma medição
+do código otimizado implantado no Railway DEV.
+
+A regressão auditada das áreas afetadas terminou com 195 testes passando, sem falhas,
+incluindo hidratação, wake/foco, projeção de cache, falhas PNCP e escopo. Há testes
+específicos provando lotes 256/256/88 para 600 candidatos e atualização apenas do
+workspace afetado. A migration já havia sido exercitada em upgrade/downgrade/backfill.
+O corpus Python/Go continua idêntico. A parte do G5 referente a abas esquecidas pertence
+à E5 e permanece explicitamente pendente.
+
+A suíte completa do backend terminou inicialmente em 1.602 passados, 11 pulados e três
+falhas. Uma falha era um mock antigo da assinatura de `wake`, atualizado para verificar
+também o workspace do commit; as outras duas eram timeouts de Maestro/LiteLLM fora do
+caminho de hidratação. Os três testes passaram quando rerodados isoladamente.
 
 ## Evidência existente e suas limitações
 
 | Medição já realizada | Memória aproximada | Interpretação |
 | --- | --- | --- |
-| Backend DEV leve e acordado | 108–111 MiB | Hidratação global estava restringida; não mede sua versão otimizada. |
+| Backend DEV leve e acordado | 105–111 MiB | Hidratação global está restringida; serve como base do processo, não como medida final global. |
+| Índice global PostgreSQL, 5.019 candidatos | +15,83 MiB | Medição local do código otimizado contra PostgreSQL; projeta ~120–125 MiB no backend Railway já leve. |
 | Python com psutil no Windows | 17 MiB | Base do processo e do medidor, não consumo de produção. |
 | Import de Procurement em processo novo no Windows | 61 MiB | O pacote já carrega persistência e outras dependências. |
 | Import do scheduler isolado no Windows | 71 MiB | Separar o scheduler atual sem reduzir dependências não basta. |
@@ -432,7 +451,9 @@ global eficiente e abas silenciosas, publicar os números e não criar outro ser
 
 Provisionamento do serviço, variáveis/autenticação interna, sleep, limites e qualquer
 validação por deploy em Railway DEV precisam de uma etapa posterior autorizada.
-Produção permanece imutável. Este planejamento não executa E0–E6 nem essa implantação.
+Produção permanece imutável. Esta rodada implementou e validou localmente as ações
+1–4 e partes de E0–E4 descritas acima; não executou E5/E6 nem qualquer implantação
+da hidratação global otimizada.
 
 ## Fontes e verificação futura
 
