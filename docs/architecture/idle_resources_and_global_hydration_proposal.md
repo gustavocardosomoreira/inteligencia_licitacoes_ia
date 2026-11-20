@@ -1,8 +1,10 @@
 # Proposta para hidratação global e abas ociosas com baixo consumo
 
 Data: 2026-11-20. Estado: direção aprovada pelo usuário para registro;
-implementação e validação de desempenho pendentes. Este documento preserva a
-proposta revisada e não substitui o ADR-003 nem afirma que ela já foi implementada.
+implementação e validação de desempenho pendentes. O sequenciamento e os critérios
+de aceite foram detalhados e substituídos pelo
+[plano do hidratador mínimo](minimal_hydrator_execution_plan.md). Este documento
+preserva o contexto da proposta revisada e não substitui o ADR-003.
 
 ## Objetivo e comportamento esperado
 
@@ -172,10 +174,11 @@ US$ 0,20 em 30 dias; 0,10 GB contínuo equivale a cerca de US$ 1,00 nesse perío
 ## Alternativa para avaliar se o processo web dominar o custo
 
 Separar o runtime de hidratação do runtime web pode permitir que a API durma
-enquanto um executor mais enxuto continua a aquisição, reutilizando a seleção e
-Procurement. Essa alternativa não está escolhida nesta proposta. Exige estudar
-imports transitivos, coordenação foreground/background, aquisições em andamento,
-cooldown hoje compartilhado em memória e a forma de disparo/encerramento.
+enquanto um executor mais enxuto continua a aquisição, preservando seleção e
+Procurement. Em 2026-11-20 o usuário permitiu planejar essa separação se a economia
+total for comprovada. O plano canônico detalha a comparação Python/Go, a exceção
+condicional ao ADR-014 e a coordenação necessária. Linguagem e implantação ainda
+dependem dos gates; nenhuma separação foi implementada.
 
 Executar outro processo dentro do mesmo container, mantendo a API carregada, não
 elimina automaticamente o custo dela. Um segundo serviço pode duplicar memória

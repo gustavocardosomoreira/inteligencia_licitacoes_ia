@@ -30,3 +30,16 @@ Foreground and background callers share acquisition semantics while background s
 The application seam permits future access control. Current execution identities must remain explicitly unauthenticated/system identities until authentication and membership are implemented; body-provided actor strings are not authenticated principals. Tenant schemas, roles and login are deferred. Each module owns its writes, and workspace-scoped child lookup remains mandatory.
 
 Schema changes, if required to distinguish cached source entities from file lists, must be additive and preserve existing data. Ambiguous legacy caches cannot be treated as authoritative empty results. No network or model call holds a database transaction open; commits recheck scope and referential revision where interpretation is revision-dependent.
+
+## 2026-11-20 conditional hydration runtime decision
+
+The user accepted planning a separately deployable minimal hydration runtime only
+if equivalent behavior and lower total resource cost are demonstrated. This is a
+conditional exception to the single-deployable shape, not a general service split.
+Workspace Core and Procurement keep their ownership; cross-process foreground
+admission, resource claims and PNCP cooldown must replace process-local coordination
+before separation can be adopted. Language is selected by a Python/Go comparison.
+The [execution plan](../architecture/minimal_hydrator_execution_plan.md) defines the
+evidence gates and local integration. Until those gates pass, the single-backend
+implementation remains the operational shape. This decision authorizes neither
+implementation nor Railway configuration/deployment in the planning-only task.

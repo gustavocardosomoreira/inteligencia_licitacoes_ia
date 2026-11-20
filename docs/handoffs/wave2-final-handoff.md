@@ -25,7 +25,13 @@ Updated: 2026-11-20. Active branch: `codex/fix-idle-resources-20261118`.
   expected behavior. The deployed workspace-only restriction must be replaced by
   efficient global selection preserving ADR-003. The revised proposal is saved in
   [idle resources and global hydration](../architecture/idle_resources_and_global_hydration_proposal.md).
-  Implementation/performance validation are pending; this step only records the plan.
+  The canonical next-work plan is
+  [minimal hydration runtime](../architecture/minimal_hydrator_execution_plan.md):
+  characterize global behavior, compare lean Python and Go, then select/integrate
+  only if compatibility and total-cost gates pass. The user permits planning a
+  separate deployable under that condition; ADR-014 records the limited exception.
+  Browser inactivity is included. Planning is complete; prototypes, application
+  implementation and any Railway deployment remain unstarted by this task.
 
 ## Goal
 
