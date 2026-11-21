@@ -5,12 +5,14 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-COPY requirements-hydrator.txt .
+# Railway builds this service from the repository root so it does not inherit
+# backend/railway.toml, which belongs to the web/API service.
+COPY backend/requirements-hydrator.txt ./requirements-hydrator.txt
 RUN pip install --no-cache-dir -r requirements-hydrator.txt \
     && addgroup --system app \
     && adduser --system --ingroup app app
 
-COPY --chown=app:app app ./app
+COPY --chown=app:app backend/app ./app
 
 USER app
 EXPOSE 8080
