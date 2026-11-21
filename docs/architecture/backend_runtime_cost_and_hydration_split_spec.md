@@ -1,6 +1,6 @@
 # Backend runtime cost and hydration split — implementation spec
 
-`status`: `IMPLEMENTED LOCALLY — Railway DEV validation pending`
+`status`: `RAILWAY DEV VALIDATED — split active in DEV`
 
 `date`: `2026-11-21`
 
@@ -70,8 +70,44 @@ idle**, **0.00335 vCPU average while draining**, and sampled **0 vCPU while idle
 
 Regression gates after the implementation are green: backend **1619 passed / 11 skipped**;
 frontend **43 files / 470 tests passed**, lint has warnings only, and the production build
-completes. These are local/Windows measurements; Linux/Railway economics remain the Phase
-10 gate. Current evidence does not justify a Go port before those measurements.
+completes.
+
+### Railway DEV evidence
+
+The split is active in Railway DEV. The hydrator is a separate service built from
+`backend/Dockerfile.hydrator` through `RAILWAY_DOCKERFILE_PATH`, with only psycopg and
+its direct dependencies installed. It shares the DEV PostgreSQL canonical state and uses
+the private Railway network plus a shared bearer token for wake dispatch. Production was
+not changed.
+
+Measured Linux/Railway behavior during a real global drain:
+
+- API while awake: about **103.0 MB** by Railway metrics; PID 1 was **101,224 kB RSS**
+  with two threads.
+- Hydrator: about **41.0 MB average** and **41.55 MB maximum** by Railway metrics over a
+  five-minute draining window; PID 1 was about **47 MB RSS** with one thread.
+- Hydrator CPU over that five-minute drain: **0.00791 vCPU average**, **0.03865 vCPU max**.
+- Public `POST /api/hydration/wake` started drain session
+  `8905a31c70db45ae8158c43734e726b9`.
+- The backend's last HTTP request was at **03:28:30 UTC** and its last observed egress at
+  **03:28:34 UTC**. It reached Railway **SLEEPING** at **03:35:50 UTC** while the hydrator
+  remained active, `draining`, and renewed its executor lease at **03:35:57 UTC**.
+- A subsequent foreground request woke the API; it returned the same active drain session
+  while the hydrator remained running. This verifies independent sleep/wake in both
+  directions.
+
+At the current Railway rates used for this project ($10/GB-month RAM and
+$20/vCPU-month CPU), keeping the measured hydrator drain awake **24/7 for an entire month**
+projects to about **$0.41/month memory + $0.16/month CPU = $0.57/month compute**. The
+historical user-reported backend compute was **$2.5283 memory + $1.5033 CPU = $4.0316**,
+so this unattended-drain shape is about **85.9% lower** even under the deliberately
+conservative assumption that the hydrator never sleeps for the whole month. When the
+drain completes and Railway sleeps it, compute falls further.
+
+These measurements do **not** justify a Go port. Python already reaches a small enough
+Linux footprint and low enough measured cost that a second implementation would add
+material maintenance/compatibility cost for limited economic gain. Reopen the Go gate only
+if sustained Railway billing or a future soak materially misses these numbers.
 
 ## Audit completed before implementation
 
@@ -424,6 +460,12 @@ Measure independent sleep behavior explicitly:
 The primary economic success case is **API memory-time near zero during long unattended
 background drains**, not merely a lower RSS while both services stay awake.
 
+DEV validation on 2026-11-21 completed items 1–3 above: the API was observed awake, then
+sleeping while the hydrator continued a real drain, and then waking again without
+interrupting that drain. Items 4–5 are naturally deferred until the current global drain
+finishes; the runtime has no recurring HTTP poll after completion, and local integration
+already proved the completed/idle transition.
+
 ## Compatibility and regression contract
 
 All requirements in the compatibility matrix of
@@ -470,15 +512,18 @@ compatibility work to make a memory target pass.
 
 The current evidence supports this planning envelope:
 
-| Shape | Expected order of magnitude |
+| Shape | Measured / current decision |
 | --- | ---: |
-| Current web baseline | ~100–105 MiB |
-| Web after actions 1–4 | ~75–85 MiB target |
-| Minimal Python hydrator | ~25–40 MiB target range |
-| Minimal Go hydrator | ~10–25 MiB exploratory range |
+| API, fresh Windows import | ~92.1–92.3 MiB |
+| API, Railway Linux awake | ~103.0 MB billing metric |
+| Minimal Python hydrator, Railway drain | ~41.0 MB avg / 41.55 MB max |
+| Python hydrator CPU, Railway drain | ~0.00791 vCPU avg |
+| Go hydrator | deferred; current economics do not justify a port |
 
-Only the current baseline is measured as a complete application process. The future
-ranges are planning estimates and must be replaced by benchmark evidence.
+The Railway figures above replace the prior planning ranges for the deployed Python
+shape. The API's absolute awake RSS remains above the original stretch target, but its
+memory-time during unattended hydration is near zero because independent sleep is now
+demonstrated.
 
 The desired billing shape is more important than the absolute web RSS: while unattended
 hydration runs for hours or days, the heavier web/API service should be sleeping and the

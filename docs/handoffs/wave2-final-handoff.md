@@ -28,11 +28,12 @@ Updated: 2026-11-20. Active branch: `codex/fix-idle-resources-20261118`.
   [idle resources and global hydration](../architecture/idle_resources_and_global_hydration_proposal.md).
   The canonical next-work plan is
   [minimal hydration runtime](../architecture/minimal_hydrator_execution_plan.md).
-- Audit on 2026-11-20: the original claim that E0–E4 were fully executed was too
-  strong. Actions 1–4 of the optimized single backend are implemented and validated,
-  but G2/G3 remain unproven because Python and Go do not yet have equivalent
-  PostgreSQL/coordination runtimes. The optimized single Python backend is therefore
-  the provisional architecture, not evidence that Go loses.
+- Audit on 2026-11-20 correctly rejected choosing Go from selector-only evidence. That
+  uncertainty is now superseded by the 2026-11-21 Railway split measurement: the complete
+  Python hydrator runs at about 41 MB and low single-digit millivCPU average during a real
+  drain. The accepted gate does not require a Go implementation when measured Python
+  economics already solve the cost problem, so Go is deferred rather than declared
+  technically inferior.
 - E4 restores startup/global hydration, preserves active/focused priority, batches
   candidate and cache reads in bounded groups, stores a lightweight derived cache-state
   projection, uses a per-session selection index, and refreshes only the workspace
@@ -45,9 +46,9 @@ Updated: 2026-11-20. Active branch: `codex/fix-idle-resources-20261118`.
   169 rows. Ten idle seconds used zero process CPU and no additional RSS.
 - Affected regression: 195 tests pass with no failures, including explicit 256/256/88
   batching and per-workspace invalidation tests. Migration upgrade/downgrade/backfill
-  and Python/Go deterministic trace evidence remain valid. E5 remains responsible for
-  forgotten-tab traffic suppression. The optimized global implementation is deployed in DEV;
-  sustained soak and the future split-runtime validation remain pending.
+  and Python/Go deterministic trace evidence remain valid. E5 forgotten-tab suppression is
+  implemented. The optimized global implementation and independent Python hydrator are
+  deployed in DEV.
 - Action 6 was completed on 2026-11-20: idle transition now drops the reconstructible
   completed/deferred/excluded/yielded-focus sets as well as selection indexes and worker
   ownership. The affected regression is now 197 tests passing, including explicit
@@ -72,9 +73,16 @@ Updated: 2026-11-20. Active branch: `codex/fix-idle-resources-20261118`.
   protections are implemented locally. The disposable-DB split integration against real
   DEV PostgreSQL passed, including API-off/hydrator-draining and foreground-preemption
   behavior. Backend regression is **1619 passed / 11 skipped**; frontend is **470 passed**
-  with lint warnings only and a successful production build. Railway/Linux measurement
-  and independent sleep validation are the remaining deployment gate; Go remains
-  evidence-driven after those measurements.
+  with lint warnings only and a successful production build.
+- Railway DEV split validation completed on 2026-11-21. The API measured about **103.0 MB**
+  while awake. The hydrator measured about **41.0 MB average / 41.55 MB max** and
+  **0.00791 vCPU average** over a five-minute real drain. After the last backend HTTP
+  request at 03:28:30 UTC, Railway put the API into **SLEEPING** at 03:35:50 while the
+  hydrator remained `draining` and renewed its executor lease. A later request woke the
+  API and returned the same drain session. At current rates, a deliberately conservative
+  24/7 month of hydration projects to about **$0.57/month** for hydrator RAM+CPU, versus
+  the user's historical **$4.0316/month** backend RAM+CPU. Go is therefore deferred unless
+  later sustained billing materially misses this result.
 
 ## Goal
 

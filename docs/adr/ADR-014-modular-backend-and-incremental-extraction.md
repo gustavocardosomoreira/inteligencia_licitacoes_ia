@@ -62,8 +62,12 @@ The hydrator must not keep the web process awake by calling it for each work uni
 Implementation note, 2026-11-21: the process-independent PostgreSQL coordination seam,
 external hydration gateway and standalone minimal Python hydrator are implemented and
 have passed local split integration against disposable state on Railway DEV PostgreSQL.
-The remaining decision gate is real Railway/Linux runtime and sleep economics; production
-remains unchanged.
+Railway DEV subsequently validated the complete split: the API slept while a real global
+drain continued in the hydrator, then woke on demand without interrupting that drain.
+The hydrator measured about 41 MB and 0.0079 vCPU average during the observed drain. This
+satisfies the economic gate for the Python implementation; a Go port is deferred unless
+later sustained Railway billing materially changes the result. Production remains
+unchanged.
 
 Language is still evidence-driven. The implementation sequence builds/measures a minimal
 Python hydrator first and evaluates Go when the Python footprint or projected always-on
