@@ -142,6 +142,54 @@ def test_empty_wake_reaches_idle_complete_without_polling(sessions):
     assert sleeps == []
 
 
+def test_idle_complete_releases_reconstructible_session_state(sessions):
+    _candidate(sessions)
+    coordinator = HydrationCoordinator(
+        procurement_acquisition=ProcurementAcquisition(FakeTransport()),
+        session_factory=sessions,
+        sleep_fn=lambda _seconds: None,
+    )
+
+    coordinator.wake(reason="startup")
+
+    assert coordinator.wait_for_idle(timeout=2)
+    assert coordinator.snapshot().state is HydrationLifecycle.IDLE_COMPLETE
+    assert coordinator._thread is None
+    assert coordinator._active_selection_index is None
+    assert coordinator._global_selection_index is None
+    assert coordinator._completed_resources == set()
+    assert coordinator._deferred_resources == set()
+    assert coordinator._excluded_candidates == set()
+    assert coordinator._yielded_focused_candidates == set()
+
+
+def test_idle_deferred_releases_reconstructible_session_state(sessions):
+    _candidate(sessions)
+
+    class AlwaysFailTransport(FakeTransport):
+        def fetch(self, numero_controle_pncp, ref):
+            self.calls.append((numero_controle_pncp, ref.key))
+            raise RuntimeError("controlled PNCP outage")
+
+    coordinator = HydrationCoordinator(
+        procurement_acquisition=ProcurementAcquisition(AlwaysFailTransport()),
+        session_factory=sessions,
+        sleep_fn=lambda _seconds: None,
+    )
+
+    coordinator.wake(reason="startup")
+
+    assert coordinator.wait_for_idle(timeout=2)
+    assert coordinator.snapshot().state is HydrationLifecycle.IDLE_DEFERRED
+    assert coordinator._thread is None
+    assert coordinator._active_selection_index is None
+    assert coordinator._global_selection_index is None
+    assert coordinator._completed_resources == set()
+    assert coordinator._deferred_resources == set()
+    assert coordinator._excluded_candidates == set()
+    assert coordinator._yielded_focused_candidates == set()
+
+
 def test_wake_acknowledges_idle_without_starting_a_worker(sessions):
     coordinator = HydrationCoordinator(
         procurement_acquisition=ProcurementAcquisition(FakeTransport()),

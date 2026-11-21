@@ -175,6 +175,16 @@ class HydrationCoordinator:
         with self._lock:
             return HydrationSnapshot(self._state, self._session_id)
 
+    def _release_session_state_locked(self) -> None:
+        """Drop reconstructible per-drain state once the executor becomes idle."""
+        self._deferred_resources.clear()
+        self._completed_resources.clear()
+        self._yielded_focused_candidates.clear()
+        self._excluded_candidates.clear()
+        self._active_selection_index = None
+        self._active_selection_workspace_id = None
+        self._global_selection_index = None
+
     def wake(
         self,
         *,
@@ -207,13 +217,7 @@ class HydrationCoordinator:
 
             self._state = HydrationLifecycle.DRAINING
             self._session_id = uuid.uuid4().hex
-            self._deferred_resources.clear()
-            self._completed_resources.clear()
-            self._yielded_focused_candidates.clear()
-            self._excluded_candidates.clear()
-            self._active_selection_index = None
-            self._active_selection_workspace_id = None
-            self._global_selection_index = None
+            self._release_session_state_locked()
             self._idle_event.clear()
             self._stop_event.clear()
 
@@ -254,9 +258,7 @@ class HydrationCoordinator:
 
                 self._state = HydrationLifecycle.IDLE_COMPLETE
                 self._thread = None
-                self._active_selection_index = None
-                self._active_selection_workspace_id = None
-                self._global_selection_index = None
+                self._release_session_state_locked()
                 self._idle_event.set()
                 return HydrationWakeAcknowledgement(
                     HydrationWakeStatus.IDLE,
@@ -298,9 +300,7 @@ class HydrationCoordinator:
                         else HydrationLifecycle.IDLE_COMPLETE
                     )
                     self._thread = None
-                    self._active_selection_index = None
-                    self._active_selection_workspace_id = None
-                    self._global_selection_index = None
+                    self._release_session_state_locked()
                     self._idle_event.set()
                     return
         except Exception:
@@ -311,9 +311,7 @@ class HydrationCoordinator:
                     if self._state is HydrationLifecycle.DRAINING:
                         self._state = HydrationLifecycle.IDLE_DEFERRED
                     self._thread = None
-                    self._active_selection_index = None
-                    self._active_selection_workspace_id = None
-                    self._global_selection_index = None
+                    self._release_session_state_locked()
                     self._idle_event.set()
 
     def _has_immediately_eligible_work(self) -> bool:

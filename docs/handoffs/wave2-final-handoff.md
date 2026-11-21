@@ -47,6 +47,10 @@ Updated: 2026-11-20. Active branch: `codex/fix-idle-resources-20261118`.
   batching and per-workspace invalidation tests. Migration upgrade/downgrade/backfill
   and Python/Go deterministic trace evidence remain valid. E5 remains responsible for
   forgotten-tab traffic suppression. The optimized global implementation is not deployed.
+- Action 6 was completed on 2026-11-20: idle transition now drops the reconstructible
+  completed/deferred/excluded/yielded-focus sets as well as selection indexes and worker
+  ownership. The affected regression is now 197 tests passing, including explicit
+  `idle_complete` and `idle_deferred` release checks.
 - Full backend regression initially reported 1,602 passed / 11 skipped / 3 failed. One
   failure was an outdated wake mock and was fixed; two were unrelated Maestro/LiteLLM
   timeouts. All three failing tests passed on isolated rerun.
@@ -54,6 +58,15 @@ Updated: 2026-11-20. Active branch: `codex/fix-idle-resources-20261118`.
   because the window includes the earlier expensive behavior; its latest light sample is
   105.6 MB / 0.00034 vCPU. Current PostgreSQL sample is about 280 MB / 0.00126 vCPU.
   Official container rates are $10/GB-month RAM and $20/vCPU-month CPU.
+- Baseline-memory investigation reproduces Railway locally: importing `main` reaches
+  about 105.2–105.6 MiB. A bare Python+psutil process is about 18.1 MiB; FastAPI alone
+  about 43.5 MiB; FastAPI+SQLAlchemy about 61.9 MiB; adding psycopg reaches about
+  68.4 MiB. `app.db.session` alone reaches about 85.7 MiB and `workspace_endpoints`
+  about 103.7 MiB. One concrete avoidable cost is package initialization for
+  `app.investigation`: importing its persistence module executes the heavy package
+  `__init__`; bypassing that package initialization reduced the equivalent DB startup
+  path from about 85.8 MiB to 75.6 MiB locally. No baseline optimization has yet been
+  committed; these numbers are diagnostic evidence for the next pass.
 
 ## Goal
 

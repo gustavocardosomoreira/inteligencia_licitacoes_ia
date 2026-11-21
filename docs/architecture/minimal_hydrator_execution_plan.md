@@ -1,6 +1,6 @@
 # Plano de execução para um hidratador mínimo compatível com o aplicativo
 
-Data: 2026-11-20. Estado: as ações 1–4 da otimização do backend foram implementadas
+Data: 2026-11-20. Estado: as ações 1–6 da otimização do backend foram implementadas
 e validadas localmente. E0/E1/E4 têm evidência funcional e de desempenho; E2 foi
 validada apenas no núcleo puro e E3 permanece uma decisão provisória porque G2/G3
 não foram medidos com runtimes Python/Go equivalentes. E5/E6 e qualquer implantação
@@ -37,7 +37,7 @@ Decisões fechadas para o planejamento:
 
 ## Resultado da execução e auditoria E0–E4
 
-A auditoria desta rodada confirmou a implementação das ações 1–4 da proposta de
+A auditoria desta rodada confirmou a implementação das ações 1–6 da proposta de
 seleção eficiente, recuperando duas lacunas: a projeção global ainda materializava
 todo o corpus e um novo candidato invalidava o índice global inteiro. O código agora
 lê candidatos/cache em lotes de 256 e recompõe somente o workspace alterado.
@@ -79,6 +79,11 @@ específicos provando lotes 256/256/88 para 600 candidatos e atualização apena
 workspace afetado. A migration já havia sido exercitada em upgrade/downgrade/backfill.
 O corpus Python/Go continua idêntico. A parte do G5 referente a abas esquecidas pertence
 à E5 e permanece explicitamente pendente.
+
+O fechamento da ação 6 acrescentou liberação explícita dos conjuntos reconstruíveis
+`completed`, `deferred`, `excluded` e `yielded focus` quando o executor chega a idle,
+além dos índices já descartados. A regressão afetada passou a 197 testes, incluindo
+casos específicos de `idle_complete` e `idle_deferred` sem retenção dessas estruturas.
 
 A suíte completa do backend terminou inicialmente em 1.602 passados, 11 pulados e três
 falhas. Uma falha era um mock antigo da assinatura de `wake`, atualizado para verificar
