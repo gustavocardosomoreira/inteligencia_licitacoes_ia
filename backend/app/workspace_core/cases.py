@@ -31,6 +31,7 @@ from app.procurement import (
 from app.procurement.discovery import ProcurementDiscovery
 from app.services.candidate_decision_service import CandidateDecisionService
 
+from .errors import CandidateNavigationNotFound
 from .execution import AuthorizationPolicy, ExecutionContext
 from .referential import ReferentialRevisionService
 from .retention import ConversationRetentionPort
@@ -424,10 +425,6 @@ class WorkspaceLifecycleCases(_ScopedCases):
     ):
         self._authorize(context, action="workspace.referential.read", workspace_id=workspace_id)
         return self._referentials.list_revisions(db, workspace_id)
-
-
-class CandidateNavigationNotFound(LookupError):
-    """Raised when prepare-base cannot resolve a candidate inside the Workspace."""
 
 
 class CandidateNavigationCases(_ScopedCases):

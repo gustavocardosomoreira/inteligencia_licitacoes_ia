@@ -18,11 +18,11 @@ from app.entry_preparation import (
     PreparationNotFound,
 )
 from app.entry_preparation.confirmation import (
-    EntryConfirmationError,
     EntryConfirmationResult,
     EntryConfirmationService,
     SearchScope,
 )
+from app.entry_preparation.errors import EntryConfirmationError, EntryPreparationCaseError
 from app.entry_preparation.proposal import (
     EntryProposalValidationError,
     ExceptionConfirmationKey,
@@ -33,21 +33,6 @@ from app.workspace_core import AuthorizationPolicy, ExecutionContext
 
 
 logger = logging.getLogger(__name__)
-
-
-class EntryPreparationCaseError(ValueError):
-    def __init__(
-        self,
-        code: str,
-        message: str,
-        *,
-        retryable: bool = False,
-        field_errors: list[dict[str, Any]] | None = None,
-    ) -> None:
-        super().__init__(message)
-        self.code = code
-        self.retryable = retryable
-        self.field_errors = field_errors or []
 
 
 @dataclass(frozen=True)

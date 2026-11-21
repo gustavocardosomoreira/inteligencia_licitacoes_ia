@@ -43,3 +43,29 @@ The [execution plan](../architecture/minimal_hydrator_execution_plan.md) defines
 evidence gates and local integration. Until those gates pass, the single-backend
 implementation remains the operational shape. This decision authorizes neither
 implementation nor Railway configuration/deployment in the planning-only task.
+
+## 2026-11-20 accepted cost/sleep target
+
+After measuring the web baseline at about 100–105 MiB and confirming that the hydration
+selector itself can be small, the user accepted a phased target in which the Python web
+process is first reduced through import/composition work and hydration is then extracted
+into an independently sleepable deployable. This is now the target deployment shape for
+the cost-remediation work; the **cutover** remains gated by behavior, coordination and
+measured economics.
+
+The exception remains narrow. Workspace Core and Procurement retain ownership, canonical
+facts remain in PostgreSQL/cache, and no general event bus or service decomposition is
+introduced. Process-local foreground admission, single-flight, cooldown and executor
+ownership must be replaced by process-independent coordination before the split is active.
+The hydrator must not keep the web process awake by calling it for each work unit.
+
+Implementation note, 2026-11-21: the process-independent PostgreSQL coordination seam,
+external hydration gateway and standalone minimal Python hydrator are implemented and
+have passed local split integration against disposable state on Railway DEV PostgreSQL.
+The remaining decision gate is real Railway/Linux runtime and sleep economics; production
+remains unchanged.
+
+Language is still evidence-driven. The implementation sequence builds/measures a minimal
+Python hydrator first and evaluates Go when the Python footprint or projected always-on
+cost makes the extra implementation worthwhile. The complete implementation contract is
+[backend_runtime_cost_and_hydration_split_spec.md](../architecture/backend_runtime_cost_and_hydration_split_spec.md).

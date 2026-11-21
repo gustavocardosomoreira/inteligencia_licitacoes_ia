@@ -5,12 +5,17 @@ import threading
 import uuid
 from dataclasses import dataclass, replace
 from datetime import datetime
-from enum import Enum
 from types import SimpleNamespace
 from typing import Iterable, List, Mapping, Optional, Sequence
 
 from sqlalchemy.orm import Session
 
+from app.hydration_contract import (
+    HydrationLifecycle,
+    HydrationSnapshot,
+    HydrationWakeAcknowledgement,
+    HydrationWakeStatus,
+)
 from app.hydration_selection import (
     CandidateSnapshot,
     ResourceSnapshot,
@@ -35,31 +40,6 @@ from app.workspace_core import (
 )
 
 logger = logging.getLogger(__name__)
-
-
-class HydrationLifecycle(str, Enum):
-    DRAINING = "draining"
-    IDLE_COMPLETE = "idle_complete"
-    IDLE_DEFERRED = "idle_deferred"
-
-
-class HydrationWakeStatus(str, Enum):
-    STARTED = "started"
-    ALREADY_RUNNING = "already_running"
-    IDLE = "idle"
-
-
-@dataclass(frozen=True)
-class HydrationSnapshot:
-    state: HydrationLifecycle
-    session_id: Optional[str]
-
-
-@dataclass(frozen=True)
-class HydrationWakeAcknowledgement:
-    status: HydrationWakeStatus
-    state: HydrationLifecycle
-    session_id: Optional[str]
 
 
 @dataclass(frozen=True)
@@ -126,6 +106,11 @@ class HydrationCoordinator:
         self._procurement = procurement_acquisition or get_procurement_acquisition()
         self._sleep = sleep_fn
         self._session_factory = session_factory
+        from app.runtime_coordination import coordination_for_session_factory
+
+        self._shared_coordination = coordination_for_session_factory(session_factory)
+        self._executor_lease = None
+        self._shared_priority_generation = 0
         self._authorization_policy = (
             authorization_policy or PermitAllAuthorizationPolicy()
         )
@@ -140,25 +125,78 @@ class HydrationCoordinator:
         self.FAST_N = 5
         self.SLOW_N = 30
 
+    def _apply_shared_snapshot_locked(self, snapshot) -> None:
+        if snapshot.requested_generation != self._wake_generation:
+            self._wake_generation = snapshot.requested_generation
+            self._active_selection_index = None
+            self._global_selection_index = None
+        if snapshot.priority_generation != self._shared_priority_generation:
+            self._shared_priority_generation = snapshot.priority_generation
+            self._yielded_focused_candidates.clear()
+        self._active_workspace_id = snapshot.active_workspace_id
+        if (
+            snapshot.focused_workspace_id is not None
+            and snapshot.focused_candidate_id is not None
+        ):
+            self._focused_candidate = (
+                snapshot.focused_workspace_id,
+                int(snapshot.focused_candidate_id),
+            )
+        else:
+            self._focused_candidate = None
+
     def set_active_workspace_id(self, workspace_id: Optional[str]):
         """Thread-safe setter for the active workspace."""
+        shared_snapshot = None
+        if self._shared_coordination is not None:
+            shared_snapshot = self._shared_coordination.set_hydration_active_workspace(
+                workspace_id
+            )
         with self._lock:
-            self._active_workspace_id = workspace_id
+            if shared_snapshot is not None:
+                self._apply_shared_snapshot_locked(shared_snapshot)
+            else:
+                self._active_workspace_id = workspace_id
 
     def get_active_workspace_id(self) -> Optional[str]:
         """Thread-safe getter for the active workspace."""
+        shared_snapshot = None
+        if self._shared_coordination is not None:
+            shared_snapshot = self._shared_coordination.hydration_snapshot()
         with self._lock:
+            if shared_snapshot is not None:
+                self._apply_shared_snapshot_locked(shared_snapshot)
             return self._active_workspace_id
 
     def focus_candidate(self, workspace_id: str, candidate_id: int) -> None:
         """Prefer one visible candidate without starting a new drain session."""
+        shared_snapshot = None
+        if self._shared_coordination is not None:
+            shared_snapshot = self._shared_coordination.set_hydration_focus(
+                workspace_id,
+                int(candidate_id),
+            )
         with self._lock:
-            self._active_workspace_id = workspace_id
-            self._focused_candidate = (workspace_id, int(candidate_id))
-            self._wake_generation += 1
+            if shared_snapshot is not None:
+                self._apply_shared_snapshot_locked(shared_snapshot)
+            else:
+                self._active_workspace_id = workspace_id
+                self._focused_candidate = (workspace_id, int(candidate_id))
+                self._wake_generation += 1
 
     def clear_candidate_focus(self, workspace_id: str, candidate_id: int) -> bool:
         """Clear focus only when the closing card still owns it."""
+        if self._shared_coordination is not None:
+            updated = self._shared_coordination.clear_hydration_focus(
+                workspace_id,
+                int(candidate_id),
+            )
+            if updated:
+                snapshot = self._shared_coordination.hydration_snapshot()
+                with self._lock:
+                    self._apply_shared_snapshot_locked(snapshot)
+            return updated
+
         with self._lock:
             expected = (workspace_id, int(candidate_id))
             if self._focused_candidate != expected:
@@ -172,6 +210,17 @@ class HydrationCoordinator:
             return self._active_workspace_id, self._focused_candidate
 
     def snapshot(self) -> HydrationSnapshot:
+        if self._shared_coordination is not None:
+            shared = self._shared_coordination.hydration_snapshot()
+            with self._lock:
+                self._apply_shared_snapshot_locked(shared)
+                try:
+                    lifecycle = HydrationLifecycle(shared.lifecycle)
+                except ValueError:
+                    lifecycle = HydrationLifecycle.IDLE_DEFERRED
+                self._state = lifecycle
+                self._session_id = shared.session_id
+                return HydrationSnapshot(lifecycle, shared.session_id)
         with self._lock:
             return HydrationSnapshot(self._state, self._session_id)
 
@@ -193,6 +242,13 @@ class HydrationCoordinator:
         candidate_workspace_id: Optional[str] = None,
     ) -> HydrationWakeAcknowledgement:
         """Wake one reconstructible drain session, reusing an active worker."""
+        if self._shared_coordination is not None:
+            return self._wake_shared(
+                reason=reason,
+                active_workspace_id=active_workspace_id,
+                candidate_workspace_id=candidate_workspace_id,
+            )
+
         with self._lock:
             if reason == "candidate_committed":
                 self._candidate_generation += 1
@@ -201,8 +257,6 @@ class HydrationCoordinator:
                         self._candidate_generation
                     )
                 else:
-                    # Legacy/internal callers that cannot identify the workspace
-                    # retain the safe full-invalidation behavior.
                     self._active_selection_index = None
                     self._global_selection_index = None
             if active_workspace_id is not None:
@@ -266,11 +320,132 @@ class HydrationCoordinator:
                     self._session_id,
                 )
 
+    def _wake_shared(
+        self,
+        *,
+        reason: str,
+        active_workspace_id: Optional[str],
+        candidate_workspace_id: Optional[str],
+    ) -> HydrationWakeAcknowledgement:
+        shared = self._shared_coordination
+        snapshot = shared.request_hydration_wake(
+            reason=reason,
+            active_workspace_id=active_workspace_id,
+            candidate_workspace_id=candidate_workspace_id,
+        )
+        with self._lock:
+            if reason == "candidate_committed":
+                self._candidate_generation += 1
+                if candidate_workspace_id is not None:
+                    self._workspace_candidate_generations[candidate_workspace_id] = (
+                        self._candidate_generation
+                    )
+                else:
+                    self._active_selection_index = None
+                    self._global_selection_index = None
+            self._apply_shared_snapshot_locked(snapshot)
+            if (
+                self._state is HydrationLifecycle.DRAINING
+                and self._executor_lease is not None
+            ):
+                return HydrationWakeAcknowledgement(
+                    HydrationWakeStatus.ALREADY_RUNNING,
+                    self._state,
+                    self._session_id,
+                )
+
+            session_id = uuid.uuid4().hex
+            lease = shared.claim_hydration_executor(session_id=session_id)
+            if lease is None:
+                current = shared.hydration_snapshot()
+                self._apply_shared_snapshot_locked(current)
+                try:
+                    lifecycle = HydrationLifecycle(current.lifecycle)
+                except ValueError:
+                    lifecycle = HydrationLifecycle.IDLE_DEFERRED
+                self._state = lifecycle
+                self._session_id = current.session_id
+                return HydrationWakeAcknowledgement(
+                    HydrationWakeStatus.ALREADY_RUNNING,
+                    lifecycle,
+                    current.session_id,
+                )
+
+            self._executor_lease = lease
+            self._state = HydrationLifecycle.DRAINING
+            self._session_id = session_id
+            self._release_session_state_locked()
+            self._idle_event.clear()
+            self._stop_event.clear()
+
+        while True:
+            current = shared.observe_hydration_control(lease)
+            with self._lock:
+                self._apply_shared_snapshot_locked(current)
+                observed_generation = current.requested_generation
+
+            try:
+                has_work = self._has_immediately_eligible_work()
+            except Exception:
+                logger.exception("Failed to inspect hydration backlog before wake")
+                has_work = True
+
+            if has_work:
+                try:
+                    worker = threading.Thread(
+                        target=self._drain_loop,
+                        daemon=True,
+                        name="metadata-hydration-drain",
+                    )
+                    with self._lock:
+                        self._thread = worker
+                    worker.start()
+                except Exception:
+                    try:
+                        shared.abandon_hydration_executor(lease)
+                    finally:
+                        with self._lock:
+                            self._executor_lease = None
+                            self._thread = None
+                            self._state = HydrationLifecycle.IDLE_DEFERRED
+                            self._idle_event.set()
+                    logger.exception("Failed to start hydration drain worker")
+                    raise
+                return HydrationWakeAcknowledgement(
+                    HydrationWakeStatus.STARTED,
+                    HydrationLifecycle.DRAINING,
+                    session_id,
+                )
+
+            if not shared.try_finish_hydration(
+                lease,
+                observed_generation=observed_generation,
+                lifecycle=HydrationLifecycle.IDLE_COMPLETE.value,
+            ):
+                continue
+            with self._lock:
+                self._executor_lease = None
+                self._state = HydrationLifecycle.IDLE_COMPLETE
+                self._thread = None
+                self._release_session_state_locked()
+                self._idle_event.set()
+                return HydrationWakeAcknowledgement(
+                    HydrationWakeStatus.IDLE,
+                    self._state,
+                    self._session_id,
+                )
+
     def wait_for_idle(self, timeout: Optional[float] = None) -> bool:
         """Wait on the lifecycle transition without polling or sleeping."""
         return self._idle_event.wait(timeout)
 
     def _drain_loop(self) -> None:
+        if self._shared_coordination is not None:
+            self._drain_loop_shared()
+            return
+        self._drain_loop_local()
+
+    def _drain_loop_local(self) -> None:
         """Drain reconstructible work until the current wake generation is empty."""
         completed_units = 0
         current_worker = threading.current_thread()
@@ -310,6 +485,75 @@ class HydrationCoordinator:
                 if self._thread is current_worker:
                     if self._state is HydrationLifecycle.DRAINING:
                         self._state = HydrationLifecycle.IDLE_DEFERRED
+                    self._thread = None
+                    self._release_session_state_locked()
+                    self._idle_event.set()
+
+    def _drain_loop_shared(self) -> None:
+        shared = self._shared_coordination
+        completed_units = 0
+        current_worker = threading.current_thread()
+        lease = self._executor_lease
+        if lease is None:
+            return
+
+        finished = False
+        try:
+            while not self._stop_event.is_set():
+                snapshot = shared.observe_hydration_control(lease)
+                with self._lock:
+                    self._apply_shared_snapshot_locked(snapshot)
+                    observed_generation = snapshot.requested_generation
+
+                db = self._session_factory()
+                try:
+                    work = self._next_work_item(db)
+                finally:
+                    db.close()
+
+                if work is not None:
+                    self._execute_work_item(work)
+                    self._wait_between_units(completed_units)
+                    completed_units += 1
+                    continue
+
+                with self._lock:
+                    lifecycle = (
+                        HydrationLifecycle.IDLE_DEFERRED
+                        if self._deferred_resources
+                        else HydrationLifecycle.IDLE_COMPLETE
+                    )
+                if not shared.try_finish_hydration(
+                    lease,
+                    observed_generation=observed_generation,
+                    lifecycle=lifecycle.value,
+                ):
+                    continue
+
+                finished = True
+                with self._lock:
+                    self._executor_lease = None
+                    self._state = lifecycle
+                    self._thread = None
+                    self._release_session_state_locked()
+                    self._idle_event.set()
+                return
+        except Exception:
+            logger.exception("Hydration drain worker failed")
+        finally:
+            if not finished:
+                try:
+                    shared.abandon_hydration_executor(
+                        lease,
+                        lifecycle=HydrationLifecycle.IDLE_DEFERRED.value,
+                    )
+                except Exception:
+                    logger.exception("Failed to release hydration executor lease")
+            with self._lock:
+                if self._thread is current_worker:
+                    if self._state is HydrationLifecycle.DRAINING:
+                        self._state = HydrationLifecycle.IDLE_DEFERRED
+                    self._executor_lease = None
                     self._thread = None
                     self._release_session_state_locked()
                     self._idle_event.set()

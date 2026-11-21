@@ -6,9 +6,9 @@ Updated: 2026-11-20. Active branch: `codex/fix-idle-resources-20261118`.
 
 - DEV was observed at about 667 MiB RSS, 51 threads, and roughly 28–34% CPU while
   hydration remained in `draining`.
-- Railway DEV still runs the 2026-11-18 hotfix in which background hydration is
-  workspace-scoped. The local branch described below restores the required global
-  behavior but has **not** been deployed.
+- Railway DEV backend and frontend now track `codex/fix-idle-resources-20261118`.
+  Commit `394a393` deployed successfully on 2026-11-20, restoring the optimized global
+  hydration behavior and completing Action 6 idle-state release. Production was untouched.
 - The global `LLMStatusBar` no longer polls `/api/llm/status` every 12 seconds; it
   refreshes on mount and user interaction.
 - Heavy AGY/LLM/report/XLSX dependencies are lazy-loaded. A fresh local `main` import
@@ -23,8 +23,8 @@ Updated: 2026-11-20. Active branch: `codex/fix-idle-resources-20261118`.
   over 10 seconds. `/health` is OK, hydration reports `idle_complete`, and no
   `/api/llm/status` requests were observed in the following five-minute HTTP-log window.
 - User clarification on 2026-11-20: global hydration and forgotten browser tabs are
-  expected behavior. The deployed workspace-only restriction must be replaced by
-  efficient global selection preserving ADR-003. The revised proposal is saved in
+  expected behavior. The former workspace-only restriction was replaced by efficient
+  global selection preserving ADR-003. The revised proposal is saved in
   [idle resources and global hydration](../architecture/idle_resources_and_global_hydration_proposal.md).
   The canonical next-work plan is
   [minimal hydration runtime](../architecture/minimal_hydrator_execution_plan.md).
@@ -46,7 +46,8 @@ Updated: 2026-11-20. Active branch: `codex/fix-idle-resources-20261118`.
 - Affected regression: 195 tests pass with no failures, including explicit 256/256/88
   batching and per-workspace invalidation tests. Migration upgrade/downgrade/backfill
   and Python/Go deterministic trace evidence remain valid. E5 remains responsible for
-  forgotten-tab traffic suppression. The optimized global implementation is not deployed.
+  forgotten-tab traffic suppression. The optimized global implementation is deployed in DEV;
+  sustained soak and the future split-runtime validation remain pending.
 - Action 6 was completed on 2026-11-20: idle transition now drops the reconstructible
   completed/deferred/excluded/yielded-focus sets as well as selection indexes and worker
   ownership. The affected regression is now 197 tests passing, including explicit
@@ -58,15 +59,22 @@ Updated: 2026-11-20. Active branch: `codex/fix-idle-resources-20261118`.
   because the window includes the earlier expensive behavior; its latest light sample is
   105.6 MB / 0.00034 vCPU. Current PostgreSQL sample is about 280 MB / 0.00126 vCPU.
   Official container rates are $10/GB-month RAM and $20/vCPU-month CPU.
-- Baseline-memory investigation reproduces Railway locally: importing `main` reaches
-  about 105.2–105.6 MiB. A bare Python+psutil process is about 18.1 MiB; FastAPI alone
-  about 43.5 MiB; FastAPI+SQLAlchemy about 61.9 MiB; adding psycopg reaches about
-  68.4 MiB. `app.db.session` alone reaches about 85.7 MiB and `workspace_endpoints`
-  about 103.7 MiB. One concrete avoidable cost is package initialization for
-  `app.investigation`: importing its persistence module executes the heavy package
-  `__init__`; bypassing that package initialization reduced the equivalent DB startup
-  path from about 85.8 MiB to 75.6 MiB locally. No baseline optimization has yet been
-  committed; these numbers are diagnostic evidence for the next pass.
+- Baseline-memory work is now implemented locally. The audited fresh `main` import was
+  105.50 MiB; the current branch measures **92.1–92.3 MiB** in fresh Windows processes. The
+  minimal hydrator imports at **39.8–39.9 MiB** and the full local hydrator process measured
+  about **48.25 MiB idle** / **48.37 MiB peak while draining** in the split integration.
+- The follow-up audit for actions 1–4 and the independent-runtime split is frozen in
+  [backend runtime cost and hydration split](../architecture/backend_runtime_cost_and_hydration_split_spec.md).
+  Fresh-process remeasurement on the current branch produced `db.session` 85.60 MiB,
+  scheduler 85.75 MiB, workspace endpoints 103.82 MiB and `main` 105.50 MiB. The spec
+  records the accepted sequence. Actions 1–4, PostgreSQL cross-process coordination,
+  the standalone Python hydrator, external hydration gateway and forgotten-tab polling
+  protections are implemented locally. The disposable-DB split integration against real
+  DEV PostgreSQL passed, including API-off/hydrator-draining and foreground-preemption
+  behavior. Backend regression is **1619 passed / 11 skipped**; frontend is **470 passed**
+  with lint warnings only and a successful production build. Railway/Linux measurement
+  and independent sleep validation are the remaining deployment gate; Go remains
+  evidence-driven after those measurements.
 
 ## Goal
 
@@ -113,6 +121,7 @@ superseded.
   state immediately as a durable packet. Full live research remains occasional acceptance.
 - Validation on 2026-11-15: 10 evaluator tests and 6 app-boundary tests pass; the focused
   Price Research evidence/statistics regression set passes 75 tests with 1 skipped.
-- No Railway deployment, push, or production mutation is authorized by this handoff.
+- The active user instruction authorizes branch publication and Railway DEV deployment
+  for this cost-remediation work. Railway production remains immutable.
 
 Railway production remains immutable. OpenAI models remain prohibited inside Maestro.

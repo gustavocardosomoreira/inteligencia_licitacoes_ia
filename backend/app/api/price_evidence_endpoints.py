@@ -10,15 +10,13 @@ from sqlalchemy.orm import Session
 
 from app.api.execution_dependencies import get_authorization_policy, get_execution_context
 from app.db.session import get_db
-from app.price_research import PriceResearchCases
 from app.services.candidate_decision_service import CandidateDecisionService
-from app.services.price_evidence_service import PriceEvidenceService
-from app.workspace_core import (
+from app.workspace_core.execution import (
     AuthorizationDenied,
     AuthorizationPolicy,
     ExecutionContext,
-    ReferentialRevisionService,
 )
+from app.workspace_core.referential import ReferentialRevisionService
 
 
 router = APIRouter(prefix="/api/workspace", tags=["Price Evidence"])
@@ -103,7 +101,10 @@ class FreezeEvidenceRequest(BaseModel):
 
 def get_price_research_cases(
     policy: AuthorizationPolicy = Depends(get_authorization_policy),
-) -> PriceResearchCases:
+) -> Any:
+    from app.price_research.cases import PriceResearchCases
+    from app.services.price_evidence_service import PriceEvidenceService
+
     decisions = CandidateDecisionService()
     return PriceResearchCases(
         PriceEvidenceService(),
@@ -142,7 +143,7 @@ def create_price_observation(
     request: PriceObservationRequest,
     db: Session = Depends(get_db),
     context: ExecutionContext = Depends(get_execution_context),
-    cases: PriceResearchCases = Depends(get_price_research_cases),
+    cases: Any = Depends(get_price_research_cases),
 ):
     try:
         return cases.create_observation(
@@ -159,7 +160,7 @@ def list_price_observations(
     source_identity: Optional[str] = Query(default=None),
     db: Session = Depends(get_db),
     context: ExecutionContext = Depends(get_execution_context),
-    cases: PriceResearchCases = Depends(get_price_research_cases),
+    cases: Any = Depends(get_price_research_cases),
 ):
     try:
         observations = cases.list_observations(
@@ -185,7 +186,7 @@ def get_price_observation(
     observation_id: str,
     db: Session = Depends(get_db),
     context: ExecutionContext = Depends(get_execution_context),
-    cases: PriceResearchCases = Depends(get_price_research_cases),
+    cases: Any = Depends(get_price_research_cases),
 ):
     try:
         return cases.get_observation(
@@ -210,7 +211,7 @@ def assess_price_observation(
     request: PriceAssessmentRequest,
     db: Session = Depends(get_db),
     context: ExecutionContext = Depends(get_execution_context),
-    cases: PriceResearchCases = Depends(get_price_research_cases),
+    cases: Any = Depends(get_price_research_cases),
 ):
     try:
         return cases.assess_observation(
@@ -231,7 +232,7 @@ def list_price_assessments(
     reference_target_key: Optional[str] = Query(default=None, min_length=1),
     db: Session = Depends(get_db),
     context: ExecutionContext = Depends(get_execution_context),
-    cases: PriceResearchCases = Depends(get_price_research_cases),
+    cases: Any = Depends(get_price_research_cases),
 ):
     try:
         rows = cases.list_assessments(
@@ -266,7 +267,7 @@ def promote_price_assessment(
     request: PartialPromotionRequest,
     db: Session = Depends(get_db),
     context: ExecutionContext = Depends(get_execution_context),
-    cases: PriceResearchCases = Depends(get_price_research_cases),
+    cases: Any = Depends(get_price_research_cases),
 ):
     try:
         return cases.promote_assessment(
@@ -293,7 +294,7 @@ def create_price_basis_transformation(
     request: PriceBasisTransformationRequest,
     db: Session = Depends(get_db),
     context: ExecutionContext = Depends(get_execution_context),
-    cases: PriceResearchCases = Depends(get_price_research_cases),
+    cases: Any = Depends(get_price_research_cases),
 ):
     try:
         return cases.create_price_basis_transformation(
@@ -320,7 +321,7 @@ def list_price_basis_transformations(
     reference_target_key: Optional[str] = Query(default=None, min_length=1),
     db: Session = Depends(get_db),
     context: ExecutionContext = Depends(get_execution_context),
-    cases: PriceResearchCases = Depends(get_price_research_cases),
+    cases: Any = Depends(get_price_research_cases),
 ):
     try:
         rows = cases.list_price_basis_transformations(
@@ -349,7 +350,7 @@ def accept_price_basis_transformation(
     request: PriceBasisTransformationAcceptanceRequest,
     db: Session = Depends(get_db),
     context: ExecutionContext = Depends(get_execution_context),
-    cases: PriceResearchCases = Depends(get_price_research_cases),
+    cases: Any = Depends(get_price_research_cases),
 ):
     try:
         return cases.accept_price_basis_transformation(
@@ -374,7 +375,7 @@ def get_price_evidence_summary(
     objective_referential_revision: Optional[str] = Query(default=None),
     db: Session = Depends(get_db),
     context: ExecutionContext = Depends(get_execution_context),
-    cases: PriceResearchCases = Depends(get_price_research_cases),
+    cases: Any = Depends(get_price_research_cases),
 ):
     try:
         return cases.collection_status(
@@ -404,7 +405,7 @@ def get_price_evidence_report_projection(
     metric: Optional[str] = Query(default=None),
     db: Session = Depends(get_db),
     context: ExecutionContext = Depends(get_execution_context),
-    cases: PriceResearchCases = Depends(get_price_research_cases),
+    cases: Any = Depends(get_price_research_cases),
 ):
     try:
         return cases.report_projection(
@@ -430,7 +431,7 @@ def freeze_price_evidence(
     request: FreezeEvidenceRequest,
     db: Session = Depends(get_db),
     context: ExecutionContext = Depends(get_execution_context),
-    cases: PriceResearchCases = Depends(get_price_research_cases),
+    cases: Any = Depends(get_price_research_cases),
 ):
     try:
         return cases.freeze_sample(
@@ -460,7 +461,7 @@ def get_frozen_price_evidence(
     reference_target_key: Optional[str] = Query(default=None, min_length=1),
     db: Session = Depends(get_db),
     context: ExecutionContext = Depends(get_execution_context),
-    cases: PriceResearchCases = Depends(get_price_research_cases),
+    cases: Any = Depends(get_price_research_cases),
 ):
     try:
         result = cases.get_frozen_sample(db, context, workspace_id, report_id)
@@ -481,7 +482,7 @@ def get_price_research_targets(
     referential_revision: Optional[str] = Query(default=None),
     db: Session = Depends(get_db),
     context: ExecutionContext = Depends(get_execution_context),
-    cases: PriceResearchCases = Depends(get_price_research_cases),
+    cases: Any = Depends(get_price_research_cases),
 ):
     try:
         return cases.research_targets(
@@ -501,7 +502,7 @@ def get_price_research_state(
     cursor: Optional[str] = Query(default=None),
     db: Session = Depends(get_db),
     context: ExecutionContext = Depends(get_execution_context),
-    cases: PriceResearchCases = Depends(get_price_research_cases),
+    cases: Any = Depends(get_price_research_cases),
 ):
     try:
         return cases.research_state(
