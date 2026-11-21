@@ -467,13 +467,15 @@ class PostgresRuntimeCoordination:
     # Hydration control / executor lease
     # ------------------------------------------------------------------
 
-    def request_hydration_wake(
+    def record_hydration_wake(
         self,
+        db: Session,
         *,
         reason: str,
         active_workspace_id: Optional[str] = None,
         candidate_workspace_id: Optional[str] = None,
     ) -> HydrationControlSnapshot:
+        """Record one wake in the caller's transaction without committing it."""
         signal_type = "candidate_committed" if reason == "candidate_committed" else "wake"
         signal_workspace = candidate_workspace_id or active_workspace_id
         signal_key = (
@@ -482,42 +484,75 @@ class PostgresRuntimeCoordination:
             else f"wake:{reason}"
         )
         try:
-            with self._db() as db, db.begin():
-                row = db.execute(
-                    text(
-                        "UPDATE hydration_runtime_control SET "
-                        "requested_generation = requested_generation + 1, "
-                        "priority_generation = priority_generation + "
-                        "CASE WHEN CAST(:active_workspace_id AS VARCHAR) IS NULL "
-                        "THEN 0 ELSE 1 END, "
-                        "active_workspace_id = COALESCE("
-                        "CAST(:active_workspace_id AS VARCHAR), active_workspace_id), "
-                        "updated_at = CURRENT_TIMESTAMP "
-                        "WHERE id = 1 "
-                        "RETURNING requested_generation"
-                    ),
-                    {"active_workspace_id": active_workspace_id},
-                ).mappings().one()
-                generation = int(row["requested_generation"])
-                db.execute(
-                    text(
-                        "INSERT INTO hydration_pending_signals "
-                        "(signal_key, signal_type, generation, workspace_id, candidate_id, updated_at) "
-                        "VALUES (:signal_key, :signal_type, :generation, :workspace_id, NULL, CURRENT_TIMESTAMP) "
-                        "ON CONFLICT (signal_key) DO UPDATE SET "
-                        "signal_type = EXCLUDED.signal_type, generation = EXCLUDED.generation, "
-                        "workspace_id = EXCLUDED.workspace_id, updated_at = CURRENT_TIMESTAMP"
-                    ),
-                    {
-                        "signal_key": signal_key,
-                        "signal_type": signal_type,
-                        "generation": generation,
-                        "workspace_id": signal_workspace,
-                    },
-                )
-                return self._snapshot_from_db(db)
+            row = db.execute(
+                text(
+                    "UPDATE hydration_runtime_control SET "
+                    "requested_generation = requested_generation + 1, "
+                    "priority_generation = priority_generation + "
+                    "CASE WHEN CAST(:active_workspace_id AS VARCHAR) IS NULL "
+                    "THEN 0 ELSE 1 END, "
+                    "active_workspace_id = COALESCE("
+                    "CAST(:active_workspace_id AS VARCHAR), active_workspace_id), "
+                    "updated_at = CURRENT_TIMESTAMP "
+                    "WHERE id = 1 "
+                    "RETURNING requested_generation"
+                ),
+                {"active_workspace_id": active_workspace_id},
+            ).mappings().one()
+            generation = int(row["requested_generation"])
+            db.execute(
+                text(
+                    "INSERT INTO hydration_pending_signals "
+                    "(signal_key, signal_type, generation, workspace_id, candidate_id, updated_at) "
+                    "VALUES (:signal_key, :signal_type, :generation, :workspace_id, NULL, CURRENT_TIMESTAMP) "
+                    "ON CONFLICT (signal_key) DO UPDATE SET "
+                    "signal_type = EXCLUDED.signal_type, generation = EXCLUDED.generation, "
+                    "workspace_id = EXCLUDED.workspace_id, updated_at = CURRENT_TIMESTAMP"
+                ),
+                {
+                    "signal_key": signal_key,
+                    "signal_type": signal_type,
+                    "generation": generation,
+                    "workspace_id": signal_workspace,
+                },
+            )
+            return self._snapshot_from_db(db)
         except Exception as exc:
             raise self._raise_unavailable("hydration wake", exc) from exc
+
+    def request_hydration_wake(
+        self,
+        *,
+        reason: str,
+        active_workspace_id: Optional[str] = None,
+        candidate_workspace_id: Optional[str] = None,
+    ) -> HydrationControlSnapshot:
+        try:
+            with self._db() as db, db.begin():
+                return self.record_hydration_wake(
+                    db,
+                    reason=reason,
+                    active_workspace_id=active_workspace_id,
+                    candidate_workspace_id=candidate_workspace_id,
+                )
+        except Exception as exc:
+            if isinstance(exc, CoordinationUnavailable):
+                raise
+            raise self._raise_unavailable("hydration wake", exc) from exc
+
+    def pending_candidate_generation(self, workspace_id: str) -> Optional[int]:
+        try:
+            with self._db() as db:
+                row = db.execute(
+                    text(
+                        "SELECT generation FROM hydration_pending_signals "
+                        "WHERE signal_key = :signal_key"
+                    ),
+                    {"signal_key": f"candidate:{workspace_id}"},
+                ).mappings().one_or_none()
+                return int(row["generation"]) if row is not None else None
+        except Exception as exc:
+            raise self._raise_unavailable("candidate hydration signal lookup", exc) from exc
 
     def set_hydration_active_workspace(
         self,

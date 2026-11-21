@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Mapping, Optional
 
+from app.db.connectivity import connection_budget, transient_database_error
 from app.hydration_selection import CandidateSnapshot, ResourceSnapshot, select_workspace
 from app.minimal_hydrator.db import (
     CacheRecord,
@@ -99,6 +100,8 @@ class MinimalHydrationRuntime:
         self.SLOW_N = 30
         self.CACHE_TTL = timedelta(days=90)
         self.EMPTY_TTL = timedelta(minutes=5)
+        self.INFRA_RECOVERY_SECONDS = 30.0
+        self.INFRA_RECOVERY_DELAY = 0.5
 
     def reconcile_startup(self) -> Optional[WakeAcknowledgement]:
         snapshot = self.store.snapshot()
@@ -389,28 +392,52 @@ class MinimalHydrationRuntime:
             self.store.renew_resource_claim(claim)
             data = self.client.fetch(numero_controle_pncp, kind)
             fetched_at = datetime.now(timezone.utc)
-            self.store.renew_resource_claim(claim)
-            record = self.store.write_success(
-                numero_controle_pncp,
-                kind,
-                data,
-                attempted_at=attempted_at,
-                fetched_at=fetched_at,
-                claim=claim,
-            )
+            persistence_deadline = time.monotonic() + self.INFRA_RECOVERY_SECONDS
+            with connection_budget(self.INFRA_RECOVERY_SECONDS):
+                while True:
+                    try:
+                        self.store.renew_resource_claim(claim)
+                        record = self.store.write_success(
+                            numero_controle_pncp,
+                            kind,
+                            data,
+                            attempted_at=attempted_at,
+                            fetched_at=fetched_at,
+                            claim=claim,
+                        )
+                        break
+                    except Exception as exc:
+                        if not transient_database_error(exc):
+                            raise
+                        if time.monotonic() >= persistence_deadline:
+                            raise
+                        self._sleep(self.INFRA_RECOVERY_DELAY)
             return self._record_to_result(kind, record)
         except LeaseLost:
             raise
         except Exception as exc:
-            self.store.renew_resource_claim(claim)
-            record = self.store.write_failure(
-                numero_controle_pncp,
-                kind,
-                attempted_at=attempted_at,
-                error=str(exc),
-                prior=prior,
-                claim=claim,
-            )
+            if transient_database_error(exc):
+                raise
+            persistence_deadline = time.monotonic() + self.INFRA_RECOVERY_SECONDS
+            with connection_budget(self.INFRA_RECOVERY_SECONDS):
+                while True:
+                    try:
+                        self.store.renew_resource_claim(claim)
+                        record = self.store.write_failure(
+                            numero_controle_pncp,
+                            kind,
+                            attempted_at=attempted_at,
+                            error=str(exc),
+                            prior=prior,
+                            claim=claim,
+                        )
+                        break
+                    except Exception as persist_exc:
+                        if not transient_database_error(persist_exc):
+                            raise
+                        if time.monotonic() >= persistence_deadline:
+                            raise
+                        self._sleep(self.INFRA_RECOVERY_DELAY)
             return self._record_to_result(kind, record)
         finally:
             try:
@@ -469,7 +496,9 @@ class MinimalHydrationRuntime:
                 self._yielded_focused_candidates.add(
                     (work.workspace_id, work.candidate_id)
                 )
-        except Exception:
+        except Exception as exc:
+            if transient_database_error(exc):
+                raise
             logger.exception(
                 "minimal hydrator failed for %s (%s)",
                 work.numero_controle_pncp,
@@ -501,29 +530,45 @@ class MinimalHydrationRuntime:
         if lease is None:
             return
         completed_units = 0
+        recovery_deadline = time.monotonic() + self.INFRA_RECOVERY_SECONDS
         try:
             while True:
-                snapshot = self.store.observe_executor(lease)
-                work = prefetched
-                prefetched = None
-                if work is None:
-                    work = self._next_work(snapshot)
-                if work is not None:
-                    self._execute_work(work, snapshot)
-                    self._delay_after_unit(completed_units)
-                    completed_units += 1
-                    continue
+                try:
+                    snapshot = self.store.observe_executor(lease)
+                    work = prefetched
+                    prefetched = None
+                    if work is None:
+                        work = self._next_work(snapshot)
+                    if work is not None:
+                        self._execute_work(work, snapshot)
+                        self._delay_after_unit(completed_units)
+                        completed_units += 1
+                        recovery_deadline = time.monotonic() + self.INFRA_RECOVERY_SECONDS
+                        continue
 
-                lifecycle = (
-                    "idle_deferred" if self._deferred_resources else "idle_complete"
-                )
-                if not self.store.try_finish(
-                    lease,
-                    observed_generation=snapshot.requested_generation,
-                    lifecycle=lifecycle,
-                ):
+                    lifecycle = (
+                        "idle_deferred" if self._deferred_resources else "idle_complete"
+                    )
+                    if not self.store.try_finish(
+                        lease,
+                        observed_generation=snapshot.requested_generation,
+                        lifecycle=lifecycle,
+                    ):
+                        continue
+                    return
+                except LeaseLost:
+                    raise
+                except Exception as exc:
+                    if not transient_database_error(exc):
+                        raise
+                    if time.monotonic() >= recovery_deadline:
+                        raise
+                    logger.warning(
+                        "minimal hydrator database temporarily unavailable; "
+                        "preserving admitted drain for bounded recovery"
+                    )
+                    self._sleep(self.INFRA_RECOVERY_DELAY)
                     continue
-                return
         except LeaseLost:
             logger.warning("minimal hydrator executor lease lost")
         except Exception:

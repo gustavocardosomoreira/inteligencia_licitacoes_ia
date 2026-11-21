@@ -193,6 +193,56 @@ def test_persist_discovery_keeps_editais_and_atas_as_occurrences(db_session):
     assert projection["discovery_occurrences"][1]["criteria"] == {}
 
 
+def test_candidate_wake_intent_is_recorded_before_commit_and_survives_dispatch_failure(
+    db_session,
+    monkeypatch,
+):
+    events = []
+
+    def recorder(_db, workspace_id):
+        events.append(("record", workspace_id))
+        return True
+
+    def notifier(workspace_id):
+        events.append(("notify", workspace_id))
+        raise RuntimeError("hydrator unavailable")
+
+    core = WorkspaceCoreService(
+        ingestion_service=MagicMock(),
+        candidate_commit_recorder=recorder,
+        candidate_commit_notifier=notifier,
+    )
+    workspace = core.create_workspace(
+        db_session,
+        descricao_necessidade="Equipamentos",
+        criterios={"objeto": "equipamentos"},
+    )
+    original_commit = db_session.commit
+
+    def observed_commit():
+        events.append(("commit", workspace.id))
+        return original_commit()
+
+    monkeypatch.setattr(db_session, "commit", observed_commit)
+
+    rows = core.upsert_candidate_discoveries(
+        db_session,
+        workspace.id,
+        [{
+            "numero_controle_pncp": "00394411000109-1-000099/2026",
+            "title": "Edital 99/2026",
+            "source_type": "edital",
+        }],
+    )
+
+    assert rows[0]["new_candidate"] is True
+    assert [event[0] for event in events] == ["record", "commit", "notify"]
+    assert db_session.query(WorkspaceCandidate).filter_by(
+        workspace_id=workspace.id,
+        numero_controle_pncp="00394411000109-1-000099/2026",
+    ).one() is not None
+
+
 def test_legacy_ata_candidate_keeps_historical_identity_when_parent_is_absent(
     db_session,
 ):

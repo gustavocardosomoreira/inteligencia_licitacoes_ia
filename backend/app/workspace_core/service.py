@@ -80,11 +80,13 @@ class WorkspaceCoreService:
         decision_service: Optional[CandidateDecisionService] = None,
         default_storage_path_provider: Optional[Callable[[str], str]] = None,
         candidate_commit_notifier: Optional[Callable[[str], None]] = None,
+        candidate_commit_recorder: Optional[Callable[[Session, str], bool]] = None,
     ) -> None:
         self._ingestion_service = ingestion_service
         self._decisions = decision_service or CandidateDecisionService()
         self._default_storage_path_provider = default_storage_path_provider
         self._candidate_commit_notifier = candidate_commit_notifier
+        self._candidate_commit_recorder = candidate_commit_recorder
 
     @staticmethod
     def _candidate_write_dialect(db: Session) -> str:
@@ -376,11 +378,24 @@ class WorkspaceCoreService:
         workspace.total_candidates = len(persisted_candidates)
         if mark_ready:
             workspace.status = "ready"
+        durable_wake_recorded = False
+        if eligible_candidate_added and self._candidate_commit_recorder is not None:
+            durable_wake_recorded = bool(
+                self._candidate_commit_recorder(db, workspace_id)
+            )
         if commit:
             db.commit()
             db.refresh(workspace)
             if eligible_candidate_added and self._candidate_commit_notifier is not None:
-                self._candidate_commit_notifier(workspace_id)
+                try:
+                    self._candidate_commit_notifier(workspace_id)
+                except Exception:
+                    logger.exception(
+                        "Candidate hydration dispatch failed for workspace %s",
+                        workspace_id,
+                    )
+                    if not durable_wake_recorded:
+                        raise
         else:
             db.flush()
         return workspace
@@ -738,6 +753,14 @@ class WorkspaceCoreService:
                         setattr(row, field, record.get(field))
             projections.append({"row": row, "new_candidate": is_new})
 
+        durable_wake_recorded = False
+        if (
+            any(item["new_candidate"] for item in projections)
+            and self._candidate_commit_recorder is not None
+        ):
+            durable_wake_recorded = bool(
+                self._candidate_commit_recorder(db, workspace_id)
+            )
         db.commit()
         for item in projections:
             row = item["row"]
@@ -746,7 +769,15 @@ class WorkspaceCoreService:
             self._candidate_commit_notifier is not None
             and any(item["new_candidate"] for item in projections)
         ):
-            self._candidate_commit_notifier(workspace_id)
+            try:
+                self._candidate_commit_notifier(workspace_id)
+            except Exception:
+                logger.exception(
+                    "Candidate hydration dispatch failed for workspace %s",
+                    workspace_id,
+                )
+                if not durable_wake_recorded:
+                    raise
 
         return [
             {

@@ -3,6 +3,9 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
+import psycopg
+import pytest
+
 from app.hydration_selection import ResourceSnapshot
 from app.minimal_hydrator.db import CacheRecord, ControlSnapshot
 from app.minimal_hydrator.pncp_http import MinimalPNCPClient
@@ -160,7 +163,11 @@ class ClaimStore:
 
 
 class ClaimClient:
+    def __init__(self):
+        self.calls = []
+
     def fetch(self, _ncp, kind):
+        self.calls.append((_ncp, kind))
         return {"kind": kind}
 
 
@@ -178,6 +185,49 @@ def test_minimal_runtime_claim_keys_match_existing_cross_process_contract():
         f"{NCP}\x1fitems\x1factive_background",
     ]
     assert store.released == store.claim_keys
+
+
+def test_minimal_runtime_retries_only_persistence_after_pncp_response_on_db_wake():
+    class FlakyPersistenceStore(ClaimStore):
+        def __init__(self):
+            super().__init__()
+            self.write_attempts = 0
+
+        def write_success(self, *args, **kwargs):
+            self.write_attempts += 1
+            if self.write_attempts == 1:
+                raise psycopg.OperationalError("server closed the connection unexpectedly")
+            return super().write_success(*args, **kwargs)
+
+    store = FlakyPersistenceStore()
+    client = ClaimClient()
+    runtime = MinimalHydrationRuntime(store, client)
+    runtime._sleep = lambda _seconds: None
+
+    result = runtime._hydrate_one(NCP, "metadata", "background")
+
+    assert result.state == "fresh"
+    assert client.calls == [(NCP, "metadata")]
+    assert store.write_attempts == 2
+    assert len(store.successes) == 1
+
+
+def test_minimal_runtime_stops_persistence_retry_when_recovery_budget_expires(monkeypatch):
+    class AlwaysUnavailableStore(ClaimStore):
+        def write_success(self, *args, **kwargs):
+            raise psycopg.OperationalError("server closed the connection unexpectedly")
+
+    store = AlwaysUnavailableStore()
+    client = ClaimClient()
+    runtime = MinimalHydrationRuntime(store, client)
+    runtime.INFRA_RECOVERY_SECONDS = 0.02
+    runtime.INFRA_RECOVERY_DELAY = 0.0
+    runtime._sleep = lambda _seconds: None
+
+    with pytest.raises(psycopg.OperationalError):
+        runtime._hydrate_one(NCP, "metadata", "background")
+
+    assert client.calls == [(NCP, "metadata")]
 
 
 class ScriptedClient(MinimalPNCPClient):

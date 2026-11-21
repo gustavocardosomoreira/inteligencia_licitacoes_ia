@@ -115,6 +115,13 @@ class ExternalHydrationController:
             candidate_workspace_id=candidate_workspace_id,
         )
 
+    def pending_candidate_generation(self, workspace_id: str) -> Optional[int]:
+        coordination = self._coord()
+        lookup = getattr(coordination, "pending_candidate_generation", None)
+        if not callable(lookup):
+            return None
+        return lookup(workspace_id)
+
     def dispatch_generation(
         self,
         generation: int,
@@ -218,13 +225,32 @@ def _schedule_candidate_dispatch(
 def wake_after_candidate_commit(workspace_id: str) -> None:
     controller = get_hydration_controller()
     if isinstance(controller, ExternalHydrationController):
-        snapshot = controller.record_wake(
-            reason="candidate_committed",
-            candidate_workspace_id=workspace_id,
-        )
-        _schedule_candidate_dispatch(controller, snapshot.requested_generation)
+        generation = controller.pending_candidate_generation(workspace_id)
+        if generation is None:
+            snapshot = controller.record_wake(
+                reason="candidate_committed",
+                candidate_workspace_id=workspace_id,
+            )
+            generation = snapshot.requested_generation
+        _schedule_candidate_dispatch(controller, generation)
         return
     controller.wake(
         reason="candidate_committed",
         candidate_workspace_id=workspace_id,
     )
+
+
+def record_candidate_commit_wake(db, workspace_id: str) -> bool:
+    """Persist candidate hydration intent in the same PostgreSQL transaction."""
+    bind = db.get_bind()
+    if getattr(getattr(bind, "dialect", None), "name", None) != "postgresql":
+        return False
+    from app.runtime_coordination import PostgresRuntimeCoordination
+
+    coordinator = PostgresRuntimeCoordination.from_session(db)
+    coordinator.record_hydration_wake(
+        db,
+        reason="candidate_committed",
+        candidate_workspace_id=workspace_id,
+    )
+    return True

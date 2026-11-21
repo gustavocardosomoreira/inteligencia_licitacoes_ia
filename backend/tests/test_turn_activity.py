@@ -39,7 +39,8 @@ def db_session():
         session.close()
 
 
-def test_reconcile_orphaned_turns_after_process_restart(db_session):
+@pytest.mark.parametrize('lease_minutes,expected', [(5, 0), (-1, 1)])
+def test_reconcile_orphaned_turns_after_process_restart(db_session, lease_minutes, expected):
     workspace = Workspace(
         id="restart-recovery-workspace",
         descricao_necessidade="Teste de recuperação após reinício",
@@ -65,7 +66,7 @@ def test_reconcile_orphaned_turns_after_process_restart(db_session):
         conversation_id=conversation.id,
         lease_token=turn.id,
         acquired_at=started_at,
-        expires_at=datetime.now(timezone.utc) + timedelta(minutes=5),
+        expires_at=datetime.now(timezone.utc) + timedelta(minutes=lease_minutes),
     )
     db_session.add_all([workspace, conversation, turn, lease])
     db_session.commit()
@@ -73,7 +74,11 @@ def test_reconcile_orphaned_turns_after_process_restart(db_session):
     reconciled = TurnActivityService(db_session).reconcile_orphaned_turns()
 
     persisted = db_session.query(WorkspaceTurn).filter_by(id=turn.id).one()
-    assert reconciled == 1
+    assert reconciled == expected
+    if not expected:
+        assert persisted.outcome_status == 'running'
+        assert db_session.query(WorkspaceConversationLease).count() == 1
+        return
     assert persisted.outcome_status == "failed"
     assert persisted.completed_at is not None
     assert (

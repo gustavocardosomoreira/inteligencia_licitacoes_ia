@@ -458,12 +458,16 @@ def get_hydration_coordinator():
 
 def get_workspace_core(db: Session = Depends(get_db)) -> WorkspaceCoreService:
     from app.services.ingestion import IngestionService
-    from app.hydration_gateway import wake_after_candidate_commit
+    from app.hydration_gateway import (
+        record_candidate_commit_wake,
+        wake_after_candidate_commit,
+    )
     from app.workspace_core.service import WorkspaceCoreService as _WorkspaceCoreService
 
     return _WorkspaceCoreService(
         ingestion_service=IngestionService(db_session=db),
         candidate_commit_notifier=wake_after_candidate_commit,
+        candidate_commit_recorder=record_candidate_commit_wake,
     )
 
 

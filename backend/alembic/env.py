@@ -64,6 +64,7 @@ def run_migrations_online() -> None:
         config.get_section(config.config_ini_section, {}),
         prefix="sqlalchemy.",
         poolclass=pool.NullPool,
+        **_connection_options(),
     )
 
     with connectable.connect() as connection:
@@ -74,6 +75,14 @@ def run_migrations_online() -> None:
 
         with context.begin_transaction():
             context.run_migrations()
+
+
+def _connection_options():
+    if not (settings.DATABASE_URL or '').startswith(('postgres://', 'postgresql')):
+        return {}
+    from app.db.connectivity import connect_postgres
+
+    return {'creator': lambda: connect_postgres(settings.DATABASE_URL, budget_seconds=20)}
 
 
 if context.is_offline_mode():

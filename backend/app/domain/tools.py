@@ -144,12 +144,13 @@ def create_domain_tools(
     procurement_documents = ProcurementDocumentService()
     price_evidence_svc = PriceEvidenceService()
     decision_svc = CandidateDecisionService()
-    from app.services.scheduler import wake_after_candidate_commit
+    from app.hydration_gateway import record_candidate_commit_wake, wake_after_candidate_commit
 
     workspace_core_svc = WorkspaceCoreService(
         ingestion_service=ingestion_svc,
         decision_service=decision_svc,
         candidate_commit_notifier=wake_after_candidate_commit,
+        candidate_commit_recorder=record_candidate_commit_wake,
     )
     policy = authorization_policy or PermitAllAuthorizationPolicy()
     referentials = ReferentialRevisionService(decision_svc)

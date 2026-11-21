@@ -532,11 +532,18 @@ class TurnActivityService:
         return resolved_turn_id
 
     def reconcile_orphaned_turns(self) -> int:
-        """Close active turns that cannot survive a backend process restart."""
+        """Close ownerless turns, preserving a live lease in another process."""
         active_statuses = ("running", "awaiting_input", "waiting_for_input")
+        live_owner = self.db.query(WorkspaceConversationLease.workspace_id).filter(
+            WorkspaceConversationLease.workspace_id == WorkspaceTurn.workspace_id,
+            WorkspaceConversationLease.conversation_id == WorkspaceTurn.conversation_id,
+            WorkspaceConversationLease.lease_token == WorkspaceTurn.id,
+            WorkspaceConversationLease.expires_at > func.now(),
+        ).exists()
         turns = (
             self.db.query(WorkspaceTurn)
-            .filter(WorkspaceTurn.outcome_status.in_(active_statuses))
+            .filter(WorkspaceTurn.outcome_status.in_(active_statuses), ~live_owner)
+            .with_for_update()
             .all()
         )
         if not turns:

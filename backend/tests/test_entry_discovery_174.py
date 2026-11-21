@@ -14,6 +14,7 @@ from app.db.workspace_models import (
     WorkspaceCandidate,
 )
 from app.entry_preparation.initial_discovery import (
+    InitialDiscoveryDatabaseUnavailable,
     InitialDiscoveryService,
     InitialDiscoveryWaker,
     ProcurementInitialDiscoveryGateway,
@@ -57,6 +58,30 @@ def test_retry_wake_during_worker_teardown_drains_without_another_external_wake(
         assert drains == ["retry-workspace", "retry-workspace"]
     finally:
         release.set()
+
+
+def test_initial_discovery_waker_resumes_same_lease_after_transient_db_failure():
+    resumed = threading.Event()
+    calls = []
+
+    class Session:
+        def close(self):
+            return None
+
+    class Service:
+        def drain_workspace(self, db, workspace_id, *, lease_token=None):
+            calls.append(lease_token)
+            if lease_token is None:
+                raise InitialDiscoveryDatabaseUnavailable(workspace_id, "owned-token")
+            assert lease_token == "owned-token"
+            resumed.set()
+
+    waker = InitialDiscoveryWaker(session_factory=Session, service_factory=Service)
+    waker._recovery_delay = 0.0
+
+    assert waker.wake("recover-workspace")
+    assert resumed.wait(5)
+    assert calls == [None, "owned-token"]
 
 
 @pytest.mark.parametrize("source", ["editais", "atas"])
