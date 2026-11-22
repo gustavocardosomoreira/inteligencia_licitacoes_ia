@@ -95,6 +95,43 @@ describe('ReportModal confirmed research targets', () => {
     expect(view.queryByText('R$ 3.200,00')).toBeNull();
   });
 
+  it('waits for the default candidate selection before issuing the first preview', async () => {
+    render(<ReportModal />);
+
+    await waitFor(() => expect(requests.length).toBeGreaterThan(0));
+    expect(requests[0].body.candidate_ids).toEqual([1, 3]);
+    expect(requests.some(request => request.body.candidate_ids?.length === 0)).toBe(false);
+  });
+
+  it('shows an unavailable state instead of zero-valued statistics when there is no admitted price evidence', async () => {
+    respondPreview = async body => jsonResponse({
+      ...preview(targets[0], 0),
+      reference_target_key: body.reference_target_key,
+      estatisticas: {
+        quantidade_amostras: 0,
+        media: 0,
+        mediana: 0,
+        percentil_25: 0,
+        percentil_75: 0,
+      },
+      collection: {
+        below_minimum: true,
+        direct_observations: 0,
+        minimum_direct_observations: 3,
+        target_direct_observations: 5,
+      },
+    });
+
+    const view = render(<ReportModal />);
+
+    await view.findByText('Relatório Art. 23 indisponível');
+    expect(view.queryByText('Amostras Válidas')).toBeNull();
+    expect(view.queryByText('Síntese: Manutenção dos elevadores')).toBeNull();
+    expect(view.getByRole('button', { name: /JSON/ }).disabled).toBe(true);
+    expect(view.getByRole('button', { name: /PDF/ }).disabled).toBe(true);
+    expect(view.getByRole('button', { name: /Baixar Excel/ }).disabled).toBe(true);
+  });
+
   it('keeps the newest target visible when an older preview resolves later', async () => {
     const pending = new Map();
     respondPreview = body => new Promise(resolve => pending.set(body.reference_target_key, resolve));
