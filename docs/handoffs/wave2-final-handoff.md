@@ -1,6 +1,20 @@
 # Wave 2 — final post-merge handoff
 
-`updated`: 2026-11-13
+`updated`: 2026-11-22
+
+## Exportação coletiva de documentos do Workspace — implementação local
+
+Na branch `codex/workspace-tools-consolidated`, os dois downloads coletivos foram
+migrados para jobs duráveis: o menu global exporta somente candidatos canônicos com
+`analysis_lifecycle == "completed"`, e a multisseleção exporta os candidatos canônicos
+explicitamente escolhidos. Um worker separado usa Huey/PostgreSQL e `zipstream-ng`,
+gera um único ZIP com pasta por candidato e registra omissões em `omitted_files.json`.
+O ZIP individual de candidato permanece no fluxo existente.
+
+A implementação está validada localmente, mas o quinto serviço Railway e suas variáveis
+de ambiente ainda não foram configurados. Por instrução do usuário, nenhum serviço,
+configuração ou deployment do Railway DEV foi alterado nesta etapa. A spec operacional
+é `docs/architecture/workspace_document_export_worker_spec.md`.
 
 ## Pesquisa de Preços — rearquitetura integrada e execução validada
 

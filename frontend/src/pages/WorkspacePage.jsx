@@ -29,8 +29,8 @@ export function WorkspacePage() {
   const browserView = useWorkspaceStore((state) => state.browserView);
   const browserRows = useWorkspaceStore((state) => state.browserRows);
   const isLoadingBrowser = useWorkspaceStore((state) => state.isLoadingBrowser);
-  const downloadAllFilesZip = useWorkspaceStore((state) => state.downloadAllFilesZip);
-  const isDownloadingZip = useWorkspaceStore((state) => state.isDownloadingZip);
+  const downloadAnalyzedFilesZip = useWorkspaceStore((state) => state.downloadAnalyzedFilesZip);
+  const isDownloadingAnalyzedZip = useWorkspaceStore((state) => state.isDownloadingAnalyzedZip);
 
   // Deep Analysis Store State & Actions
   const analysisStatus = useWorkspaceStore((state) => state.analysisStatus);
@@ -280,11 +280,11 @@ export function WorkspacePage() {
                 <div className="workspace-actions-separator" role="separator" />
               )}
               {browserView === 'editais' && (
-                <button type="button" role="menuitem" disabled={isDownloadingZip} onClick={() => {
-                  downloadAllFilesZip();
+                <button type="button" role="menuitem" disabled={isDownloadingAnalyzedZip} onClick={() => {
+                  downloadAnalyzedFilesZip();
                   closeActionsMenu({ restoreFocus: true });
                 }}>
-                  <Archive size={13} aria-hidden="true" /> {isDownloadingZip ? 'Baixando…' : 'Baixar todos os anexos do Workspace (ZIP)'}
+                  <Archive size={13} aria-hidden="true" /> {isDownloadingAnalyzedZip ? 'Preparando analisados…' : 'Baixar analisados (ZIP)'}
                 </button>
               )}
               {capability === 'benchmarking' && (

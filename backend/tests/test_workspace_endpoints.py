@@ -11,17 +11,19 @@ from app.api.workspace_endpoints import (
     get_candidate_decision_service,
     get_candidate_dossier_cases,
     get_document_download_service,
+    get_document_export_artifact_client,
+    get_document_export_service,
     get_workspace_context_service,
     get_workspace_core,
 )
+from app.db.candidate_decision_models import CandidateDecisionState
+from app.db.workspace_document_export_models import WorkspaceDocumentExport
 from app.candidate_dossier import CandidateDossierCases, ProjectionBudgetExceeded
 from app.domain.models import ContratacaoPNCP
 from app.services.candidate_decision_service import CandidateDecisionService
 from app.services.workspace_context_service import WorkspaceContextService
-from app.services.workspace_document_download import (
-    SelectedZipLimitExceeded,
-    WorkspaceDocumentDownloadService,
-)
+from app.services.workspace_document_download import WorkspaceDocumentDownloadService
+from app.services.workspace_document_export import WorkspaceDocumentExportService
 from app.procurement import (
     HydrationResult,
     ResourceKind,
@@ -34,6 +36,7 @@ from app.api.workspace_endpoints import WorkspaceChatRequest, workspace_chat_str
 from app.domain.agent_contract import AgentEvent, AgentEventType
 from app.db.workspace_models import (
     Workspace,
+    WorkspaceCandidate,
     WorkspaceChat,
     WorkspaceConversation,
     WorkspaceConversationLease,
@@ -149,6 +152,7 @@ def client(db_session, mock_ingestion):
         workspace_core=core,
         procurement_acquisition=procurement,
     )
+    export_service = WorkspaceDocumentExportService(enqueue=lambda _job_id: None)
 
     def override_get_db():
         yield db_session
@@ -161,6 +165,7 @@ def client(db_session, mock_ingestion):
     app.dependency_overrides[get_workspace_context_service] = lambda: context_service
     app.dependency_overrides[get_candidate_dossier_cases] = lambda: dossier_cases
     app.dependency_overrides[get_document_download_service] = lambda: download_service
+    app.dependency_overrides[get_document_export_service] = lambda: export_service
     
     test_client = TestClient(app)
     yield test_client
@@ -254,7 +259,7 @@ def test_update_criteria_endpoint(client):
     assert "água potável" in patch_res.json()["criterios_json"]
 
 
-def test_download_all_files_zip_endpoint(client, mock_ingestion):
+def test_create_selected_document_export_is_durable_and_deduplicates_ids(client):
     payload = {
         "descricao_necessidade": "Água mineral",
         "criterios": {"objeto": "água mineral"},
@@ -262,91 +267,106 @@ def test_download_all_files_zip_endpoint(client, mock_ingestion):
     }
     create_res = client.post("/api/workspace", json=payload)
     ws_id = create_res.json()["id"]
+    cand_id = client.get(f"/api/workspace/{ws_id}/candidates").json()[0]["id"]
 
-    # Mock candidate file listing and download
-    mock_file = MagicMock()
-    mock_file.model_dump.return_value = {"id": 1, "titulo": "Edital.pdf", "url": "http://example.com/edital.pdf"}
-    mock_ingestion.buscar_arquivos_com_cache.return_value = [mock_file.model_dump()]
-    with patch("app.services.workspace_document_download.ProcurementDocumentService.materialize", return_value="/tmp/fake_edital.pdf"), \
-         patch("os.path.exists", return_value=True), \
-         patch("zipfile.ZipFile.write"):
-        dl_res = client.get(f"/api/workspace/{ws_id}/download-all-files")
-        assert dl_res.status_code == 200
-        assert dl_res.headers["content-type"] == "application/zip"
+    response = client.post(
+        f"/api/workspace/{ws_id}/document-exports",
+        json={"scope": "selected", "candidate_ids": [cand_id, cand_id]},
+    )
+
+    assert response.status_code == 202
+    data = response.json()
+    assert data["scope"] == "selected"
+    assert data["status"] == "queued"
+    assert data["candidate_total"] == 1
+    assert data["reused"] is False
+
+    status = client.get(f"/api/workspace/{ws_id}/document-exports/{data['id']}")
+    assert status.status_code == 200
+    assert status.json()["id"] == data["id"]
 
 
-def test_prepare_selected_files_zip_endpoint_deduplicates_candidate_ids(client):
+def test_analyzed_document_export_uses_completed_analysis_only(client, db_session):
     payload = {
         "descricao_necessidade": "Água mineral",
         "criterios": {"objeto": "água mineral"},
         "max_pncp_results": 10,
     }
     ws_id = client.post("/api/workspace", json=payload).json()["id"]
+    candidate = db_session.query(WorkspaceCandidate).filter_by(workspace_id=ws_id).one()
+    state = db_session.query(CandidateDecisionState).filter_by(
+        workspace_id=ws_id,
+        candidate_id=candidate.id,
+    ).first()
+    if state is None:
+        state = CandidateDecisionState(workspace_id=ws_id, candidate_id=candidate.id)
+        db_session.add(state)
+    state.analysis_lifecycle = "completed"
+    db_session.commit()
 
-    with patch.object(
-        WorkspaceDocumentDownloadService,
-        "prepare_selected_files_zip",
-        return_value=("0123456789abcdef0123456789abcdef", "selecionadas.zip"),
-    ) as prepare_selected:
-        response = client.post(
-            f"/api/workspace/{ws_id}/download-selected-files/prepare",
-            json={"candidate_ids": [1, 2, 1]},
-        )
+    response = client.post(
+        f"/api/workspace/{ws_id}/document-exports",
+        json={"scope": "analyzed", "candidate_ids": []},
+    )
 
-    assert response.status_code == 200
-    assert response.json() == {
-        "token": "0123456789abcdef0123456789abcdef",
-        "filename": "selecionadas.zip",
-    }
-    assert prepare_selected.call_args.args[2] == [1, 2]
+    assert response.status_code == 202
+    assert response.json()["candidate_total"] == 1
 
 
-def test_prepare_selected_files_zip_endpoint_reports_size_limit(client):
-    payload = {
+def test_document_export_endpoint_reports_candidate_limit(client):
+    ws_id = client.post("/api/workspace", json={
         "descricao_necessidade": "Água mineral",
         "criterios": {"objeto": "água mineral"},
         "max_pncp_results": 10,
-    }
-    ws_id = client.post("/api/workspace", json=payload).json()["id"]
+    }).json()["id"]
 
-    with patch.object(
-        WorkspaceDocumentDownloadService,
-        "prepare_selected_files_zip",
-        side_effect=SelectedZipLimitExceeded("Pacote grande demais"),
-    ):
-        response = client.post(
-            f"/api/workspace/{ws_id}/download-selected-files/prepare",
-            json={"candidate_ids": [1, 2]},
-        )
+    response = client.post(
+        f"/api/workspace/{ws_id}/document-exports",
+        json={"scope": "selected", "candidate_ids": list(range(1, 52))},
+    )
 
     assert response.status_code == 413
-    assert response.json()["detail"] == "Pacote grande demais"
+    assert "50" in response.json()["detail"]
 
 
-def test_download_prepared_selected_zip_streams_and_removes_temp_file(client, tmp_path):
-    payload = {
+def test_document_export_download_proxies_worker_artifact(client, db_session):
+    ws_id = client.post("/api/workspace", json={
         "descricao_necessidade": "Água mineral",
         "criterios": {"objeto": "água mineral"},
         "max_pncp_results": 10,
-    }
-    ws_id = client.post("/api/workspace", json=payload).json()["id"]
-    prepared = tmp_path / "selected.zip"
-    prepared.write_bytes(b"prepared-zip")
-    token = "0123456789abcdef0123456789abcdef"
+    }).json()["id"]
+    cand_id = client.get(f"/api/workspace/{ws_id}/candidates").json()[0]["id"]
+    created = client.post(
+        f"/api/workspace/{ws_id}/document-exports",
+        json={"scope": "selected", "candidate_ids": [cand_id]},
+    ).json()
+    job = db_session.get(WorkspaceDocumentExport, created["id"])
+    job.status = "completed"
+    job.artifact_key = f"{job.id}.zip"
+    job.filename = "selecionadas.zip"
+    db_session.commit()
 
-    with patch.object(
-        WorkspaceDocumentDownloadService,
-        "resolve_prepared_selected_zip",
-        return_value=str(prepared),
-    ) as resolve_prepared:
-        response = client.get(f"/api/workspace/{ws_id}/download-selected-files/{token}")
+    class _WorkerResponse:
+        headers = {"Content-Length": "7"}
+
+    class _Artifacts:
+        def open(self, job_id):
+            assert job_id == job.id
+            return _WorkerResponse()
+
+        def iter_content(self, _response):
+            yield b"zipdata"
+
+    from main import app
+    app.dependency_overrides[get_document_export_artifact_client] = lambda: _Artifacts()
+
+    response = client.get(f"/api/workspace/{ws_id}/document-exports/{job.id}/download")
 
     assert response.status_code == 200
-    assert response.content == b"prepared-zip"
+    assert response.content == b"zipdata"
     assert response.headers["content-type"] == "application/zip"
-    assert "contratacoes_selecionadas.zip" in response.headers["content-disposition"]
-    assert resolve_prepared.call_args.args == (ws_id, token)
-    assert not prepared.exists()
+    assert response.headers["content-length"] == "7"
+    assert "selecionadas.zip" in response.headers["content-disposition"]
 
 
 def test_download_candidate_files_zip_endpoint(client, mock_ingestion):
