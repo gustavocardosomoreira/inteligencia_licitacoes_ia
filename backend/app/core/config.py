@@ -14,6 +14,15 @@ class Settings(BaseSettings):
     # workspace and persists that exact path alongside the conversation ID.
     AGY_STORAGE_DIR: Optional[str] = None
 
+    # Collective Workspace document exports run in a separate worker service.
+    # The backend talks to its private HTTP endpoint only when the artifact is
+    # ready; the worker owns this filesystem and never publishes its paths to
+    # the shared Procurement cache.
+    DOWNLOAD_WORKER_URL: Optional[str] = None
+    DOWNLOAD_WORKER_TOKEN: str = ""
+    DOWNLOAD_EXPORT_STORAGE_DIR: Optional[str] = None
+    DOWNLOAD_EXPORT_WORKERS: int = 2
+
     # Operational feature gate for adaptive Investigation/deep-analysis child
     # trajectories. The #94 architecture is implemented; environments may keep
     # the capability disabled until their runtime/cutover acceptance is complete.

@@ -1,7 +1,6 @@
 import logging
 import json
 import asyncio
-import os
 import re
 from typing import List, Dict, Any, Optional, AsyncGenerator, Literal, Sequence
 from datetime import datetime
@@ -9,8 +8,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, R
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy.orm import Session, sessionmaker
 from sse_starlette.sse import EventSourceResponse
-from starlette.background import BackgroundTask
-from starlette.responses import FileResponse
+from starlette.responses import FileResponse, StreamingResponse
 
 from app.db.session import get_db
 from app.domain.agent_contract import AgentEventType
@@ -50,9 +48,18 @@ from app.services.scheduler import HydrationCoordinator
 from app.services.price_evidence_service import PriceEvidenceService
 from app.services.report_service import ReportService
 from app.services.workspace_context_service import WorkspaceContextService
-from app.services.workspace_document_download import (
-    SelectedZipLimitExceeded,
-    WorkspaceDocumentDownloadService,
+from app.services.workspace_document_download import WorkspaceDocumentDownloadService
+from app.services.workspace_document_export import (
+    DocumentExportEmpty,
+    DocumentExportLimitExceeded,
+    DocumentExportQueueUnavailable,
+    DocumentExportSelectionInvalid,
+    WorkspaceDocumentExportService,
+)
+from app.services.document_export_artifact_client import (
+    DocumentExportArtifactClient,
+    DocumentExportArtifactUnavailable,
+    DocumentExportWorkerUnavailable,
 )
 from app.services.conversation_lease import acquire_workspace_lease, leased_event_stream
 from app.services.turn_activity import (
@@ -425,6 +432,14 @@ def get_document_download_service(
     core: WorkspaceCoreService = Depends(get_workspace_core),
 ) -> WorkspaceDocumentDownloadService:
     return WorkspaceDocumentDownloadService(workspace_core=core)
+
+
+def get_document_export_service() -> WorkspaceDocumentExportService:
+    return WorkspaceDocumentExportService()
+
+
+def get_document_export_artifact_client() -> DocumentExportArtifactClient:
+    return DocumentExportArtifactClient()
 
 
 def _short_session_factory(db: Session):
@@ -2784,48 +2799,23 @@ def get_candidate_archive_manifest(
     except ReferentialRevisionConflict as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
-@router.get("/{workspace_id}/download-all-files", summary="Baixar e compactar (ZIP) todos os arquivos anexos dos candidatos")
-def download_all_files_zip(
-    workspace_id: str,
-    db: Session = Depends(get_db),
-    context: ExecutionContext = Depends(get_execution_context),
-    workspace_cases: WorkspaceLifecycleCases = Depends(get_workspace_cases),
-    downloads: WorkspaceDocumentDownloadService = Depends(get_document_download_service),
-):
-    try:
-        if workspace_cases.get(db, context, workspace_id) is None:
-            raise HTTPException(status_code=404, detail="Workspace não encontrado")
-    except AuthorizationDenied as exc:
-        _raise_case_error(exc)
-    result = downloads.download_all_files_zip(db, workspace_id)
-    if not result:
-        raise HTTPException(status_code=404, detail="Nenhum arquivo encontrado para os candidatos deste workspace")
-    
-    zip_bytes, filename = result
-    return Response(
-        content=zip_bytes,
-        media_type="application/zip",
-        headers={
-            "Content-Disposition": f'attachment; filename="{filename}"'
-        }
-    )
-
-
-class SelectedFilesDownloadRequest(BaseModel):
-    candidate_ids: List[int] = Field(min_length=1, max_length=50)
+class DocumentExportRequest(BaseModel):
+    scope: Literal["analyzed", "selected"]
+    candidate_ids: List[int] = Field(default_factory=list)
 
 
 @router.post(
-    "/{workspace_id}/download-selected-files/prepare",
-    summary="Preparar ZIP das contratações selecionadas",
+    "/{workspace_id}/document-exports",
+    status_code=202,
+    summary="Enfileirar exportação coletiva de documentos do Workspace",
 )
-def prepare_selected_files_zip(
+def create_document_export(
     workspace_id: str,
-    req: SelectedFilesDownloadRequest,
+    req: DocumentExportRequest,
     db: Session = Depends(get_db),
     context: ExecutionContext = Depends(get_execution_context),
     workspace_cases: WorkspaceLifecycleCases = Depends(get_workspace_cases),
-    downloads: WorkspaceDocumentDownloadService = Depends(get_document_download_service),
+    exports: WorkspaceDocumentExportService = Depends(get_document_export_service),
 ):
     try:
         if workspace_cases.get(db, context, workspace_id) is None:
@@ -2833,31 +2823,59 @@ def prepare_selected_files_zip(
     except AuthorizationDenied as exc:
         _raise_case_error(exc)
 
-    candidate_ids = list(dict.fromkeys(req.candidate_ids))
     try:
-        result = downloads.prepare_selected_files_zip(db, workspace_id, candidate_ids)
-    except SelectedZipLimitExceeded as exc:
-        raise HTTPException(status_code=413, detail=str(exc)) from exc
-    if not result:
-        raise HTTPException(
-            status_code=404,
-            detail="Nenhum arquivo encontrado para as contratações selecionadas",
+        job, created = exports.create_export(
+            db,
+            workspace_id,
+            scope=req.scope,
+            candidate_ids=req.candidate_ids,
         )
-    token, filename = result
-    return {"token": token, "filename": filename}
+    except DocumentExportLimitExceeded as exc:
+        raise HTTPException(status_code=413, detail=str(exc)) from exc
+    except DocumentExportEmpty as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except DocumentExportSelectionInvalid as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except DocumentExportQueueUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    return exports.serialize(job, reused=not created)
 
 
 @router.get(
-    "/{workspace_id}/download-selected-files/{token}",
-    summary="Baixar pacote ZIP previamente preparado",
+    "/{workspace_id}/document-exports/{export_id}",
+    summary="Consultar progresso de uma exportação coletiva",
 )
-def download_prepared_selected_files_zip(
+def get_document_export(
     workspace_id: str,
-    token: str,
+    export_id: str,
     db: Session = Depends(get_db),
     context: ExecutionContext = Depends(get_execution_context),
     workspace_cases: WorkspaceLifecycleCases = Depends(get_workspace_cases),
-    downloads: WorkspaceDocumentDownloadService = Depends(get_document_download_service),
+    exports: WorkspaceDocumentExportService = Depends(get_document_export_service),
+):
+    try:
+        if workspace_cases.get(db, context, workspace_id) is None:
+            raise HTTPException(status_code=404, detail="Workspace não encontrado")
+    except AuthorizationDenied as exc:
+        _raise_case_error(exc)
+    job = exports.get_export(db, workspace_id, export_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Exportação não encontrada")
+    return exports.serialize(job)
+
+
+@router.get(
+    "/{workspace_id}/document-exports/{export_id}/download",
+    summary="Baixar o ZIP concluído por meio do backend autenticado",
+)
+def download_document_export(
+    workspace_id: str,
+    export_id: str,
+    db: Session = Depends(get_db),
+    context: ExecutionContext = Depends(get_execution_context),
+    workspace_cases: WorkspaceLifecycleCases = Depends(get_workspace_cases),
+    exports: WorkspaceDocumentExportService = Depends(get_document_export_service),
+    artifacts: DocumentExportArtifactClient = Depends(get_document_export_artifact_client),
 ):
     try:
         if workspace_cases.get(db, context, workspace_id) is None:
@@ -2865,15 +2883,34 @@ def download_prepared_selected_files_zip(
     except AuthorizationDenied as exc:
         _raise_case_error(exc)
 
-    zip_path = downloads.resolve_prepared_selected_zip(workspace_id, token)
-    if not zip_path:
-        raise HTTPException(status_code=404, detail="Pacote ZIP expirado ou indisponível")
-    filename = f"workspace_{workspace_id[:8]}_contratacoes_selecionadas.zip"
-    return FileResponse(
-        path=zip_path,
+    job = exports.get_export(db, workspace_id, export_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Exportação não encontrada")
+    if job.status == "expired":
+        raise HTTPException(status_code=410, detail="O pacote ZIP expirou.")
+    if job.status == "failed":
+        raise HTTPException(status_code=409, detail=job.error or "A exportação falhou.")
+    if job.status not in {"completed", "completed_partial"} or not job.artifact_key:
+        raise HTTPException(status_code=409, detail="A exportação ainda está em processamento.")
+
+    try:
+        response = artifacts.open(job.id)
+    except DocumentExportArtifactUnavailable as exc:
+        job.status = "expired"
+        db.commit()
+        raise HTTPException(status_code=410, detail=str(exc)) from exc
+    except DocumentExportWorkerUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    headers = {
+        "Content-Disposition": f'attachment; filename="{job.filename or f"workspace_{workspace_id[:8]}_documentos.zip"}"'
+    }
+    if response.headers.get("Content-Length"):
+        headers["Content-Length"] = response.headers["Content-Length"]
+    return StreamingResponse(
+        artifacts.iter_content(response),
         media_type="application/zip",
-        filename=filename,
-        background=BackgroundTask(os.unlink, zip_path),
+        headers=headers,
     )
 
 

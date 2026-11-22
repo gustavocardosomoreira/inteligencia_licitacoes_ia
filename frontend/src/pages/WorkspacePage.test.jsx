@@ -100,7 +100,7 @@ describe('Workspace chat layout preference', () => {
 
     const first = screen.getByRole('menuitem', { name: 'Recarregar dados do workspace' });
     const second = screen.getByRole('menuitem', { name: 'Análise profunda' });
-    const last = screen.getByRole('menuitem', { name: 'Baixar todos os anexos do Workspace (ZIP)' });
+    const last = screen.getByRole('menuitem', { name: 'Baixar analisados (ZIP)' });
     expect(document.activeElement).toBe(first);
 
     fireEvent.keyDown(first, { key: 'ArrowDown' });

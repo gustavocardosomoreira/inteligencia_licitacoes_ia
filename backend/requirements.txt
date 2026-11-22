@@ -9,6 +9,9 @@ langchain-core
 langgraph
 langgraph-checkpoint-postgres
 psycopg[binary]>=3.1
+huey==3.5.4
+peewee>=3.17,<4
+zipstream-ng==1.9.3
 numpy
 py7zr
 rarfile

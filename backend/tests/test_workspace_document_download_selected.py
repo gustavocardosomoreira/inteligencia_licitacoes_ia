@@ -1,153 +1,349 @@
-import io
+import importlib
 import json
-import os
-import time
 import zipfile
-from unittest.mock import MagicMock
 
 import pytest
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
 
+from app.core.config import settings
+from app.db.candidate_decision_models import CandidateDecisionState
+from app.db.models import CacheArquivo
+from app.db.session import Base
+from app.db.workspace_document_export_models import WorkspaceDocumentExport
+from app.db.workspace_models import Workspace, WorkspaceCandidate
 from app.procurement import DocumentSizeLimitExceeded
-from app.services.workspace_document_download import (
-    SelectedZipLimitExceeded,
-    WorkspaceDocumentDownloadService,
+from app.services.workspace_document_export import (
+    DocumentExportLimitExceeded,
+    DocumentExportSelectionInvalid,
+    WorkspaceDocumentExportService,
 )
 
 
-class _BoundedDocuments:
-    def __init__(self, tmp_path, payloads):
-        self.tmp_path = tmp_path
-        self.payloads = list(payloads)
-        self.max_bytes = []
+def _session_factory():
+    engine = create_engine(
+        "sqlite:///:memory:",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    Base.metadata.create_all(bind=engine)
+    return sessionmaker(bind=engine, expire_on_commit=False)
 
-    def materialize_bounded(self, _db, _ref, *, max_bytes):
-        self.max_bytes.append(max_bytes)
-        payload = self.payloads.pop(0)
+
+def _seed_workspace(db, *, workspace_id="workspace-export"):
+    workspace = Workspace(
+        id=workspace_id,
+        descricao_necessidade="Equipamentos",
+        criterios_json="{}",
+    )
+    first = WorkspaceCandidate(
+        workspace_id=workspace_id,
+        numero_controle_pncp="pncp-1",
+        title="Primeiro",
+    )
+    second = WorkspaceCandidate(
+        workspace_id=workspace_id,
+        numero_controle_pncp="pncp-2",
+        title="Segundo",
+    )
+    db.add_all([workspace, first, second])
+    db.commit()
+    return workspace, first, second
+
+
+def test_selected_export_preserves_explicit_order_deduplicates_and_rejects_noncanonical():
+    Session = _session_factory()
+    db = Session()
+    workspace, first, second = _seed_workspace(db)
+    merged = WorkspaceCandidate(
+        workspace_id=workspace.id,
+        numero_controle_pncp="pncp-merged",
+        title="Mesclado",
+        merged_into_candidate_id=first.id,
+    )
+    db.add(merged)
+    db.commit()
+    service = WorkspaceDocumentExportService(max_candidates=3, enqueue=lambda _job_id: None)
+
+    assert service.resolve_candidate_ids(
+        db,
+        workspace.id,
+        "selected",
+        [second.id, first.id, second.id],
+    ) == [second.id, first.id]
+
+    with pytest.raises(DocumentExportSelectionInvalid):
+        service.resolve_candidate_ids(db, workspace.id, "selected", [merged.id])
+    with pytest.raises(DocumentExportLimitExceeded):
+        service.resolve_candidate_ids(db, workspace.id, "selected", [1, 2, 3, 4])
+
+
+def test_analyzed_export_includes_only_completed_canonical_candidates():
+    Session = _session_factory()
+    db = Session()
+    workspace, first, second = _seed_workspace(db)
+    merged = WorkspaceCandidate(
+        workspace_id=workspace.id,
+        numero_controle_pncp="pncp-merged",
+        title="Mesclado",
+        merged_into_candidate_id=first.id,
+    )
+    db.add(merged)
+    db.commit()
+    db.add_all([
+        CandidateDecisionState(
+            workspace_id=workspace.id,
+            candidate_id=first.id,
+            analysis_lifecycle="completed",
+        ),
+        CandidateDecisionState(
+            workspace_id=workspace.id,
+            candidate_id=second.id,
+            analysis_lifecycle="running",
+        ),
+        CandidateDecisionState(
+            workspace_id=workspace.id,
+            candidate_id=merged.id,
+            analysis_lifecycle="completed",
+        ),
+    ])
+    db.commit()
+
+    service = WorkspaceDocumentExportService(enqueue=lambda _job_id: None)
+
+    assert service.resolve_candidate_ids(db, workspace.id, "analyzed") == [first.id]
+
+
+def test_active_export_is_reused_and_enqueued_once():
+    Session = _session_factory()
+    db = Session()
+    workspace, first, second = _seed_workspace(db)
+    enqueued = []
+    service = WorkspaceDocumentExportService(enqueue=enqueued.append)
+
+    first_job, created = service.create_export(
+        db,
+        workspace.id,
+        scope="selected",
+        candidate_ids=[first.id, second.id],
+    )
+    reused_job, reused_created = service.create_export(
+        db,
+        workspace.id,
+        scope="selected",
+        candidate_ids=[second.id, first.id],
+    )
+
+    assert created is True
+    assert reused_created is False
+    assert reused_job.id == first_job.id
+    assert enqueued == [first_job.id]
+
+
+class _FilesResult:
+    def __init__(self, files, *, state="fresh", errors=None):
+        self.files = files
+        self.state = state
+        self.errors = errors or {}
+
+
+class _FileService:
+    def __init__(self, results):
+        self.results = results
+
+    def list_files(self, _db, numero_controle_pncp, **_kwargs):
+        return self.results[numero_controle_pncp]
+
+    @staticmethod
+    def document_ref(numero_controle_pncp, item):
+        return numero_controle_pncp, item["id"]
+
+
+class _Stager:
+    def __init__(self, payloads, *, fail_refs=()):
+        self.payloads = payloads
+        self.fail_refs = set(fail_refs)
+
+    def materialize(self, ref, *, directory, max_bytes):
+        if ref in self.fail_refs:
+            raise RuntimeError("PNCP unavailable")
+        payload = self.payloads[ref]
         if len(payload) > max_bytes:
             raise DocumentSizeLimitExceeded("too large")
-        path = self.tmp_path / f"document-{len(self.max_bytes)}.pdf"
+        directory.mkdir(parents=True, exist_ok=True)
+        path = directory / f"{ref[1]}.source"
         path.write_bytes(payload)
-        return str(path)
+        return path, len(payload)
 
 
-def _service(tmp_path, *, payloads, candidates, max_document=1024, max_package=8192):
-    core = MagicMock()
-    core.get_workspace.return_value = object()
-    core.get_candidate.side_effect = candidates
-    files = MagicMock()
-    files.document_ref.side_effect = lambda _pncp, item: (item["id"], item.get("titulo"))
-    documents = _BoundedDocuments(tmp_path, payloads)
-    service = WorkspaceDocumentDownloadService(
-        workspace_core=core,
-        procurement_acquisition=MagicMock(),
-        procurement_files=files,
-        procurement_documents=documents,
-        selected_max_document_bytes=max_document,
-        selected_max_package_bytes=max_package,
-        prepared_dir=tmp_path / "prepared",
+def _load_worker_module(monkeypatch):
+    monkeypatch.setattr(settings, "DATABASE_URL", "sqlite:///:memory:")
+    return importlib.import_module("app.workers.document_export_tasks")
+
+
+def _seed_export_job(Session, *, scope="selected", candidates=2):
+    db = Session()
+    workspace = Workspace(
+        id="workspace-worker",
+        descricao_necessidade="Equipamentos",
+        criterios_json="{}",
     )
-    return service, core, documents
-
-
-def _db():
-    db = MagicMock()
-    db.in_transaction.return_value = False
-    return db
-
-
-def test_selected_download_prepares_one_inner_zip_per_unique_candidate(tmp_path):
-    candidates = [
-        MagicMock(id=11, numero_controle_pncp="pncp-11"),
-        MagicMock(id=22, numero_controle_pncp="pncp-22"),
+    rows = [
+        WorkspaceCandidate(
+            workspace_id=workspace.id,
+            numero_controle_pncp=f"pncp-{index}",
+            title=f"Candidato {index}",
+        )
+        for index in range(1, candidates + 1)
     ]
-    service, core, documents = _service(
-        tmp_path,
-        payloads=[b"first", b"second"],
-        candidates=candidates,
+    db.add_all([workspace, *rows])
+    db.commit()
+    job = WorkspaceDocumentExport(
+        workspace_id=workspace.id,
+        scope=scope,
+        candidate_ids_json=json.dumps([row.id for row in rows]),
+        candidate_signature="test-signature",
+        status="queued",
+        candidate_total=len(rows),
     )
-    service._candidate_files = MagicMock(side_effect=[
-        [{"id": 1, "titulo": "edital.pdf"}],
-        [{"id": 2, "titulo": "termo.pdf"}],
-    ])
+    db.add(job)
+    db.commit()
+    job_id = job.id
+    db.close()
+    return job_id, rows
 
-    result = service.prepare_selected_files_zip(_db(), "workspace-12345678", [11, 22, 11])
 
-    assert result is not None
-    token, filename = result
-    assert filename == "workspace_workspac_contratacoes_selecionadas.zip"
-    assert core.get_candidate.call_count == 2
-    assert documents.max_bytes == [1024, 1024]
-    path = service.resolve_prepared_selected_zip("workspace-12345678", token)
-    assert path is not None
-    with zipfile.ZipFile(path) as outer:
-        assert outer.namelist() == [
-            "11_contratacao_pncp-11_arquivos.zip",
-            "22_contratacao_pncp-22_arquivos.zip",
+def test_worker_builds_one_flat_folder_zip_without_touching_procurement_cache(tmp_path, monkeypatch):
+    worker = _load_worker_module(monkeypatch)
+    Session = _session_factory()
+    job_id, rows = _seed_export_job(Session)
+    monkeypatch.setattr(worker, "SessionLocal", Session)
+    files = _FileService({
+        row.numero_controle_pncp: _FilesResult([
+            {
+                "id": index,
+                "titulo": f"documento-{index}.pdf",
+                "source_type": "compra",
+                "source_entity_id": row.numero_controle_pncp,
+                "pncp_document_id": index,
+            }
+        ])
+        for index, row in enumerate(rows, start=1)
+    })
+    stager = _Stager({
+        (row.numero_controle_pncp, index): f"payload-{index}".encode()
+        for index, row in enumerate(rows, start=1)
+    })
+
+    worker.process_document_export(
+        job_id,
+        file_service=files,
+        stager=stager,
+        storage_root=tmp_path,
+    )
+
+    db = Session()
+    job = db.get(WorkspaceDocumentExport, job_id)
+    assert job.status == "completed"
+    assert job.candidate_completed == 2
+    assert job.file_completed == 2
+    assert db.query(CacheArquivo).count() == 0
+    archive_path = worker.artifact_path(job.artifact_key, storage_root=tmp_path)
+    with zipfile.ZipFile(archive_path) as archive:
+        names = archive.namelist()
+        assert names == [
+            "cand_1_pncp-1/1_documento-1.pdf",
+            "cand_2_pncp-2/2_documento-2.pdf",
         ]
-        with zipfile.ZipFile(io.BytesIO(outer.read(outer.namelist()[0]))) as inner:
-            assert inner.namelist() == ["1_edital.pdf"]
+        assert not any(name.endswith(".zip") for name in names)
+    assert not (tmp_path / "staging" / job_id).exists()
 
 
-def test_selected_download_omits_oversized_document_and_keeps_other_files(tmp_path):
-    service, _core, documents = _service(
-        tmp_path,
-        payloads=[b"0123456789", b"ok"],
-        candidates=[MagicMock(id=11, numero_controle_pncp="pncp-11")],
-        max_document=4,
+def test_worker_keeps_successful_files_and_marks_partial_with_manifest(tmp_path, monkeypatch):
+    worker = _load_worker_module(monkeypatch)
+    Session = _session_factory()
+    job_id, rows = _seed_export_job(Session, candidates=1)
+    monkeypatch.setattr(worker, "SessionLocal", Session)
+    ncp = rows[0].numero_controle_pncp
+    files = _FileService({
+        ncp: _FilesResult([
+            {"id": 1, "titulo": "falha.pdf"},
+            {"id": 2, "titulo": "ok.pdf"},
+        ])
+    })
+    stager = _Stager(
+        {(ncp, 2): b"ok"},
+        fail_refs={(ncp, 1)},
     )
-    service._candidate_files = MagicMock(return_value=[
-        {"id": 1, "titulo": "grande.pdf"},
-        {"id": 2, "titulo": "pequeno.pdf"},
-    ])
 
-    token, _filename = service.prepare_selected_files_zip(_db(), "workspace-1", [11])
-    path = service.resolve_prepared_selected_zip("workspace-1", token)
-    with zipfile.ZipFile(path) as outer:
-        with zipfile.ZipFile(io.BytesIO(outer.read(outer.namelist()[0]))) as inner:
-            assert "2_pequeno.pdf" in inner.namelist()
-            omitted = json.loads(inner.read("omitted_files.json"))["omitted_files"]
-            assert omitted == [{
-                "id": 1,
-                "name": "grande.pdf",
-                "source_type": None,
-                "source_entity_id": None,
-                "pncp_document_id": None,
-                "reason": "Documento excede o limite de tamanho permitido para o pacote selecionado",
-            }]
-    assert documents.max_bytes == [4, 4]
-
-
-def test_selected_download_rejects_package_above_hard_output_budget_and_cleans_temp_files(tmp_path):
-    service, _core, _documents = _service(
-        tmp_path,
-        payloads=[b"x" * 64],
-        candidates=[MagicMock(id=11, numero_controle_pncp="pncp-11")],
-        max_document=64,
-        max_package=128,
+    worker.process_document_export(
+        job_id,
+        file_service=files,
+        stager=stager,
+        storage_root=tmp_path,
     )
-    service._candidate_files = MagicMock(return_value=[{"id": 1, "titulo": "arquivo.pdf"}])
 
-    with pytest.raises(SelectedZipLimitExceeded):
-        service.prepare_selected_files_zip(_db(), "workspace-1", [11])
+    db = Session()
+    job = db.get(WorkspaceDocumentExport, job_id)
+    assert job.status == "completed_partial"
+    assert job.omitted_count == 1
+    with zipfile.ZipFile(worker.artifact_path(job.artifact_key, storage_root=tmp_path)) as archive:
+        assert "cand_1_pncp-1/2_ok.pdf" in archive.namelist()
+        assert "omitted_files.json" in archive.namelist()
+        omitted = json.loads(archive.read("omitted_files.json"))["omitted_files"]
+        assert len(omitted) == 1
+        assert omitted[0]["id"] == 1
+        assert "PNCP" in omitted[0]["reason"]
 
-    assert list((tmp_path / "prepared").glob("*.zip")) == []
 
+def test_worker_fails_when_document_discovery_exhausts_pncp_retries(tmp_path, monkeypatch):
+    worker = _load_worker_module(monkeypatch)
+    Session = _session_factory()
+    job_id, rows = _seed_export_job(Session, candidates=1)
+    monkeypatch.setattr(worker, "SessionLocal", Session)
+    files = _FileService({
+        rows[0].numero_controle_pncp: _FilesResult(
+            [],
+            state="failed",
+            errors={"contratacao_files": "timeout"},
+        )
+    })
 
-def test_prepared_selected_zip_is_workspace_scoped_and_expires(tmp_path):
-    service, _core, _documents = _service(
-        tmp_path,
-        payloads=[b"ok"],
-        candidates=[MagicMock(id=11, numero_controle_pncp="pncp-11")],
+    worker.process_document_export(
+        job_id,
+        file_service=files,
+        stager=_Stager({}),
+        storage_root=tmp_path,
     )
-    service._candidate_files = MagicMock(return_value=[{"id": 1, "titulo": "arquivo.pdf"}])
-    service._prepared_ttl_seconds = 1
 
-    token, _filename = service.prepare_selected_files_zip(_db(), "workspace-1", [11])
-    path = service.resolve_prepared_selected_zip("workspace-1", token)
-    assert path is not None
-    assert service.resolve_prepared_selected_zip("workspace-2", token) is None
+    db = Session()
+    job = db.get(WorkspaceDocumentExport, job_id)
+    assert job.status == "failed"
+    assert "PNCP" in job.error
+    assert job.artifact_key is None
 
-    old = time.time() - 5
-    os.utime(path, (old, old))
-    assert service.resolve_prepared_selected_zip("workspace-1", token) is None
-    assert not os.path.exists(path)
+
+def test_worker_fails_explicitly_when_package_budget_is_exceeded(tmp_path, monkeypatch):
+    worker = _load_worker_module(monkeypatch)
+    Session = _session_factory()
+    job_id, rows = _seed_export_job(Session, candidates=1)
+    monkeypatch.setattr(worker, "SessionLocal", Session)
+    ncp = rows[0].numero_controle_pncp
+    files = _FileService({ncp: _FilesResult([{"id": 1, "titulo": "grande.pdf"}])})
+    stager = _Stager({(ncp, 1): b"0123456789"})
+
+    worker.process_document_export(
+        job_id,
+        file_service=files,
+        stager=stager,
+        storage_root=tmp_path,
+        max_document_bytes=10,
+        max_package_bytes=5,
+    )
+
+    db = Session()
+    job = db.get(WorkspaceDocumentExport, job_id)
+    assert job.status == "failed"
+    assert "limite" in job.error.lower()
+    assert job.artifact_key is None
