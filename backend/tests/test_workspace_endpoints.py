@@ -18,7 +18,10 @@ from app.candidate_dossier import CandidateDossierCases, ProjectionBudgetExceede
 from app.domain.models import ContratacaoPNCP
 from app.services.candidate_decision_service import CandidateDecisionService
 from app.services.workspace_context_service import WorkspaceContextService
-from app.services.workspace_document_download import WorkspaceDocumentDownloadService
+from app.services.workspace_document_download import (
+    SelectedZipLimitExceeded,
+    WorkspaceDocumentDownloadService,
+)
 from app.procurement import (
     HydrationResult,
     ResourceKind,
@@ -270,6 +273,80 @@ def test_download_all_files_zip_endpoint(client, mock_ingestion):
         dl_res = client.get(f"/api/workspace/{ws_id}/download-all-files")
         assert dl_res.status_code == 200
         assert dl_res.headers["content-type"] == "application/zip"
+
+
+def test_prepare_selected_files_zip_endpoint_deduplicates_candidate_ids(client):
+    payload = {
+        "descricao_necessidade": "Água mineral",
+        "criterios": {"objeto": "água mineral"},
+        "max_pncp_results": 10,
+    }
+    ws_id = client.post("/api/workspace", json=payload).json()["id"]
+
+    with patch.object(
+        WorkspaceDocumentDownloadService,
+        "prepare_selected_files_zip",
+        return_value=("0123456789abcdef0123456789abcdef", "selecionadas.zip"),
+    ) as prepare_selected:
+        response = client.post(
+            f"/api/workspace/{ws_id}/download-selected-files/prepare",
+            json={"candidate_ids": [1, 2, 1]},
+        )
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "token": "0123456789abcdef0123456789abcdef",
+        "filename": "selecionadas.zip",
+    }
+    assert prepare_selected.call_args.args[2] == [1, 2]
+
+
+def test_prepare_selected_files_zip_endpoint_reports_size_limit(client):
+    payload = {
+        "descricao_necessidade": "Água mineral",
+        "criterios": {"objeto": "água mineral"},
+        "max_pncp_results": 10,
+    }
+    ws_id = client.post("/api/workspace", json=payload).json()["id"]
+
+    with patch.object(
+        WorkspaceDocumentDownloadService,
+        "prepare_selected_files_zip",
+        side_effect=SelectedZipLimitExceeded("Pacote grande demais"),
+    ):
+        response = client.post(
+            f"/api/workspace/{ws_id}/download-selected-files/prepare",
+            json={"candidate_ids": [1, 2]},
+        )
+
+    assert response.status_code == 413
+    assert response.json()["detail"] == "Pacote grande demais"
+
+
+def test_download_prepared_selected_zip_streams_and_removes_temp_file(client, tmp_path):
+    payload = {
+        "descricao_necessidade": "Água mineral",
+        "criterios": {"objeto": "água mineral"},
+        "max_pncp_results": 10,
+    }
+    ws_id = client.post("/api/workspace", json=payload).json()["id"]
+    prepared = tmp_path / "selected.zip"
+    prepared.write_bytes(b"prepared-zip")
+    token = "0123456789abcdef0123456789abcdef"
+
+    with patch.object(
+        WorkspaceDocumentDownloadService,
+        "resolve_prepared_selected_zip",
+        return_value=str(prepared),
+    ) as resolve_prepared:
+        response = client.get(f"/api/workspace/{ws_id}/download-selected-files/{token}")
+
+    assert response.status_code == 200
+    assert response.content == b"prepared-zip"
+    assert response.headers["content-type"] == "application/zip"
+    assert "contratacoes_selecionadas.zip" in response.headers["content-disposition"]
+    assert resolve_prepared.call_args.args == (ws_id, token)
+    assert not prepared.exists()
 
 
 def test_download_candidate_files_zip_endpoint(client, mock_ingestion):

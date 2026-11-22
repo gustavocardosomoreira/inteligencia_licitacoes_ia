@@ -1,6 +1,7 @@
 import logging
 import json
 import asyncio
+import os
 import re
 from typing import List, Dict, Any, Optional, AsyncGenerator, Literal, Sequence
 from datetime import datetime
@@ -8,6 +9,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, R
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy.orm import Session, sessionmaker
 from sse_starlette.sse import EventSourceResponse
+from starlette.background import BackgroundTask
 from starlette.responses import FileResponse
 
 from app.db.session import get_db
@@ -48,7 +50,10 @@ from app.services.scheduler import HydrationCoordinator
 from app.services.price_evidence_service import PriceEvidenceService
 from app.services.report_service import ReportService
 from app.services.workspace_context_service import WorkspaceContextService
-from app.services.workspace_document_download import WorkspaceDocumentDownloadService
+from app.services.workspace_document_download import (
+    SelectedZipLimitExceeded,
+    WorkspaceDocumentDownloadService,
+)
 from app.services.conversation_lease import acquire_workspace_lease, leased_event_stream
 from app.services.turn_activity import (
     TurnActivityService,
@@ -2804,6 +2809,73 @@ def download_all_files_zip(
             "Content-Disposition": f'attachment; filename="{filename}"'
         }
     )
+
+
+class SelectedFilesDownloadRequest(BaseModel):
+    candidate_ids: List[int] = Field(min_length=1, max_length=50)
+
+
+@router.post(
+    "/{workspace_id}/download-selected-files/prepare",
+    summary="Preparar ZIP das contratações selecionadas",
+)
+def prepare_selected_files_zip(
+    workspace_id: str,
+    req: SelectedFilesDownloadRequest,
+    db: Session = Depends(get_db),
+    context: ExecutionContext = Depends(get_execution_context),
+    workspace_cases: WorkspaceLifecycleCases = Depends(get_workspace_cases),
+    downloads: WorkspaceDocumentDownloadService = Depends(get_document_download_service),
+):
+    try:
+        if workspace_cases.get(db, context, workspace_id) is None:
+            raise HTTPException(status_code=404, detail="Workspace não encontrado")
+    except AuthorizationDenied as exc:
+        _raise_case_error(exc)
+
+    candidate_ids = list(dict.fromkeys(req.candidate_ids))
+    try:
+        result = downloads.prepare_selected_files_zip(db, workspace_id, candidate_ids)
+    except SelectedZipLimitExceeded as exc:
+        raise HTTPException(status_code=413, detail=str(exc)) from exc
+    if not result:
+        raise HTTPException(
+            status_code=404,
+            detail="Nenhum arquivo encontrado para as contratações selecionadas",
+        )
+    token, filename = result
+    return {"token": token, "filename": filename}
+
+
+@router.get(
+    "/{workspace_id}/download-selected-files/{token}",
+    summary="Baixar pacote ZIP previamente preparado",
+)
+def download_prepared_selected_files_zip(
+    workspace_id: str,
+    token: str,
+    db: Session = Depends(get_db),
+    context: ExecutionContext = Depends(get_execution_context),
+    workspace_cases: WorkspaceLifecycleCases = Depends(get_workspace_cases),
+    downloads: WorkspaceDocumentDownloadService = Depends(get_document_download_service),
+):
+    try:
+        if workspace_cases.get(db, context, workspace_id) is None:
+            raise HTTPException(status_code=404, detail="Workspace não encontrado")
+    except AuthorizationDenied as exc:
+        _raise_case_error(exc)
+
+    zip_path = downloads.resolve_prepared_selected_zip(workspace_id, token)
+    if not zip_path:
+        raise HTTPException(status_code=404, detail="Pacote ZIP expirado ou indisponível")
+    filename = f"workspace_{workspace_id[:8]}_contratacoes_selecionadas.zip"
+    return FileResponse(
+        path=zip_path,
+        media_type="application/zip",
+        filename=filename,
+        background=BackgroundTask(os.unlink, zip_path),
+    )
+
 
 @router.get("/{workspace_id}/candidate/{candidate_id}/download-files", summary="Baixar e compactar (ZIP) todos os arquivos anexos de uma contratação")
 def download_candidate_files_zip(

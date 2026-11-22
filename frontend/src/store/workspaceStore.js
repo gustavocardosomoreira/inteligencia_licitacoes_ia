@@ -1368,6 +1368,50 @@ export const useWorkspaceStore = create((set, get) => ({
   })),
 
   isDownloadingZip: false,
+  isDownloadingSelectedZip: false,
+  selectedZipDownloadError: null,
+  downloadSelectedFilesZip: async (candidateIds) => {
+    const state = get();
+    const ws = state.currentWorkspace;
+    const ids = Array.isArray(candidateIds)
+      ? [...new Set(candidateIds
+        .map((id) => Number(id))
+        .filter((id) => Number.isInteger(id) && id > 0))]
+      : [];
+    if (!ws || ids.length === 0 || state.isDownloadingSelectedZip) return false;
+
+    set({ isDownloadingSelectedZip: true, selectedZipDownloadError: null });
+    try {
+      const res = await fetch(`${API_BASE}/workspace/${ws.id}/download-selected-files/prepare`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ candidate_ids: ids }),
+      });
+      if (!res.ok) {
+        const error = await res.json().catch(() => ({}));
+        throw new Error(error.detail || `Não foi possível preparar o pacote ZIP (${res.status}).`);
+      }
+      const prepared = await res.json();
+      if (!prepared?.token) throw new Error('O servidor não retornou um pacote ZIP válido.');
+      if (get().currentWorkspace?.id !== ws.id) return false;
+
+      const anchor = document.createElement('a');
+      anchor.href = `${API_BASE}/workspace/${ws.id}/download-selected-files/${encodeURIComponent(prepared.token)}`;
+      anchor.download = prepared.filename || `workspace_${ws.id.slice(0, 8)}_contratacoes_selecionadas.zip`;
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      return true;
+    } catch (err) {
+      const message = err instanceof Error
+        ? err.message
+        : 'Não foi possível preparar o pacote ZIP das contratações selecionadas.';
+      set({ selectedZipDownloadError: message });
+      return false;
+    } finally {
+      set({ isDownloadingSelectedZip: false });
+    }
+  },
   downloadAllFilesZip: async () => {
     const ws = get().currentWorkspace;
     if (!ws) return;
