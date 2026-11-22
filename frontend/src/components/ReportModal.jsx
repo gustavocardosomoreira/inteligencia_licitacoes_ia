@@ -28,6 +28,7 @@ export function ReportModal() {
   const [metricaRef, setMetricaRef] = useState('mediana');
   const [observacoes, setObservacoes] = useState('');
   const [targetSelection, setTargetSelection] = useState(null);
+  const [selectionReady, setSelectionReady] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
   const [isClosing, setIsClosing] = useState(false);
   const isClosingRef = useRef(false);
@@ -63,9 +64,11 @@ export function ReportModal() {
   const selectedTarget = availableTargets.find(target => (
     targetSelection?.workspaceId === workspaceId && target.key === targetSelection.key
   )) || availableTargets[0] || null;
+  const selectedTargetKey = selectedTarget?.key || null;
 
   useEffect(() => {
     if (!isReportModalOpen || !workspaceId) return undefined;
+    setSelectionReady(false);
     setTargetSelection(null);
     setIsExporting(false);
     fetchReportTargets();
@@ -80,20 +83,23 @@ export function ReportModal() {
         .filter(c => c.user_disposition !== 'excluded')
         .map(c => c.id);
       setSelectedIds(initialSelected);
+      setSelectionReady(true);
+    } else {
+      setSelectionReady(false);
     }
-  }, [isReportModalOpen, candidates]);
+  }, [isReportModalOpen, candidates, workspaceId]);
 
   // Recarrega a prévia quando os selecionados ou a métrica mudam
   useEffect(() => {
-    if (isReportModalOpen && !isClosing && workspaceId && selectedTarget) {
+    if (isReportModalOpen && !isClosing && selectionReady && workspaceId && selectedTargetKey) {
       fetchReportPreview(
         selectedIds,
         metricaRef,
         observacoes,
-        selectedTarget.key
+        selectedTargetKey
       );
     }
-  }, [isReportModalOpen, isClosing, workspaceId, selectedTarget?.key, selectedIds,
+  }, [isReportModalOpen, isClosing, selectionReady, workspaceId, selectedTargetKey, selectedIds,
     metricaRef, observacoes, fetchReportPreview]);
 
   if (!isReportModalOpen) return null;
@@ -132,9 +138,10 @@ export function ReportModal() {
     && request.body.observacoes_usuario === observacoes
     && JSON.stringify(request.body.candidate_ids) === JSON.stringify(selectedIds);
   const previewData = previewIsCurrent ? reportPreviewData : null;
-  const stats = previewData?.estatisticas || {};
+  const stats = previewData?.estatisticas || null;
+  const hasReportData = Number(stats?.quantidade_amostras) > 0;
   const targetsLoading = isFetchingReportTargets || (!targetsReady && !reportTargetsError);
-  const canExport = Boolean(previewData && !isFetchingReportPreview
+  const canExport = Boolean(previewData && hasReportData && !isFetchingReportPreview
     && !reportPreviewError && !reportTargetsError && !isExporting && !isClosing && selectedIds.length);
 
   return (
@@ -221,6 +228,14 @@ export function ReportModal() {
               <div className="p-8 text-center bg-slate-50 rounded-xl border border-slate-200 text-slate-500 animate-pulse">
                 Calculando estatísticas e sintetizando dados da amostra...
               </div>
+            ) : !hasReportData ? (
+              <div className="report-unavailable" role="status">
+                <div className="report-unavailable-title">Relatório Art. 23 indisponível</div>
+                <p>A Pesquisa de Preços ainda não possui evidências admitidas para gerar este relatório.</p>
+                <p className="report-unavailable-hint">
+                  Conclua a coleta e a avaliação das observações de preço para habilitar as estatísticas e os arquivos de exportação.
+                </p>
+              </div>
             ) : (
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 report-stats-grid">
                 <div className="bg-teal-50 border border-teal-200 rounded-xl p-3 text-center">
@@ -293,11 +308,11 @@ export function ReportModal() {
               </div>
             </div>
 
-            <div className="mt-3 bg-slate-50 p-4 rounded-xl border border-slate-200 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+            <div className="mt-3 bg-slate-50 p-4 rounded-xl border border-slate-200 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 report-quantity-row">
               <span className="text-xs font-bold text-slate-700 uppercase">
                 Quantidade confirmada no Referencial
               </span>
-              <div className="flex items-center gap-3">
+              <div className="flex items-center gap-3 report-quantity-controls">
                 <span className="text-sm font-semibold text-slate-800">
                   {selectedTarget?.quantity != null ? selectedTarget.quantity : 'não informada'}
                 </span>
@@ -390,7 +405,7 @@ export function ReportModal() {
           </div>
 
           {/* Prévia da Síntese Executiva / Parecer */}
-          {previewData && (
+          {hasReportData && (
             <div className="space-y-3">
               <div>
                 <h4 className="text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">
