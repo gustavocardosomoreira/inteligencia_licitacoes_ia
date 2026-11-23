@@ -18,7 +18,7 @@ from app.entry_preparation.initial_discovery import initial_discovery_waker
 from app.db.session import engine, inicializar_banco
 from app.core.config import settings
 from app.services.scheduler import scheduler
-from app.services.maestro_agent import (
+from app.services.agy_storage import (
     AgentStorageConfigurationError,
     check_agy_storage_readiness,
     validate_agy_storage_configuration,

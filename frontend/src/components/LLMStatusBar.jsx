@@ -28,9 +28,11 @@ export function LLMStatusBar() {
 
   useEffect(() => {
     fetchStatus();
-    const interval = setInterval(fetchStatus, 12000);
-    return () => clearInterval(interval);
   }, []);
+
+  useEffect(() => {
+    if (isPopoverOpen) fetchStatus();
+  }, [isPopoverOpen]);
 
   useEffect(() => {
     if (!isPopoverOpen) return undefined;

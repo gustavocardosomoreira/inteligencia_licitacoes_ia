@@ -10,9 +10,9 @@ import stat
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Sequence
+from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence
 
-from sqlalchemy import text
+from sqlalchemy import exists, text
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 
@@ -828,58 +828,98 @@ class WorkspaceCoreService:
         active_workspace_id: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
         """Return immutable scheduler candidates in the established queue order."""
-        base = db.query(WorkspaceCandidate).filter(
-            WorkspaceCandidate.merged_into_candidate_id.is_(None)
-        )
+        return [
+            candidate
+            for batch in self.background_candidate_batches(db, active_workspace_id)
+            for candidate in batch
+        ]
+
+    def background_candidate_batches(
+        self,
+        db: Session,
+        active_workspace_id: Optional[str] = None,
+        *,
+        batch_size: int = 256,
+    ) -> Iterator[List[Dict[str, Any]]]:
+        """Stream small scheduler projections without materializing the full corpus."""
+        if batch_size <= 0:
+            raise ValueError("batch_size must be positive")
+        base = db.query(
+            WorkspaceCandidate.id,
+            WorkspaceCandidate.workspace_id,
+            WorkspaceCandidate.numero_controle_pncp,
+        ).filter(WorkspaceCandidate.merged_into_candidate_id.is_(None))
         if active_workspace_id:
-            active = (
+            query = (
                 base.filter(WorkspaceCandidate.workspace_id == active_workspace_id)
                 .order_by(
                     WorkspaceCandidate.es_rank.asc().nullslast(),
                     WorkspaceCandidate.id.asc(),
                 )
+            )
+        else:
+            query = (
+                base
+                .join(Workspace, WorkspaceCandidate.workspace_id == Workspace.id)
+                .order_by(
+                    Workspace.updated_at.desc(),
+                    WorkspaceCandidate.es_rank.asc().nullslast(),
+                    WorkspaceCandidate.id.asc(),
+                )
+            )
+
+        batch: list[Any] = []
+        for candidate in query.execution_options(stream_results=True).yield_per(batch_size):
+            batch.append(candidate)
+            if len(batch) < batch_size:
+                continue
+            yield self._background_candidate_payloads(db, batch)
+            batch = []
+        if batch:
+            yield self._background_candidate_payloads(db, batch)
+
+    def background_workspace_order(self, db: Session) -> List[str]:
+        """Return the small recency projection used when one workspace changes."""
+        has_candidate = exists().where(
+            WorkspaceCandidate.workspace_id == Workspace.id,
+            WorkspaceCandidate.merged_into_candidate_id.is_(None),
+        )
+        return [
+            str(workspace_id)
+            for (workspace_id,) in (
+                db.query(Workspace.id)
+                .filter(has_candidate)
+                .order_by(Workspace.updated_at.desc(), Workspace.id.asc())
                 .all()
             )
-            # A workspace-scoped read must never silently widen into a global
-            # query. The scheduler may request a separately authorized global
-            # fallback when the active workspace has no eligible candidates.
-            return self._background_candidate_payloads(db, active)
-        rows = (
-            db.query(WorkspaceCandidate)
-            .join(Workspace, WorkspaceCandidate.workspace_id == Workspace.id)
-            .filter(WorkspaceCandidate.merged_into_candidate_id.is_(None))
-            .order_by(
-                Workspace.updated_at.desc(),
-                WorkspaceCandidate.es_rank.asc().nullslast(),
-                WorkspaceCandidate.id.asc(),
-            )
-            .all()
-        )
-        return self._background_candidate_payloads(db, rows)
+        ]
 
     def _background_candidate_payloads(
         self,
         db: Session,
-        candidates: Sequence[WorkspaceCandidate],
+        candidates: Sequence[Any],
     ) -> List[Dict[str, Any]]:
         candidate_ids = [candidate.id for candidate in candidates]
         rich_edital_ids: set[int] = set()
         if candidate_ids:
-            occurrences = (
-                db.query(
-                    CandidateDiscoveryOccurrence.candidate_id,
-                    CandidateDiscoveryOccurrence.payload_json,
+            for offset in range(0, len(candidate_ids), 256):
+                occurrences = (
+                    db.query(
+                        CandidateDiscoveryOccurrence.candidate_id,
+                        CandidateDiscoveryOccurrence.payload_json,
+                    )
+                    .filter(
+                        CandidateDiscoveryOccurrence.candidate_id.in_(
+                            candidate_ids[offset : offset + 256]
+                        ),
+                        CandidateDiscoveryOccurrence.source_type == "edital",
+                    )
+                    .all()
                 )
-                .filter(
-                    CandidateDiscoveryOccurrence.candidate_id.in_(candidate_ids),
-                    CandidateDiscoveryOccurrence.source_type == "edital",
-                )
-                .all()
-            )
-            for candidate_id, payload_json in occurrences:
-                payload = self._json_dict(payload_json)
-                if self._EDITAL_SEARCH_SUMMARY_KEYS.issubset(payload):
-                    rich_edital_ids.add(int(candidate_id))
+                for candidate_id, payload_json in occurrences:
+                    payload = self._json_dict(payload_json)
+                    if self._EDITAL_SEARCH_SUMMARY_KEYS.issubset(payload):
+                        rich_edital_ids.add(int(candidate_id))
 
         return [
             self._background_candidate_payload(
@@ -891,7 +931,7 @@ class WorkspaceCoreService:
 
     @staticmethod
     def _background_candidate_payload(
-        candidate: WorkspaceCandidate,
+        candidate: Any,
         *,
         edital_search_summary_complete: bool = False,
     ) -> Dict[str, Any]:
@@ -1050,7 +1090,7 @@ class WorkspaceCoreService:
     def _default_conversation_storage_path(self, workspace_id: str) -> str:
         if self._default_storage_path_provider is not None:
             return self._default_storage_path_provider(workspace_id)
-        from app.services.maestro_agent import default_sdk_storage_path
+        from app.services.agy_storage import default_sdk_storage_path
 
         return default_sdk_storage_path(workspace_id)
 
