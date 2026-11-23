@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import re
 import unicodedata
-from typing import Any, Mapping, Optional, Sequence
+from typing import Any, Iterable, Mapping, Optional, Sequence
 
 from sqlalchemy.orm import Session
 
@@ -1503,6 +1503,37 @@ class BackgroundCases(_ScopedCases):
             workspace_id=active_workspace_id,
         )
         return self._service.background_candidates(db, active_workspace_id)
+
+    def iter_candidate_batches(
+        self,
+        db: Session,
+        context: ExecutionContext,
+        active_workspace_id: Optional[str] = None,
+        *,
+        batch_size: int = 256,
+    ) -> Iterable[list[dict[str, Any]]]:
+        self._authorize(
+            context,
+            action="background.candidates.read",
+            workspace_id=active_workspace_id,
+        )
+        return self._service.background_candidate_batches(
+            db,
+            active_workspace_id,
+            batch_size=batch_size,
+        )
+
+    def workspace_order(
+        self,
+        db: Session,
+        context: ExecutionContext,
+    ) -> list[str]:
+        self._authorize(
+            context,
+            action="background.candidates.read",
+            workspace_id=None,
+        )
+        return self._service.background_workspace_order(db)
 
     def candidate(
         self,

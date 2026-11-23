@@ -203,6 +203,96 @@ def test_cold_and_warm_cache_keep_metadata_and_items_separate(sessions):
     assert "procurement:v1:items" in source_types
 
 
+def test_cache_writer_dual_writes_lightweight_state_projection(sessions):
+    clock = FakeClock()
+    acquisition = ProcurementAcquisition(
+        FakeTransport({ResourceKind.METADATA.value: {"objetoCompra": "Água"}}),
+        clock=clock,
+    )
+
+    with sessions() as db:
+        acquisition.hydrate(db, NCP, [ResourceKind.METADATA])
+
+    with sessions() as db:
+        row = db.query(CacheContratacao).filter_by(
+            numero_controle_pncp=NCP,
+            source_type="procurement:v1:metadata",
+        ).one()
+        assert row.cache_version == 1
+        assert row.cache_state == "success"
+        assert row.cache_fetched_at is not None
+        assert row.cache_attempted_at is not None
+        assert row.cache_is_empty is False
+
+
+def test_lightweight_state_read_does_not_decode_projected_payload(sessions):
+    now = datetime(2026, 9, 8, 12, 0, tzinfo=timezone.utc)
+    with sessions() as db:
+        db.add(
+            CacheContratacao(
+                numero_controle_pncp=NCP,
+                source_type="procurement:v1:metadata",
+                dados_json="this is intentionally not json",
+                cache_version=1,
+                cache_state="success",
+                cache_fetched_at=now,
+                cache_attempted_at=now,
+                cache_is_empty=False,
+                updated_at=now,
+            )
+        )
+        db.commit()
+
+    acquisition = ProcurementAcquisition(FakeTransport(), clock=FakeClock(now))
+    with sessions() as db:
+        state = acquisition.read_state_batch(db, [NCP], [ResourceKind.METADATA])[NCP]
+
+    result = state.get(ResourceKind.METADATA)
+    assert result.state == ResourceState.FRESH
+    assert result.data is None
+    assert result.from_cache is True
+
+
+def test_lightweight_state_read_falls_back_only_for_legacy_pair(sessions):
+    now = datetime(2026, 9, 8, 12, 0, tzinfo=timezone.utc)
+    with sessions() as db:
+        db.add_all(
+            [
+                CacheContratacao(
+                    numero_controle_pncp=NCP,
+                    source_type="procurement:v1:metadata",
+                    dados_json="this projected row must not be decoded",
+                    cache_version=1,
+                    cache_state="success",
+                    cache_fetched_at=now,
+                    cache_attempted_at=now,
+                    cache_is_empty=False,
+                    updated_at=now,
+                ),
+                CacheContratacao(
+                    numero_controle_pncp=NCP,
+                    source_type="arquivos",
+                    dados_json='[{"titulo":"edital.pdf"}]',
+                    updated_at=now,
+                ),
+            ]
+        )
+        db.commit()
+
+    acquisition = ProcurementAcquisition(FakeTransport(), clock=FakeClock(now))
+    with sessions() as db:
+        state = acquisition.read_state_batch(
+            db,
+            [NCP],
+            [ResourceKind.METADATA, ResourceKind.CONTRATACAO_FILES],
+        )[NCP]
+
+    assert state.get(ResourceKind.METADATA).state == ResourceState.FRESH
+    files = state.get(ResourceKind.CONTRATACAO_FILES)
+    assert files.state == ResourceState.FRESH
+    assert files.legacy_projection is True
+
+
 def test_empty_failed_stale_and_unattempted_are_distinct_and_restart_safe(sessions):
     clock = FakeClock()
     transport = FakeTransport(

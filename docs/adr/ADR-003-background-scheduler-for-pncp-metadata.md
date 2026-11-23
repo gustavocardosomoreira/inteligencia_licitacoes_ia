@@ -115,6 +115,13 @@ resource acquisition, freshness and retry behavior.
 
 ## Consequences
 
+Planning note, 2026-11-20: the user reaffirmed global hydration through all
+Workspaces. The workspace-only restriction deployed in `55d1564` is not a revision
+of this contract. The [minimal runtime plan](../architecture/minimal_hydrator_execution_plan.md)
+preserves the behavior above and evaluates a smaller runtime under ADR-014's
+conditional deployment exception. No implementation or deployment occurs in this
+planning task.
+
 - **Positive:** Workspace data continues warming automatically while the backend is awake, with active-Workspace priority and reconstructible progress from canonical Workspace and Procurement state. The 3-stage pacing logic remains centralized in the coordinator, and idle owns no scheduler polling loop or timer.
 - **Tradeoff:** An active drain still owns one daemon worker, and process termination can discard in-flight work. This is acceptable because the database and Procurement cache remain authoritative and a later natural wake reconstructs pending work instead of relying on a durable scheduler queue.
 - **Migration:** `prefetch_candidate_values_sequential` callers must be updated to not call it (the scheduler picks up the work). The `arquivos_fetched_at` column and `source_type` on `CacheContratacao` require ALTER TABLE statements in `inicializar_banco()`.

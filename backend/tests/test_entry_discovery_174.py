@@ -148,15 +148,15 @@ def test_discovery_candidate_wake_preserves_opened_workspace_priority(monkeypatc
     active = {"workspace_id": "opened-a"}
     wakes = []
 
-    def wake(*, reason, active_workspace_id=None):
-        wakes.append(reason)
+    def wake(*, reason, active_workspace_id=None, candidate_workspace_id=None):
+        wakes.append((reason, candidate_workspace_id))
         if active_workspace_id is not None:
             active["workspace_id"] = active_workspace_id
 
     monkeypatch.setattr(scheduler, "wake", wake)
     notify_existing_hydration("background-b")
     assert active["workspace_id"] == "opened-a"
-    assert wakes == ["candidate_committed"]
+    assert wakes == [("candidate_committed", "background-b")]
 
 
 @pytest.mark.parametrize("source", ["editais", "atas"])

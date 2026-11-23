@@ -146,7 +146,7 @@ class TestGetCandidatesNeedingEnrichment:
         assert result[0].numero_controle_pncp == "ncp-1"
         assert result[1].numero_controle_pncp == "ncp-2"
 
-    def test_no_active_workspace_does_not_scan_historical_workspaces(self, scheduler, db_session):
+    def test_no_active_workspace_falls_back_to_most_recent(self, scheduler, db_session):
         now = datetime.utcnow()
         ws_old = Workspace(
             id="ws-old",
@@ -168,7 +168,8 @@ class TestGetCandidatesNeedingEnrichment:
         self._make_candidate(db_session, "ws-new", "ncp-new")
 
         result = scheduler._get_candidates_needing_enrichment(db_session, None)
-        assert result == []
+        assert len(result) == 2
+        assert result[0].workspace_id == "ws-new"
 
 
 class TestWorkspaceOrdering:

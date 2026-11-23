@@ -157,6 +157,20 @@ class ProcurementAcquisition:
         """Admit one background I/O using the shared foreground priority gate."""
         return self._admission.background()
 
+    def selection_now(self) -> datetime:
+        """Return the cache clock used by scheduler selection snapshots."""
+        return self._clock()
+
+    def selection_refresh_at(self, result: ResourceResult) -> Optional[datetime]:
+        """Return when a currently satisfied local result needs revalidation."""
+        if result.fetched_at is None:
+            return None
+        if result.state is ResourceState.EMPTY:
+            return result.fetched_at.astimezone(timezone.utc) + self._empty_ttl
+        if result.state is ResourceState.FRESH:
+            return result.fetched_at.astimezone(timezone.utc) + self._ttl
+        return None
+
     def hydrate(
         self,
         db: Session,
@@ -198,11 +212,41 @@ class ProcurementAcquisition:
         refs = [r if isinstance(r, ResourceRef) else ResourceRef(r) for r in resources]
         store = self._store_factory(db)
         now = self._clock()
+        ncps = list(dict.fromkeys(numeros_controle_pncp))
+        cached_records = store.read_many(ncps, refs)
         snapshots: dict[str, HydrationResult] = {}
-        for numero_controle_pncp in dict.fromkeys(numeros_controle_pncp):
+        for numero_controle_pncp in ncps:
             results: dict[str, ResourceResult] = {}
             for ref in refs:
-                cached = store.read(numero_controle_pncp, ref)
+                cached = cached_records.get((numero_controle_pncp, ref.key))
+                results[ref.key] = self._cached_result(ref, cached, now) or ResourceResult(
+                    ref=ref,
+                    state=ResourceState.UNATTEMPTED,
+                    from_cache=True,
+                )
+            snapshots[numero_controle_pncp] = HydrationResult(
+                numero_controle_pncp=numero_controle_pncp,
+                resources=results,
+            )
+        return snapshots
+
+    def read_state_batch(
+        self,
+        db: Session,
+        numeros_controle_pncp: Iterable[str],
+        resources: Iterable[ResourceRef | ResourceKind],
+    ) -> Mapping[str, HydrationResult]:
+        """Read lightweight cache state for scheduler selection only."""
+        refs = [r if isinstance(r, ResourceRef) else ResourceRef(r) for r in resources]
+        store = self._store_factory(db)
+        now = self._clock()
+        ncps = list(dict.fromkeys(numeros_controle_pncp))
+        cached_records = store.read_state_many(ncps, refs)
+        snapshots: dict[str, HydrationResult] = {}
+        for numero_controle_pncp in ncps:
+            results: dict[str, ResourceResult] = {}
+            for ref in refs:
+                cached = cached_records.get((numero_controle_pncp, ref.key))
                 results[ref.key] = self._cached_result(ref, cached, now) or ResourceResult(
                     ref=ref,
                     state=ResourceState.UNATTEMPTED,
@@ -395,7 +439,12 @@ class ProcurementAcquisition:
         if record.fetched_at is None:
             return self._record_to_result(ref, record, from_cache=True)
         age = now - record.fetched_at.astimezone(timezone.utc)
-        ttl = self._empty_ttl if record.data is None or record.data == [] or record.data == {} else self._ttl
+        is_empty = (
+            record.is_empty
+            if record.is_empty is not None
+            else record.data is None or record.data == [] or record.data == {}
+        )
+        ttl = self._empty_ttl if is_empty else self._ttl
         if age > ttl:
             return ResourceResult(
                 ref=ref,
@@ -420,7 +469,11 @@ class ProcurementAcquisition:
             state = ResourceState.FAILED
         elif record.state == CacheState.STALE:
             state = ResourceState.STALE
-        elif record.data is None or record.data == [] or record.data == {}:
+        elif (
+            record.is_empty
+            if record.is_empty is not None
+            else record.data is None or record.data == [] or record.data == {}
+        ):
             state = ResourceState.EMPTY
         else:
             state = ResourceState.FRESH
