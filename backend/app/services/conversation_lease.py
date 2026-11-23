@@ -20,6 +20,10 @@ class ConversationLeaseBusyError(ValueError):
     """Raised when another turn already owns the workspace conversation."""
 
 
+class ConversationLeaseLostError(RuntimeError):
+    """Raised when an active turn can no longer prove ownership of its lease."""
+
+
 class ConversationLease:
     """Owns one workspace lease and renews it while an event stream is active."""
 
@@ -38,6 +42,7 @@ class ConversationLease:
         self.conversation_id = conversation_id
         self.token = uuid.uuid4().hex
         self._renewal_task = None
+        self._lost = asyncio.Event()
 
     def acquire(self) -> bool:
         with self.session_factory() as db:
@@ -53,17 +58,29 @@ class ConversationLease:
         async def renew_forever():
             while True:
                 await asyncio.sleep(interval_seconds)
-                with self.session_factory() as db:
-                    if not self.cases.renew_lease(
-                        db,
-                        self.context,
+                try:
+                    with self.session_factory() as db:
+                        if not self.cases.renew_lease(
+                            db,
+                            self.context,
+                            self.workspace_id,
+                            self.token,
+                            conversation_id=self.conversation_id,
+                        ):
+                            self._lost.set()
+                            return
+                except Exception:
+                    logger.exception(
+                        "Conversation lease renewal failed for workspace %s",
                         self.workspace_id,
-                        self.token,
-                        conversation_id=self.conversation_id,
-                    ):
-                        return
+                    )
+                    self._lost.set()
+                    return
 
         self._renewal_task = asyncio.create_task(renew_forever())
+
+    async def wait_lost(self) -> None:
+        await self._lost.wait()
 
     async def close(self) -> None:
         if self._renewal_task is not None:
@@ -71,13 +88,19 @@ class ConversationLease:
             with contextlib.suppress(asyncio.CancelledError):
                 await self._renewal_task
             self._renewal_task = None
-        with self.session_factory() as db:
-            self.cases.release_lease(
-                db,
-                self.context,
+        try:
+            with self.session_factory() as db:
+                self.cases.release_lease(
+                    db,
+                    self.context,
+                    self.workspace_id,
+                    self.token,
+                    conversation_id=self.conversation_id,
+                )
+        except Exception:
+            logger.exception(
+                "Conversation lease release failed for workspace %s",
                 self.workspace_id,
-                self.token,
-                conversation_id=self.conversation_id,
             )
 
 
@@ -114,8 +137,7 @@ async def leased_event_stream(
     async def consume_events() -> None:
         nonlocal subscriber_active
         try:
-            await lease.start()
-            async for event in events:
+            async for event in lease_guarded_events(lease, events):
                 if subscriber_active:
                     queue.put_nowait(("event", event))
         except asyncio.CancelledError:
@@ -126,14 +148,8 @@ async def leased_event_stream(
             else:
                 logger.exception("Detached workspace event stream failed after SSE disconnect")
         finally:
-            try:
-                close_events = getattr(events, "aclose", None)
-                if callable(close_events):
-                    await close_events()
-            finally:
-                await lease.close()
-                if subscriber_active:
-                    queue.put_nowait(("done", None))
+            if subscriber_active:
+                queue.put_nowait(("done", None))
 
     task = asyncio.create_task(consume_events())
     _background_event_tasks.add(task)
@@ -150,3 +166,46 @@ async def leased_event_stream(
     finally:
         # The SSE connection observes the turn; it does not own turn lifetime.
         subscriber_active = False
+
+
+async def lease_guarded_events(
+    lease: ConversationLease, events: AsyncIterator[T]
+) -> AsyncIterator[T]:
+    """Fence an event source by lease ownership for the caller's own lifetime."""
+    loss_task = None
+    next_task = None
+    try:
+        await lease.start()
+        loss_task = asyncio.create_task(lease.wait_lost())
+        while True:
+            next_task = asyncio.create_task(anext(events))
+            done, _pending = await asyncio.wait(
+                {next_task, loss_task},
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            if loss_task in done:
+                next_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError, StopAsyncIteration):
+                    await next_task
+                raise ConversationLeaseLostError(
+                    "Workspace conversation lease was lost during the active turn."
+                )
+            try:
+                yield next_task.result()
+            except StopAsyncIteration:
+                return
+            finally:
+                next_task = None
+    finally:
+        if next_task is not None and not next_task.done():
+            next_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, StopAsyncIteration):
+                await next_task
+        if loss_task is not None:
+            loss_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await loss_task
+        close_events = getattr(events, "aclose", None)
+        if callable(close_events):
+            await close_events()
+        await lease.close()

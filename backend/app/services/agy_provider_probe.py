@@ -30,6 +30,7 @@ from app.llm.router import (
 )
 from app.llm.router_bridge import RouterLLMBridge
 from app.services.maestro_agent import PersistentLocalOpenAIAgentConfig
+from app.services.agy_provider_probe_dependency import get_agy_provider_probe_service
 
 
 logger = logging.getLogger(__name__)
@@ -626,7 +627,3 @@ class AGYProviderProbeService:
             "tokens": token_totals or None,
             "rounds": results,
         }
-
-
-def get_agy_provider_probe_service() -> AGYProviderProbeService:
-    return AGYProviderProbeService()

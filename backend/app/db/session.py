@@ -11,10 +11,6 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker, Session
 
 from app.db.models import Base
-import app.db.workspace_models  # noqa: F401 — register models with Base
-import app.db.candidate_decision_models  # noqa: F401 — register decision projections with Base
-import app.db.price_evidence_models  # noqa: F401 — register auditable price evidence with Base
-import app.investigation.persistence  # noqa: F401 — register durable Investigation state with Base
 from app.core.config import settings
 from app.db.database_url import sqlalchemy_database_url
 
@@ -58,8 +54,11 @@ elif SQLALCHEMY_DATABASE_URL.startswith("sqlite"):
         pool_pre_ping=True,
     )
 else:
+    from app.db.connectivity import connect_postgres
+
     engine = create_engine(
         SQLALCHEMY_DATABASE_URL,
+        creator=lambda: connect_postgres(DATABASE_URL),
         pool_size=5,
         max_overflow=10,
         pool_pre_ping=True,
@@ -77,15 +76,18 @@ SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
 
 def inicializar_banco():
-    """
-    Create all tables if they do not exist and seed default LLM providers.
+    """Initialize runtime data after the deployment migration gate.
 
-    Schema migrations are handled by Alembic (``alembic upgrade head``),
-    which runs before this function in the startup sequence.
-    Base.metadata.create_all is kept as a safety net for fresh databases
-    where Alembic has not yet been initialised.
+    Railway PostgreSQL deployments run Alembic as a pre-deploy command.
+    Loading every ORM model and running create_all in each web process would
+    duplicate schema work and permanently raise the idle import floor.
+    SQLite remains an explicit local/test bootstrap path.
     """
-    Base.metadata.create_all(bind=engine)
+    if SQLALCHEMY_DATABASE_URL.startswith("sqlite"):
+        from app.db.model_registry import register_all_models
+
+        register_all_models()
+        Base.metadata.create_all(bind=engine)
 
     _seed_default_providers()
 

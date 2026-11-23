@@ -30,3 +30,46 @@ Foreground and background callers share acquisition semantics while background s
 The application seam permits future access control. Current execution identities must remain explicitly unauthenticated/system identities until authentication and membership are implemented; body-provided actor strings are not authenticated principals. Tenant schemas, roles and login are deferred. Each module owns its writes, and workspace-scoped child lookup remains mandatory.
 
 Schema changes, if required to distinguish cached source entities from file lists, must be additive and preserve existing data. Ambiguous legacy caches cannot be treated as authoritative empty results. No network or model call holds a database transaction open; commits recheck scope and referential revision where interpretation is revision-dependent.
+
+## 2026-11-20 conditional hydration runtime decision
+
+The user accepted planning a separately deployable minimal hydration runtime only
+if equivalent behavior and lower total resource cost are demonstrated. This is a
+conditional exception to the single-deployable shape, not a general service split.
+Workspace Core and Procurement keep their ownership; cross-process foreground
+admission, resource claims and PNCP cooldown must replace process-local coordination
+before separation can be adopted. Language is selected by a Python/Go comparison.
+The [execution plan](../architecture/minimal_hydrator_execution_plan.md) defines the
+evidence gates and local integration. Until those gates pass, the single-backend
+implementation remains the operational shape. This decision authorizes neither
+implementation nor Railway configuration/deployment in the planning-only task.
+
+## 2026-11-20 accepted cost/sleep target
+
+After measuring the web baseline at about 100–105 MiB and confirming that the hydration
+selector itself can be small, the user accepted a phased target in which the Python web
+process is first reduced through import/composition work and hydration is then extracted
+into an independently sleepable deployable. This is now the target deployment shape for
+the cost-remediation work; the **cutover** remains gated by behavior, coordination and
+measured economics.
+
+The exception remains narrow. Workspace Core and Procurement retain ownership, canonical
+facts remain in PostgreSQL/cache, and no general event bus or service decomposition is
+introduced. Process-local foreground admission, single-flight, cooldown and executor
+ownership must be replaced by process-independent coordination before the split is active.
+The hydrator must not keep the web process awake by calling it for each work unit.
+
+Implementation note, 2026-11-21: the process-independent PostgreSQL coordination seam,
+external hydration gateway and standalone minimal Python hydrator are implemented and
+have passed local split integration against disposable state on Railway DEV PostgreSQL.
+Railway DEV subsequently validated the complete split: the API slept while a real global
+drain continued in the hydrator, then woke on demand without interrupting that drain.
+The hydrator measured about 41 MB and 0.0079 vCPU average during the observed drain. This
+satisfies the economic gate for the Python implementation; a Go port is deferred unless
+later sustained Railway billing materially changes the result. Production remains
+unchanged.
+
+Language is still evidence-driven. The implementation sequence builds/measures a minimal
+Python hydrator first and evaluates Go when the Python footprint or projected always-on
+cost makes the extra implementation worthwhile. The complete implementation contract is
+[backend_runtime_cost_and_hydration_split_spec.md](../architecture/backend_runtime_cost_and_hydration_split_spec.md).

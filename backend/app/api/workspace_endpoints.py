@@ -2,54 +2,33 @@ import logging
 import json
 import asyncio
 import re
-from typing import List, Dict, Any, Optional, AsyncGenerator, Literal, Sequence
+from typing import (
+    Any,
+    AsyncGenerator,
+    Dict,
+    List,
+    Literal,
+    Optional,
+    Sequence,
+    TYPE_CHECKING,
+)
 from datetime import datetime
+
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy.orm import Session, sessionmaker
-from sse_starlette.sse import EventSourceResponse
 from starlette.responses import FileResponse
 
-from app.db.session import get_db
-from app.domain.agent_contract import AgentEventType
 from app.api.execution_dependencies import get_authorization_policy, get_execution_context
-from app.api.hydration_endpoints import get_hydration_coordinator
-from app.candidate_dossier import (
-    ArchiveManifestQuery,
+from app.candidate_dossier.errors import (
     CandidateDossierNotFound,
-    CandidateDossierCases,
     ProjectionBudgetExceeded,
     ReferentialRevisionConflict,
-    focus_packet_candidate_id,
-    normalize_focus_packet,
 )
-from app.investigation import (
-    InvestigationCases,
-    InvestigationConversationRetention,
-    InvestigationFinishRequest,
-    InvestigationLifecycleStatus,
-    InvestigationProjectionService,
-)
-from app.price_research import PriceResearchAdmittedStateAdapter, PriceResearchCases
-from app.entry_preparation.initial_discovery import (
-    InitialDiscoveryService,
-    InitialDiscoveryWaker,
-    build_initial_discovery_service,
-    initial_discovery_waker,
-)
-from app.entry_preparation.confirmation import (
-    ENTRY_REFERENCE_STORAGE_ROOT,
-    EntryReferenceService,
-)
-from app.procurement import ProcurementAcquisition, get_procurement_acquisition
+from app.db.session import get_db
+from app.domain.agent_contract import AgentEventType
+from app.investigation.contracts import InvestigationLifecycleStatus
 from app.services.candidate_decision_service import CandidateDecisionService
-from app.services.ingestion import IngestionService
-from app.services.scheduler import HydrationCoordinator
-from app.services.price_evidence_service import PriceEvidenceService
-from app.services.report_service import ReportService
-from app.services.workspace_context_service import WorkspaceContextService
-from app.services.workspace_document_download import WorkspaceDocumentDownloadService
-from app.services.conversation_lease import acquire_workspace_lease, leased_event_stream
 from app.services.turn_activity import (
     TurnActivityService,
     public_agent_event_payload,
@@ -63,28 +42,107 @@ from app.services.workspace_trajectory import (
     event_sdk_trajectory_id,
     event_trajectory_relation,
 )
-from app.workspace_core import (
-    AgentTurnCases,
+from app.workspace_core.errors import CandidateNavigationNotFound
+from app.workspace_core.execution import (
     AuthorizationDenied,
     AuthorizationPolicy,
-    CandidateNavigationCases,
-    CandidateNavigationNotFound,
-    CandidateDecisionCases,
-    ConversationCases,
-    ConversationRetentionPort,
     ExecutionContext,
-    FrozenReportCases,
-    ReferentialRevisionService,
-    ResearchCohortCases,
-    WorkspaceCoreReadPort,
-    WorkspaceCoreService,
-    WorkspaceBrowserCases,
-    WorkspaceLifecycleCases,
 )
+from app.workspace_core.referential import ReferentialRevisionService
+from app.workspace_core.referential_sources import ENTRY_REFERENCE_STORAGE_ROOT
+
+if TYPE_CHECKING:
+    from app.candidate_dossier.cases import CandidateDossierCases
+    from app.entry_preparation.confirmation import EntryReferenceService
+    from app.entry_preparation.initial_discovery import InitialDiscoveryService, InitialDiscoveryWaker
+    from app.investigation.cases import InvestigationCases
+    from app.investigation.projection import InvestigationProjectionService
+    from app.price_research.cases import PriceResearchCases
+    from app.procurement.acquisition import ProcurementAcquisition
+    from app.services.scheduler import HydrationCoordinator
+    from app.services.workspace_context_service import WorkspaceContextService
+    from app.services.workspace_document_download import WorkspaceDocumentDownloadService
+    from app.workspace_core.cases import (
+        AgentTurnCases,
+        CandidateDecisionCases,
+        CandidateNavigationCases,
+        ConversationCases,
+        FrozenReportCases,
+        ResearchCohortCases,
+        WorkspaceBrowserCases,
+        WorkspaceLifecycleCases,
+    )
+    from app.workspace_core.retention import ConversationRetentionPort
+    from app.workspace_core.service import WorkspaceCoreService
+else:
+    CandidateDossierCases = Any
+    EntryReferenceService = Any
+    InitialDiscoveryService = Any
+    InitialDiscoveryWaker = Any
+    InvestigationCases = Any
+    InvestigationProjectionService = Any
+    PriceResearchCases = Any
+    ProcurementAcquisition = Any
+    HydrationCoordinator = Any
+    WorkspaceContextService = Any
+    WorkspaceDocumentDownloadService = Any
+    AgentTurnCases = Any
+    CandidateDecisionCases = Any
+    CandidateNavigationCases = Any
+    ConversationCases = Any
+    ConversationRetentionPort = Any
+    FrozenReportCases = Any
+    ResearchCohortCases = Any
+    WorkspaceCoreService = Any
+    WorkspaceBrowserCases = Any
+    WorkspaceLifecycleCases = Any
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/workspace", tags=["Workspace"])
+
+
+def acquire_workspace_lease(*args, **kwargs):
+    from app.services.conversation_lease import acquire_workspace_lease as _acquire_workspace_lease
+
+    return _acquire_workspace_lease(*args, **kwargs)
+
+
+def leased_event_stream(*args, **kwargs):
+    from app.services.conversation_lease import leased_event_stream as _leased_event_stream
+
+    return _leased_event_stream(*args, **kwargs)
+
+
+def lease_guarded_events(*args, **kwargs):
+    from app.services.conversation_lease import lease_guarded_events as _lease_guarded_events
+
+    return _lease_guarded_events(*args, **kwargs)
+
+
+def normalize_focus_packet(*args, **kwargs):
+    from app.candidate_dossier.models import normalize_focus_packet as _normalize_focus_packet
+
+    return _normalize_focus_packet(*args, **kwargs)
+
+
+def focus_packet_candidate_id(*args, **kwargs):
+    from app.candidate_dossier.models import focus_packet_candidate_id as _focus_packet_candidate_id
+
+    return _focus_packet_candidate_id(*args, **kwargs)
+
+
+def ArchiveManifestQuery(*args, **kwargs):
+    from app.candidate_dossier.models import ArchiveManifestQuery as _ArchiveManifestQuery
+
+    return _ArchiveManifestQuery(*args, **kwargs)
+
+
+def InvestigationFinishRequest(*args, **kwargs):
+    from app.investigation.models import InvestigationFinishRequest as _InvestigationFinishRequest
+
+    return _InvestigationFinishRequest(*args, **kwargs)
+
 
 # Pydantic Schemas for Requests
 class CreateWorkspaceRequest(BaseModel):
@@ -383,19 +441,39 @@ class ConversationTitleRequest(BaseModel):
     def validate_title(cls, value: str) -> str:
         # Keep the API error as a normal 422 while sharing the same title
         # normalization rules as direct service callers.
-        return WorkspaceCoreService.validate_conversation_title(value)
+        from app.workspace_core.service import WorkspaceCoreService as _WorkspaceCoreService
+
+        return _WorkspaceCoreService.validate_conversation_title(value)
 
 # Dependencies
 def get_candidate_decision_service() -> CandidateDecisionService:
     return CandidateDecisionService()
 
 
-def get_workspace_core(db: Session = Depends(get_db)) -> WorkspaceCoreService:
-    from app.services.scheduler import wake_after_candidate_commit
+def get_procurement_acquisition():
+    from app.procurement.acquisition import get_procurement_acquisition as _get_procurement_acquisition
 
-    return WorkspaceCoreService(
+    return _get_procurement_acquisition()
+
+
+def get_hydration_coordinator():
+    from app.api.hydration_endpoints import get_hydration_coordinator as _get_hydration_coordinator
+
+    return _get_hydration_coordinator()
+
+
+def get_workspace_core(db: Session = Depends(get_db)) -> WorkspaceCoreService:
+    from app.services.ingestion import IngestionService
+    from app.hydration_gateway import (
+        record_candidate_commit_wake,
+        wake_after_candidate_commit,
+    )
+    from app.workspace_core.service import WorkspaceCoreService as _WorkspaceCoreService
+
+    return _WorkspaceCoreService(
         ingestion_service=IngestionService(db_session=db),
         candidate_commit_notifier=wake_after_candidate_commit,
+        candidate_commit_recorder=record_candidate_commit_wake,
     )
 
 
@@ -403,7 +481,9 @@ def get_workspace_context_service(
     decisions: CandidateDecisionService = Depends(get_candidate_decision_service),
     policy: AuthorizationPolicy = Depends(get_authorization_policy),
 ) -> WorkspaceContextService:
-    return WorkspaceContextService(
+    from app.services.workspace_context_service import WorkspaceContextService as _WorkspaceContextService
+
+    return _WorkspaceContextService(
         decision_service=decisions,
         authorization_policy=policy,
     )
@@ -413,13 +493,19 @@ def get_candidate_dossier_cases(
     policy: AuthorizationPolicy = Depends(get_authorization_policy),
     decisions: CandidateDecisionService = Depends(get_candidate_decision_service),
 ) -> CandidateDossierCases:
-    return CandidateDossierCases(policy=policy, decision_service=decisions)
+    from app.candidate_dossier.cases import CandidateDossierCases as _CandidateDossierCases
+
+    return _CandidateDossierCases(policy=policy, decision_service=decisions)
 
 
 def get_document_download_service(
     core: WorkspaceCoreService = Depends(get_workspace_core),
 ) -> WorkspaceDocumentDownloadService:
-    return WorkspaceDocumentDownloadService(workspace_core=core)
+    from app.services.workspace_document_download import (
+        WorkspaceDocumentDownloadService as _WorkspaceDocumentDownloadService,
+    )
+
+    return _WorkspaceDocumentDownloadService(workspace_core=core)
 
 
 def _short_session_factory(db: Session):
@@ -436,23 +522,33 @@ def get_referential_service(
 
 
 def get_initial_discovery_service() -> InitialDiscoveryService:
+    from app.entry_preparation.initial_discovery import build_initial_discovery_service
+
     return build_initial_discovery_service()
 
 
 def get_initial_discovery_waker() -> InitialDiscoveryWaker:
+    from app.entry_preparation.initial_discovery import initial_discovery_waker
+
     return initial_discovery_waker
 
 
 def get_entry_reference_service() -> EntryReferenceService:
-    return EntryReferenceService(storage_root=ENTRY_REFERENCE_STORAGE_ROOT)
+    from app.workspace_core.referential_sources import EntryReferenceService as _EntryReferenceService
+
+    return _EntryReferenceService(storage_root=ENTRY_REFERENCE_STORAGE_ROOT)
 
 
 def get_price_report_cases(
     policy: AuthorizationPolicy = Depends(get_authorization_policy),
     referentials: ReferentialRevisionService = Depends(get_referential_service),
 ) -> PriceResearchCases:
+    from app.price_research.cases import PriceResearchCases as _PriceResearchCases
+    from app.services.price_evidence_service import PriceEvidenceService
+    from app.services.report_service import ReportService
+
     evidence = PriceEvidenceService()
-    return PriceResearchCases(
+    return _PriceResearchCases(
         evidence,
         policy,
         referentials,
@@ -464,13 +560,19 @@ def get_investigation_projection_service(
     policy: AuthorizationPolicy = Depends(get_authorization_policy),
     price_research: PriceResearchCases = Depends(get_price_report_cases),
 ) -> InvestigationProjectionService:
-    return InvestigationProjectionService(policy, price_research=price_research)
+    from app.investigation.projection import (
+        InvestigationProjectionService as _InvestigationProjectionService,
+    )
+
+    return _InvestigationProjectionService(policy, price_research=price_research)
 
 
 def get_investigation_cases(
     policy: AuthorizationPolicy = Depends(get_authorization_policy),
 ) -> InvestigationCases:
-    return InvestigationCases(policy)
+    from app.investigation.cases import InvestigationCases as _InvestigationCases
+
+    return _InvestigationCases(policy)
 
 
 def get_workspace_cases(
@@ -479,7 +581,9 @@ def get_workspace_cases(
     referentials: ReferentialRevisionService = Depends(get_referential_service),
     procurement: ProcurementAcquisition = Depends(get_procurement_acquisition),
 ) -> WorkspaceLifecycleCases:
-    return WorkspaceLifecycleCases(
+    from app.workspace_core.cases import WorkspaceLifecycleCases as _WorkspaceLifecycleCases
+
+    return _WorkspaceLifecycleCases(
         core,
         policy,
         referentials,
@@ -492,7 +596,9 @@ def get_workspace_browser_cases(
     policy: AuthorizationPolicy = Depends(get_authorization_policy),
     procurement: ProcurementAcquisition = Depends(get_procurement_acquisition),
 ) -> WorkspaceBrowserCases:
-    return WorkspaceBrowserCases(core, policy, procurement)
+    from app.workspace_core.cases import WorkspaceBrowserCases as _WorkspaceBrowserCases
+
+    return _WorkspaceBrowserCases(core, policy, procurement)
 
 
 def get_candidate_navigation_cases(
@@ -500,12 +606,18 @@ def get_candidate_navigation_cases(
     policy: AuthorizationPolicy = Depends(get_authorization_policy),
     procurement: ProcurementAcquisition = Depends(get_procurement_acquisition),
 ) -> CandidateNavigationCases:
-    return CandidateNavigationCases(core, policy, procurement)
+    from app.workspace_core.cases import CandidateNavigationCases as _CandidateNavigationCases
+
+    return _CandidateNavigationCases(core, policy, procurement)
 
 
 def get_conversation_retention(
     policy: AuthorizationPolicy = Depends(get_authorization_policy),
 ) -> ConversationRetentionPort:
+    from app.investigation.retention import InvestigationConversationRetention
+    from app.price_research.retention import PriceResearchAdmittedStateAdapter
+    from app.workspace_core.read_ports import WorkspaceCoreReadPort
+
     return InvestigationConversationRetention(
         PriceResearchAdmittedStateAdapter(),
         workspace_reads=WorkspaceCoreReadPort(policy),
@@ -517,14 +629,18 @@ def get_conversation_cases(
     policy: AuthorizationPolicy = Depends(get_authorization_policy),
     retention: ConversationRetentionPort = Depends(get_conversation_retention),
 ) -> ConversationCases:
-    return ConversationCases(core, policy, retention)
+    from app.workspace_core.cases import ConversationCases as _ConversationCases
+
+    return _ConversationCases(core, policy, retention)
 
 
 def get_agent_turn_cases(
     core: WorkspaceCoreService = Depends(get_workspace_core),
     policy: AuthorizationPolicy = Depends(get_authorization_policy),
 ) -> AgentTurnCases:
-    return AgentTurnCases(core, policy)
+    from app.workspace_core.cases import AgentTurnCases as _AgentTurnCases
+
+    return _AgentTurnCases(core, policy)
 
 
 def get_candidate_decision_cases(
@@ -532,14 +648,18 @@ def get_candidate_decision_cases(
     policy: AuthorizationPolicy = Depends(get_authorization_policy),
     referentials: ReferentialRevisionService = Depends(get_referential_service),
 ) -> CandidateDecisionCases:
-    return CandidateDecisionCases(decisions, policy, referentials)
+    from app.workspace_core.cases import CandidateDecisionCases as _CandidateDecisionCases
+
+    return _CandidateDecisionCases(decisions, policy, referentials)
 
 
 def get_research_cohort_cases(
     decisions: CandidateDecisionService = Depends(get_candidate_decision_service),
     policy: AuthorizationPolicy = Depends(get_authorization_policy),
 ) -> ResearchCohortCases:
-    return ResearchCohortCases(decisions, policy)
+    from app.workspace_core.cases import ResearchCohortCases as _ResearchCohortCases
+
+    return _ResearchCohortCases(decisions, policy)
 
 
 def get_frozen_report_cases(
@@ -547,7 +667,9 @@ def get_frozen_report_cases(
     policy: AuthorizationPolicy = Depends(get_authorization_policy),
     referentials: ReferentialRevisionService = Depends(get_referential_service),
 ) -> FrozenReportCases:
-    return FrozenReportCases(decisions, policy, referentials)
+    from app.workspace_core.cases import FrozenReportCases as _FrozenReportCases
+
+    return _FrozenReportCases(decisions, policy, referentials)
 
 
 def _raise_case_error(exc: Exception, *, not_found: bool = False) -> None:
@@ -952,14 +1074,16 @@ def get_workspace(
     context: ExecutionContext = Depends(get_execution_context),
     cases: WorkspaceLifecycleCases = Depends(get_workspace_cases),
 ):
-    from app.services.scheduler import scheduler
     try:
         ws = cases.get(db, context, workspace_id)
     except AuthorizationDenied as exc:
         _raise_case_error(exc)
     if not ws:
         raise HTTPException(status_code=404, detail="Workspace não encontrado")
-    scheduler.wake(reason="workspace_opened", active_workspace_id=workspace_id)
+    get_hydration_coordinator().wake(
+        reason="workspace_opened",
+        active_workspace_id=workspace_id,
+    )
     return ws
 
 
@@ -1888,7 +2012,9 @@ async def run_agent_task(
     activity_sessions = _short_session_factory(db)
     with activity_sessions() as activity_db:
         turn_id = TurnActivityService(activity_db).start_turn(
-            workspace_id, conversation_id=conversation_id
+            workspace_id,
+            conversation_id=conversation_id,
+            turn_id=lease.token,
         )
     turn_execution_registry.register(workspace_id, turn_id)
     agent_context = _workspace_turn_context(
@@ -1950,7 +2076,6 @@ async def run_agent_task(
         })
 
     try:
-        await lease.start()
         from app.services.maestro_agent import MaestroAgentService
 
         agent_service = MaestroAgentService(
@@ -1962,7 +2087,7 @@ async def run_agent_task(
             db=None,
             execution_context=execution_context,
         )
-        async for agent_event in runtime_stream:
+        async for agent_event in lease_guarded_events(lease, runtime_stream):
             with activity_sessions() as activity_db:
                 activity_row = TurnActivityService(activity_db).record_event(
                     workspace_id,
@@ -2216,6 +2341,7 @@ async def workspace_chat(
         turn_id = TurnActivityService(activity_db).start_turn(
             workspace_id,
             conversation_id=conversation_id,
+            turn_id=lease.token,
         )
         if req.client_message_id:
             TurnSteeringService(activity_db).bind_root_message(
@@ -2246,7 +2372,6 @@ async def workspace_chat(
     assistant_text = ""
     runtime_stream = None
     try:
-        await lease.start()
         agent_service = MaestroAgentService(
             session_factory=activity_sessions,
             authorization_policy=authorization_policy,
@@ -2256,7 +2381,7 @@ async def workspace_chat(
             db=None,
             execution_context=execution_context,
         )
-        async for event in runtime_stream:
+        async for event in lease_guarded_events(lease, runtime_stream):
             with activity_sessions() as activity_db:
                 activity = TurnActivityService(activity_db)
                 activity_row = activity.record_event(workspace_id, turn_id, event)
@@ -2379,6 +2504,7 @@ async def workspace_chat_stream(
         turn_id = TurnActivityService(activity_db).start_turn(
             workspace_id,
             conversation_id=conversation_id,
+            turn_id=lease.token,
         )
         if req.client_message_id:
             TurnSteeringService(activity_db).bind_root_message(
@@ -2533,6 +2659,8 @@ async def workspace_chat_stream(
                         assistant_text,
                     )
                 turn_execution_registry.unregister(turn_id)
+
+    from sse_starlette.sse import EventSourceResponse
 
     return EventSourceResponse(
         leased_event_stream(lease, chat_event_generator()),

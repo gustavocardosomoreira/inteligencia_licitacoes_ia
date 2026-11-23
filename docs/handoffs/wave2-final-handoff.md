@@ -1,6 +1,43 @@
 # Price Research effectiveness — active handoff
 
-Updated: 2026-11-16. Canonical integration target: `main`.
+Updated: 2026-11-22. Canonical integration target: `main`.
+
+## Railway DEV idle-resource remediation
+
+- DEV was observed at about 667 MiB RSS, 51 threads, and roughly 28–34% CPU while
+  hydration remained in `draining`.
+- Background hydration is now workspace-scoped. Startup no longer drains historical
+  workspaces, and candidate commits wake only their owning workspace.
+- The global `LLMStatusBar` no longer polls `/api/llm/status` every 12 seconds; it
+  refreshes on mount and user interaction.
+- Heavy AGY/LLM/report/XLSX dependencies are lazy-loaded. A fresh local `main` import
+  dropped from about 332 MiB to about 99 MiB and no longer imports Antigravity,
+  LiteLLM, NumPy, OpenPyXL, or ReportLab.
+- OpenBLAS/OMP/NumExpr worker counts are capped at one in the backend image.
+- Focused validation: 65 scheduler/hydration/import tests, 167 affected backend
+  functional tests, 18 frontend tests, frontend build, and focused frontend lint pass.
+- DEV deployment verified on 2026-11-18. Backend deployment `60d6a599-f815-4409-9e41-051d108b8bf6`
+  and frontend deployment `3090f767-78e2-42f6-8119-9cfd32435ae6` succeeded.
+- Post-deploy backend idle measurement: about 111 MiB RSS/HWM, 2 threads, and 0.30% CPU
+  over 10 seconds. `/health` is OK, hydration reports `idle_complete`, and no
+  `/api/llm/status` requests were observed in the following five-minute HTTP-log window.
+
+## Hydrator split and PostgreSQL sleep recovery
+
+- API/hydrator split and PostgreSQL sleep-recovery implementation are complete locally.
+  The split runtime was validated in DEV; the last recorded PostgreSQL sleep deployment is
+  `1b174d3`. Subsequent recovery corrections have local regression coverage but no recorded
+  deployment.
+- Canonical references: `docs/architecture/backend_runtime_cost_and_hydration_split_spec.md`,
+  `docs/architecture/minimal_hydrator_execution_plan.md`,
+  `docs/architecture/postgres_sleep_transition_plan.md`, and
+  `docs/research/postgres_sleep_validation.md`.
+- Natural sleep/wake cycles, integrated failure cases, and a representative 24-hour cost
+  window remain unverified. The combined $5 budget is not certified, and no heartbeat is
+  configured.
+- Parallel ZIP-worker and Maestro/assistant-ui changes are intentionally outside this front.
+  Any new worker must be added to the DB-consumer inventory when integrated. Production
+  remains immutable.
 
 ## Goal
 
