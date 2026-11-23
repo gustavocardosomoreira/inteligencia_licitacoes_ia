@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import { API_BASE } from '../config/api';
 import { readJson, responseErrorMessage } from '../services/httpResponse';
+import { runAsResourcePollingLeader } from '../services/crossTabPolling';
 import './ConfigPage.css';
 
 const PERIODS = [
@@ -338,8 +339,20 @@ export function ConfigPage() {
 
   useEffect(() => {
     fetchData();
-    const interval = setInterval(() => fetchData({ background: true }), 15000);
-    return () => clearInterval(interval);
+    const refreshOnReturn = () => {
+      if (document.hidden) return;
+      void runAsResourcePollingLeader(
+        'router-config-status',
+        () => fetchData({ background: true }),
+        { minIntervalMs: 5000 },
+      );
+    };
+    window.addEventListener('focus', refreshOnReturn);
+    document.addEventListener('visibilitychange', refreshOnReturn);
+    return () => {
+      window.removeEventListener('focus', refreshOnReturn);
+      document.removeEventListener('visibilitychange', refreshOnReturn);
+    };
   }, []);
 
   useEffect(() => {

@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 from enum import Enum
 from typing import Any, Callable, Iterable, Mapping, Optional, Protocol
 
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, sessionmaker
 
 from app.integrations.pncp_observability import (
     PNCPEvent,
@@ -152,6 +152,21 @@ class ProcurementAcquisition:
         self._inflight_lock = threading.Lock()
         self._inflight: dict[tuple[str, ...], threading.Event] = {}
         self._admission = _AcquisitionAdmission()
+        self._shared_coordination = None
+        self._shared_coordination_bind = None
+
+    def _coordination_for(self, db: Session):
+        bind = db.get_bind()
+        if getattr(getattr(bind, "dialect", None), "name", None) != "postgresql":
+            return None
+        if self._shared_coordination is None or self._shared_coordination_bind is not bind:
+            from app.runtime_coordination import PostgresRuntimeCoordination
+
+            self._shared_coordination = PostgresRuntimeCoordination(
+                sessionmaker(bind=bind, expire_on_commit=False)
+            )
+            self._shared_coordination_bind = bind
+        return self._shared_coordination
 
     def background_operation(self):
         """Admit one background I/O using the shared foreground priority gate."""
@@ -182,24 +197,49 @@ class ProcurementAcquisition:
         refs = [r if isinstance(r, ResourceRef) else ResourceRef(r) for r in resources]
         store = self._store_factory(db)
         results: dict[str, ResourceResult] = {}
-        if execution_class is ExecutionClass.FOREGROUND:
-            with self._admission.foreground():
+        coordination = self._coordination_for(db)
+
+        if coordination is None:
+            if execution_class is ExecutionClass.FOREGROUND:
+                with self._admission.foreground():
+                    for ref in refs:
+                        results[ref.key] = self._hydrate_one(
+                            store,
+                            numero_controle_pncp,
+                            ref,
+                            execution_class,
+                        )
+            else:
                 for ref in refs:
+                    with self.background_operation():
+                        results[ref.key] = self._hydrate_one(
+                            store,
+                            numero_controle_pncp,
+                            ref,
+                            execution_class,
+                        )
+        elif execution_class is ExecutionClass.FOREGROUND:
+            with coordination.foreground() as presence:
+                for ref in refs:
+                    presence.renew()
                     results[ref.key] = self._hydrate_one(
                         store,
                         numero_controle_pncp,
                         ref,
                         execution_class,
+                        coordination=coordination,
                     )
         else:
             for ref in refs:
-                with self.background_operation():
-                    results[ref.key] = self._hydrate_one(
-                        store,
-                        numero_controle_pncp,
-                        ref,
-                        execution_class,
-                    )
+                coordination.wait_for_background_admission()
+                results[ref.key] = self._hydrate_one(
+                    store,
+                    numero_controle_pncp,
+                    ref,
+                    execution_class,
+                    coordination=coordination,
+                )
+
         return HydrationResult(numero_controle_pncp=numero_controle_pncp, resources=results)
 
     def read_cached_batch(
@@ -286,7 +326,11 @@ class ProcurementAcquisition:
         numero_controle_pncp: str,
         ref: ResourceRef,
         execution_class: ExecutionClass,
+        *,
+        coordination=None,
     ) -> ResourceResult:
+        from app.runtime_coordination import CoordinationLeaseLost, CoordinationUnavailable
+
         correlation_id = self._correlation_id_factory()
         observation_started = self._elapsed_clock()
         now = self._clock()
@@ -312,47 +356,75 @@ class ProcurementAcquisition:
             if ref.kind is ResourceKind.METADATA
             else (numero_controle_pncp, ref.key, execution_class.value)
         )
-        owner, event = self._claim_inflight(inflight_key)
-        if not owner:
-            wait_timeout = (
-                self._metadata_wait_timeout if ref.kind is ResourceKind.METADATA else None
-            )
-            if not event.wait(wait_timeout):
-                latency_ms = max(
-                    0,
-                    int(round((self._elapsed_clock() - observation_started) * 1000)),
+        local_event = None
+        claim = None
+
+        if coordination is None:
+            owner, local_event = self._claim_inflight(inflight_key)
+            if not owner:
+                wait_timeout = (
+                    self._metadata_wait_timeout if ref.kind is ResourceKind.METADATA else None
                 )
-                emit_pncp_event(
-                    self._event_sink,
-                    PNCPEvent(
-                        event="pncp.acquisition.completed",
-                        operation=ref.kind.value,
-                        resource_kind=ref.kind.value,
-                        execution_class=execution_class.value,
+                if not local_event.wait(wait_timeout):
+                    self._raise_shared_wait_timeout(
+                        ref,
+                        execution_class,
+                        correlation_id,
+                        observation_started,
+                    )
+                refreshed = store.read(numero_controle_pncp, ref)
+                result = self._cached_result(ref, refreshed, self._clock())
+                return self._observe_result(
+                    result or ResourceResult(ref=ref, state=ResourceState.UNATTEMPTED),
+                    execution_class=execution_class,
+                    cache_outcome="coalesced",
+                    correlation_id=correlation_id,
+                    started=observation_started,
+                )
+        else:
+            claim_key = "".join(inflight_key)
+            wait_started = self._elapsed_clock()
+            while claim is None:
+                claim = coordination.try_claim_resource(claim_key)
+                if claim is not None:
+                    break
+                wait_timeout = (
+                    self._metadata_wait_timeout if ref.kind is ResourceKind.METADATA else None
+                )
+                if wait_timeout is not None:
+                    elapsed = max(0.0, self._elapsed_clock() - wait_started)
+                    remaining = max(0.0, wait_timeout - elapsed)
+                    if remaining <= 0:
+                        self._raise_shared_wait_timeout(
+                            ref,
+                            execution_class,
+                            correlation_id,
+                            observation_started,
+                        )
+                else:
+                    remaining = None
+                if not coordination.wait_for_resource_claim(claim_key, remaining):
+                    self._raise_shared_wait_timeout(
+                        ref,
+                        execution_class,
+                        correlation_id,
+                        observation_started,
+                    )
+                refreshed = store.read(numero_controle_pncp, ref)
+                result = self._cached_result(ref, refreshed, self._clock())
+                if result is not None:
+                    return self._observe_result(
+                        result,
+                        execution_class=execution_class,
                         cache_outcome="coalesced",
-                        outcome="timeout",
-                        error_category="shared_wait_timeout",
-                        retryable=True,
-                        latency_ms=latency_ms,
-                        resource_state=ResourceState.UNATTEMPTED.value,
                         correlation_id=correlation_id,
-                    ),
-                )
-                raise SharedAcquisitionTimeout(
-                    f"Timed out waiting for shared {ref.key} acquisition"
-                )
-            refreshed = store.read(numero_controle_pncp, ref)
-            result = self._cached_result(ref, refreshed, self._clock())
-            return self._observe_result(
-                result or ResourceResult(ref=ref, state=ResourceState.UNATTEMPTED),
-                execution_class=execution_class,
-                cache_outcome="coalesced",
-                correlation_id=correlation_id,
-                started=observation_started,
-            )
+                        started=observation_started,
+                    )
 
         attempted_at = self._clock()
         try:
+            if claim is not None:
+                claim.renew()
             with bind_pncp_observation(
                 correlation_id=correlation_id,
                 resource_kind=ref.kind.value,
@@ -360,12 +432,15 @@ class ProcurementAcquisition:
             ):
                 data = self._transport.fetch(numero_controle_pncp, ref)
             fetched_at = self._clock()
+            if claim is not None:
+                claim.renew()
             stored = store.write_success(
                 numero_controle_pncp,
                 ref,
                 data,
                 attempted_at=attempted_at,
                 fetched_at=fetched_at,
+                write_guard=claim.assert_write_allowed if claim is not None else None,
             )
             return self._observe_result(
                 self._record_to_result(ref, stored, from_cache=False),
@@ -374,13 +449,18 @@ class ProcurementAcquisition:
                 correlation_id=correlation_id,
                 started=observation_started,
             )
+        except (CoordinationUnavailable, CoordinationLeaseLost):
+            raise
         except Exception as exc:
+            if claim is not None:
+                claim.renew()
             stored = store.write_failure(
                 numero_controle_pncp,
                 ref,
                 attempted_at=attempted_at,
                 error=str(exc),
                 prior=cached,
+                write_guard=claim.assert_write_allowed if claim is not None else None,
             )
             return self._observe_result(
                 self._record_to_result(ref, stored, from_cache=False),
@@ -390,7 +470,44 @@ class ProcurementAcquisition:
                 started=observation_started,
             )
         finally:
-            self._release_inflight(inflight_key, event)
+            if claim is not None:
+                try:
+                    claim.release()
+                except CoordinationUnavailable:
+                    pass
+            elif local_event is not None:
+                self._release_inflight(inflight_key, local_event)
+
+    def _raise_shared_wait_timeout(
+        self,
+        ref: ResourceRef,
+        execution_class: ExecutionClass,
+        correlation_id: str,
+        observation_started: float,
+    ) -> None:
+        latency_ms = max(
+            0,
+            int(round((self._elapsed_clock() - observation_started) * 1000)),
+        )
+        emit_pncp_event(
+            self._event_sink,
+            PNCPEvent(
+                event="pncp.acquisition.completed",
+                operation=ref.kind.value,
+                resource_kind=ref.kind.value,
+                execution_class=execution_class.value,
+                cache_outcome="coalesced",
+                outcome="timeout",
+                error_category="shared_wait_timeout",
+                retryable=True,
+                latency_ms=latency_ms,
+                resource_state=ResourceState.UNATTEMPTED.value,
+                correlation_id=correlation_id,
+            ),
+        )
+        raise SharedAcquisitionTimeout(
+            f"Timed out waiting for shared {ref.key} acquisition"
+        )
 
     def _observe_result(
         self,

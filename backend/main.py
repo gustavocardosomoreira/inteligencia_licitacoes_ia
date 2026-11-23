@@ -13,11 +13,8 @@ from app.api.workspace_endpoints import router as workspace_router
 from app.api.price_evidence_endpoints import router as price_evidence_router
 from app.api.e2e_endpoints import router as e2e_router
 from app.api.entry_preparation_endpoints import router as entry_preparation_router
-from app.entry_preparation import entry_preparation_store
-from app.entry_preparation.initial_discovery import initial_discovery_waker
 from app.db.session import engine, inicializar_banco
 from app.core.config import settings
-from app.services.scheduler import scheduler
 from app.services.agy_storage import (
     AgentStorageConfigurationError,
     check_agy_storage_readiness,
@@ -25,6 +22,29 @@ from app.services.agy_storage import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+class _LazySchedulerProxy:
+    def wake(self, *args, **kwargs):
+        from app.hydration_gateway import get_hydration_controller
+
+        return get_hydration_controller().wake(*args, **kwargs)
+
+    def stop(self, *args, **kwargs):
+        from app.hydration_gateway import get_hydration_controller
+
+        return get_hydration_controller().stop(*args, **kwargs)
+
+
+class _LazyInitialDiscoveryWakerProxy:
+    def wake_pending(self, *args, **kwargs):
+        from app.entry_preparation.initial_discovery import initial_discovery_waker as _waker
+
+        return _waker.wake_pending(*args, **kwargs)
+
+
+scheduler = _LazySchedulerProxy()
+initial_discovery_waker = _LazyInitialDiscoveryWakerProxy()
 
 # Railway injects $PORT at runtime; default to 8000 for local development
 PORT = int(os.environ.get("PORT", "8000"))
@@ -137,4 +157,7 @@ def health_check():
 def shutdown_event():
     if os.environ.get("E2E_TEST_MODE", "").strip().lower() not in {"1", "true", "yes", "on"}:
         scheduler.stop()
+
+    from app.entry_preparation import entry_preparation_store
+
     entry_preparation_store.close()

@@ -164,6 +164,8 @@ class PNCPClient:
         self._clock = clock or time.monotonic
         self._sleep = sleeper or time.sleep
         self._event_sink = event_sink or get_default_pncp_event_sink()
+        self._cooldown_coordination_resolved = False
+        self._cooldown_coordination = None
 
         # Sessão 1: Evasão WAF / Cloudflare no /api/search/ (Navegador Real)
         self.search_session = requests.Session()
@@ -447,7 +449,21 @@ class PNCPClient:
             return f"transport:{PNCPClient._error_category(exc)}"
         return str(exc)
 
+    def _get_cooldown_coordination(self):
+        if self._cooldown_coordination_resolved:
+            return self._cooldown_coordination
+        from app.db.session import SessionLocal
+        from app.runtime_coordination import coordination_for_session_factory
+
+        self._cooldown_coordination = coordination_for_session_factory(SessionLocal)
+        self._cooldown_coordination_resolved = True
+        return self._cooldown_coordination
+
     def _extend_cooldown(self, seconds: float) -> None:
+        coordination = self._get_cooldown_coordination()
+        if coordination is not None:
+            coordination.extend_provider_cooldown("pncp", seconds)
+            return
         with PNCPClient._cooldown_lock:
             PNCPClient._cooldown_until = max(
                 PNCPClient._cooldown_until,
@@ -455,6 +471,10 @@ class PNCPClient:
             )
 
     def _wait_for_cooldown(self) -> float:
+        coordination = self._get_cooldown_coordination()
+        if coordination is not None:
+            return coordination.wait_for_provider_cooldown("pncp", self._sleep)
+
         waited = 0.0
         while True:
             with PNCPClient._cooldown_lock:

@@ -1,10 +1,12 @@
 # Plano de execução para um hidratador mínimo compatível com o aplicativo
 
-Data: 2026-11-20. Estado: as ações 1–6 da otimização do backend foram implementadas
-e validadas localmente. E0/E1/E4 têm evidência funcional e de desempenho; E2 foi
-validada apenas no núcleo puro e E3 permanece uma decisão provisória porque G2/G3
-não foram medidos com runtimes Python/Go equivalentes. E5/E6 e qualquer implantação
-permanecem pendentes.
+Data: 2026-11-20. Estado: as ações 1–6 da otimização do seletor/hidratação foram
+implementadas e validadas localmente. Em 2026-11-20, após auditoria do baseline web,
+o usuário aceitou a direção de otimizar primeiro o processo Python e depois separar o
+hidratador para permitir sleep independente. A sequência de implementação vigente está
+em [backend runtime cost and hydration split](backend_runtime_cost_and_hydration_split_spec.md).
+Este documento permanece como referência normativa para compatibilidade, coordenação,
+benchmark, falhas, pacing e rollback do hidratador.
 
 ## Decisão e escopo
 
@@ -17,9 +19,11 @@ separadamente da API **se a economia total for comprovada**. Isso é uma exceç�
 condicional à forma de implantação do ADR-014, não autorização para criar serviços,
 alterar configuração ou fazer deploy sem passar pelos gates.
 
-Este é o plano canônico de implementação futura. Substitui o sequenciamento da
-[proposta inicial](idle_resources_and_global_hydration_proposal.md), preservando seu
-contexto e as regras de abas ociosas. Não substitui os contratos de domínio de
+Este foi o plano canônico da exploração inicial e continua sendo o contrato técnico
+detalhado do hidratador. O sequenciamento de implementação foi substituído pela
+[spec de custo/split](backend_runtime_cost_and_hydration_split_spec.md), preservando
+o contexto da [proposta inicial](idle_resources_and_global_hydration_proposal.md) e
+as regras de abas ociosas. Não substitui os contratos de domínio de
 [ADR-003](../adr/ADR-003-background-scheduler-for-pncp-metadata.md) e
 [ADR-014](../adr/ADR-014-modular-backend-and-incremental-extraction.md).
 
@@ -456,9 +460,11 @@ global eficiente e abas silenciosas, publicar os números e não criar outro ser
 
 Provisionamento do serviço, variáveis/autenticação interna, sleep, limites e qualquer
 validação por deploy em Railway DEV precisam de uma etapa posterior autorizada.
-Produção permanece imutável. Esta rodada implementou e validou localmente as ações
-1–4 e partes de E0–E4 descritas acima; não executou E5/E6 nem qualquer implantação
-da hidratação global otimizada.
+Produção permanece imutável. As ações 1–6 do seletor/hidratação foram implementadas
+e a versão global otimizada foi implantada no Railway DEV no commit `394a393`. A
+arquitetura separada da spec de custo/split também foi implementada e validada localmente
+contra PostgreSQL DEV descartável; permanecem a implantação do serviço separado, a
+medição Linux/Railway e o soak de sleep independente.
 
 ## Fontes e verificação futura
 
