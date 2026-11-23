@@ -18,7 +18,7 @@ from app.entry_preparation.initial_discovery import initial_discovery_waker
 from app.db.session import engine, inicializar_banco
 from app.core.config import settings
 from app.services.scheduler import scheduler
-from app.services.maestro_agent import (
+from app.services.agy_storage import (
     AgentStorageConfigurationError,
     check_agy_storage_readiness,
     validate_agy_storage_configuration,
@@ -70,7 +70,6 @@ def startup_event():
             reconciled_turns,
         )
     if os.environ.get("E2E_TEST_MODE", "").strip().lower() not in {"1", "true", "yes", "on"}:
-        scheduler.wake(reason="startup")
         initial_discovery_waker.wake_pending()
 
 # Registra os endpoints no app

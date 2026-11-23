@@ -46,7 +46,6 @@ from app.services.candidate_decision_service import CandidateDecisionService
 from app.services.ingestion import IngestionService
 from app.services.scheduler import HydrationCoordinator
 from app.services.price_evidence_service import PriceEvidenceService
-from app.services.report_service import ReportService
 from app.services.workspace_context_service import WorkspaceContextService
 from app.services.workspace_document_download import WorkspaceDocumentDownloadService
 from app.services.conversation_lease import acquire_workspace_lease, leased_event_stream
@@ -451,6 +450,8 @@ def get_price_report_cases(
     policy: AuthorizationPolicy = Depends(get_authorization_policy),
     referentials: ReferentialRevisionService = Depends(get_referential_service),
 ) -> PriceResearchCases:
+    from app.services.report_service import ReportService
+
     evidence = PriceEvidenceService()
     return PriceResearchCases(
         evidence,

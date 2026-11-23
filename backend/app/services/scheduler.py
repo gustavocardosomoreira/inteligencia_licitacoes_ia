@@ -332,49 +332,27 @@ class HydrationCoordinator:
             return self.DELAY_STAGE3
 
     def _next_work_item(self, db: Session) -> Optional[_WorkItem]:
-        """Reconstruct and choose one unit from canonical candidate/cache state."""
+        """Choose one unit only from the workspace that caused the wake."""
         active_id, focused_candidate = self._active_scope()
-        if active_id is not None:
-            active_candidates = self._get_candidates_needing_enrichment(db, active_id)
-            if (
-                focused_candidate is not None
-                and focused_candidate[0] == active_id
-                and focused_candidate not in self._yielded_focused_candidates
-            ):
-                focused_id = focused_candidate[1]
-                focused_rows = [
-                    candidate
-                    for candidate in active_candidates
-                    if candidate.id == focused_id
-                ]
-                selected = self._select_for_workspace(db, focused_rows)
-                if selected is not None:
-                    return replace(selected, focused_priority=True)
-            selected = self._select_for_workspace(db, active_candidates)
-            if selected is not None:
-                return selected
+        if active_id is None:
+            return None
 
-        global_candidates = self._get_global_candidates(db)
-        if active_id is not None:
-            global_candidates = [
+        active_candidates = self._get_candidates_needing_enrichment(db, active_id)
+        if (
+            focused_candidate is not None
+            and focused_candidate[0] == active_id
+            and focused_candidate not in self._yielded_focused_candidates
+        ):
+            focused_id = focused_candidate[1]
+            focused_rows = [
                 candidate
-                for candidate in global_candidates
-                if candidate.workspace_id != active_id
+                for candidate in active_candidates
+                if candidate.id == focused_id
             ]
-
-        current_workspace: Optional[str] = None
-        group: list[SimpleNamespace] = []
-        for candidate in global_candidates:
-            if current_workspace is None:
-                current_workspace = candidate.workspace_id
-            if candidate.workspace_id != current_workspace:
-                selected = self._select_for_workspace(db, group)
-                if selected is not None:
-                    return selected
-                group = []
-                current_workspace = candidate.workspace_id
-            group.append(candidate)
-        return self._select_for_workspace(db, group) if group else None
+            selected = self._select_for_workspace(db, focused_rows)
+            if selected is not None:
+                return replace(selected, focused_priority=True)
+        return self._select_for_workspace(db, active_candidates)
 
     def _satisfied_in_session(self, candidate, resource, result) -> bool:
         if (
@@ -512,15 +490,6 @@ class HydrationCoordinator:
             resources=resources,
         )
 
-    def _get_global_candidates(self, db: Session) -> List[SimpleNamespace]:
-        global_context = ExecutionContext.system(
-            None,
-            subject="metadata-scheduler",
-            origin=ExecutionOrigin.SCHEDULER,
-        )
-        rows = self._background_cases.list_candidates(db, global_context, None)
-        return [SimpleNamespace(**row) for row in rows]
-
     def _execute_work_item(self, work: _WorkItem) -> None:
         db = self._session_factory()
         try:
@@ -597,33 +566,22 @@ class HydrationCoordinator:
         self, db: Session, workspace_id: Optional[str] = None
     ) -> List[SimpleNamespace]:
         """
-        Query candidates eligible for background enrichment.
+        Query candidates eligible for background enrichment in the active scope.
 
-        If workspace_id is given, returns only candidates from that workspace.
-        Otherwise, returns candidates from all workspaces ordered by updated_at DESC.
-        Procurement owns cache/freshness decisions, so legacy candidate projection
-        columns never exclude a candidate from acquisition.
+        Background hydration never discovers work by scanning historical
+        workspaces. A wake must identify a workspace explicitly or reuse the
+        coordinator's already-active workspace.
         """
         active_id = workspace_id if workspace_id is not None else self.get_active_workspace_id()
-        if active_id is not None:
-            context = ExecutionContext.system(
-                active_id,
-                subject="metadata-scheduler",
-                origin=ExecutionOrigin.SCHEDULER,
-            )
-            rows = self._background_cases.list_candidates(db, context, active_id)
-            if rows or workspace_id is not None:
-                return [SimpleNamespace(**row) for row in rows]
+        if active_id is None:
+            return []
 
-        # `_poll_once()` may fall back from an empty active workspace to the
-        # global queue, but that is a distinct cross-workspace read and must
-        # receive its own authorization before any global query is executed.
-        global_context = ExecutionContext.system(
-            None,
+        context = ExecutionContext.system(
+            active_id,
             subject="metadata-scheduler",
             origin=ExecutionOrigin.SCHEDULER,
         )
-        rows = self._background_cases.list_candidates(db, global_context, None)
+        rows = self._background_cases.list_candidates(db, context, active_id)
         return [SimpleNamespace(**row) for row in rows]
 
     def _enrich_one_candidate(
@@ -693,4 +651,7 @@ scheduler = HydrationCoordinator()
 
 def wake_after_candidate_commit(_workspace_id: str) -> None:
     """Application composition hook invoked only after eligible candidate commit."""
-    scheduler.wake(reason="candidate_committed")
+    scheduler.wake(
+        reason="candidate_committed",
+        active_workspace_id=_workspace_id,
+    )
