@@ -2,7 +2,7 @@ import json
 from unittest.mock import MagicMock
 
 import pytest
-from sqlalchemy import create_engine
+from sqlalchemy import Column, MetaData, String, Table, create_engine, select
 from sqlalchemy.orm import sessionmaker
 
 from app.db.candidate_decision_models import CandidateDecisionEvent
@@ -191,6 +191,114 @@ def test_persist_discovery_keeps_editais_and_atas_as_occurrences(db_session):
         candidates[0].id,
     )
     assert projection["discovery_occurrences"][1]["criteria"] == {}
+
+
+@pytest.mark.parametrize("has_result", [False, True])
+@pytest.mark.parametrize("caller_commits", [False, True])
+def test_discovered_batch_and_wake_are_atomic_and_replay_does_not_duplicate_wake(
+    db_session, has_result, caller_commits,
+):
+    signals = Table(
+        "test_hydration_signals", MetaData(),
+        Column("workspace_id", String, primary_key=True),
+    )
+    signals.create(db_session.get_bind())
+    notifications = []
+
+    def recorder(db, workspace_id):
+        db.execute(signals.insert().values(workspace_id=workspace_id))
+        return True
+
+    def unavailable_notifier(workspace_id):
+        notifications.append(workspace_id)
+        raise RuntimeError("hydrator unavailable")
+
+    core = WorkspaceCoreService(
+        candidate_commit_recorder=recorder,
+        candidate_commit_notifier=unavailable_notifier,
+    )
+    workspace = core.create_workspace(
+        db_session, descricao_necessidade="Água", criterios={"objeto": "água"},
+    )
+    workspace_id = workspace.id
+    batch = [{
+        "numero_controle_pncp": f"00394411000109-1-{i:06d}/2026",
+        "title": "Água", "description": "Água mineral",
+        "valor_estimado": None, "orgao_nome": "Órgão", "uf": "DF",
+        "data_publicacao": "2026-01-01", "tipo_documento": "edital",
+        "permite_adesao": None, "tem_resultado": has_result,
+    } for i in range(1, 4)]
+
+    if caller_commits:
+        core.persist_discovered_candidates(
+            db_session, workspace_id, batch,
+            descricao_necessidade="Água", commit=False,
+        )
+        db_session.rollback()
+        assert db_session.query(WorkspaceCandidate).count() == 0
+        assert db_session.execute(select(signals.c.workspace_id)).scalars().all() == []
+
+    for _ in range(2):
+        core.persist_discovered_candidates(
+            db_session, workspace_id, batch,
+            descricao_necessidade="Água", commit=not caller_commits,
+        )
+        if caller_commits:
+            db_session.commit()
+
+    assert db_session.query(WorkspaceCandidate).count() == 3
+    assert db_session.execute(select(signals.c.workspace_id)).scalars().all() == [workspace_id]
+    assert notifications == ([] if caller_commits else [workspace_id])
+
+
+def test_candidate_wake_intent_is_recorded_before_commit_and_survives_dispatch_failure(
+    db_session,
+    monkeypatch,
+):
+    events = []
+
+    def recorder(_db, workspace_id):
+        events.append(("record", workspace_id))
+        return True
+
+    def notifier(workspace_id):
+        events.append(("notify", workspace_id))
+        raise RuntimeError("hydrator unavailable")
+
+    core = WorkspaceCoreService(
+        ingestion_service=MagicMock(),
+        candidate_commit_recorder=recorder,
+        candidate_commit_notifier=notifier,
+    )
+    workspace = core.create_workspace(
+        db_session,
+        descricao_necessidade="Equipamentos",
+        criterios={"objeto": "equipamentos"},
+    )
+    original_commit = db_session.commit
+
+    def observed_commit():
+        events.append(("commit", workspace.id))
+        return original_commit()
+
+    monkeypatch.setattr(db_session, "commit", observed_commit)
+
+    rows = core.upsert_candidate_discoveries(
+        db_session,
+        workspace.id,
+        [{
+            "numero_controle_pncp": "00394411000109-1-000099/2026",
+            "title": "Edital 99/2026",
+            "source_type": "edital",
+        }],
+    )
+
+    assert rows[0]["new_candidate"] is True
+    assert [event[0] for event in events] == ["record", "commit", "notify"]
+    assert db_session.query(WorkspaceCandidate).filter_by(
+        workspace_id=workspace.id,
+        numero_controle_pncp="00394411000109-1-000099/2026",
+    ).one() is not None
 
 
 def test_legacy_ata_candidate_keeps_historical_identity_when_parent_is_absent(

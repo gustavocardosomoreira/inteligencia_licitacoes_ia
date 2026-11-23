@@ -114,6 +114,12 @@ def leased_event_stream(*args, **kwargs):
     return _leased_event_stream(*args, **kwargs)
 
 
+def lease_guarded_events(*args, **kwargs):
+    from app.services.conversation_lease import lease_guarded_events as _lease_guarded_events
+
+    return _lease_guarded_events(*args, **kwargs)
+
+
 def normalize_focus_packet(*args, **kwargs):
     from app.candidate_dossier.models import normalize_focus_packet as _normalize_focus_packet
 
@@ -458,12 +464,16 @@ def get_hydration_coordinator():
 
 def get_workspace_core(db: Session = Depends(get_db)) -> WorkspaceCoreService:
     from app.services.ingestion import IngestionService
-    from app.hydration_gateway import wake_after_candidate_commit
+    from app.hydration_gateway import (
+        record_candidate_commit_wake,
+        wake_after_candidate_commit,
+    )
     from app.workspace_core.service import WorkspaceCoreService as _WorkspaceCoreService
 
     return _WorkspaceCoreService(
         ingestion_service=IngestionService(db_session=db),
         candidate_commit_notifier=wake_after_candidate_commit,
+        candidate_commit_recorder=record_candidate_commit_wake,
     )
 
 
@@ -2002,7 +2012,9 @@ async def run_agent_task(
     activity_sessions = _short_session_factory(db)
     with activity_sessions() as activity_db:
         turn_id = TurnActivityService(activity_db).start_turn(
-            workspace_id, conversation_id=conversation_id
+            workspace_id,
+            conversation_id=conversation_id,
+            turn_id=lease.token,
         )
     turn_execution_registry.register(workspace_id, turn_id)
     agent_context = _workspace_turn_context(
@@ -2064,7 +2076,6 @@ async def run_agent_task(
         })
 
     try:
-        await lease.start()
         from app.services.maestro_agent import MaestroAgentService
 
         agent_service = MaestroAgentService(
@@ -2076,7 +2087,7 @@ async def run_agent_task(
             db=None,
             execution_context=execution_context,
         )
-        async for agent_event in runtime_stream:
+        async for agent_event in lease_guarded_events(lease, runtime_stream):
             with activity_sessions() as activity_db:
                 activity_row = TurnActivityService(activity_db).record_event(
                     workspace_id,
@@ -2330,6 +2341,7 @@ async def workspace_chat(
         turn_id = TurnActivityService(activity_db).start_turn(
             workspace_id,
             conversation_id=conversation_id,
+            turn_id=lease.token,
         )
         if req.client_message_id:
             TurnSteeringService(activity_db).bind_root_message(
@@ -2360,7 +2372,6 @@ async def workspace_chat(
     assistant_text = ""
     runtime_stream = None
     try:
-        await lease.start()
         agent_service = MaestroAgentService(
             session_factory=activity_sessions,
             authorization_policy=authorization_policy,
@@ -2370,7 +2381,7 @@ async def workspace_chat(
             db=None,
             execution_context=execution_context,
         )
-        async for event in runtime_stream:
+        async for event in lease_guarded_events(lease, runtime_stream):
             with activity_sessions() as activity_db:
                 activity = TurnActivityService(activity_db)
                 activity_row = activity.record_event(workspace_id, turn_id, event)
@@ -2493,6 +2504,7 @@ async def workspace_chat_stream(
         turn_id = TurnActivityService(activity_db).start_turn(
             workspace_id,
             conversation_id=conversation_id,
+            turn_id=lease.token,
         )
         if req.client_message_id:
             TurnSteeringService(activity_db).bind_root_message(

@@ -187,7 +187,7 @@ def check_model_rate_limit(model_name: str) -> Tuple[bool, Optional[str], Option
             db.close()
     except Exception as e:
         logger.warning(f"Não foi possível verificar rate limit para {model_name}: {e}")
-        return False, None, None
+        raise
 
 
 def provider_to_router_config(provider: Any) -> Dict[str, Any]:
@@ -342,6 +342,13 @@ class RouterLLM(BaseChatModel):
                 db.close()
         except Exception as e:
             logger.error(f"Error loading LLM providers from database: {e}")
+            # Provider rows are the runtime routing/rate-limit authority.  Falling
+            # back to constructor/.env models after a database failure can bypass
+            # a disabled provider, a changed priority, or persisted limits and can
+            # therefore create an unintended paid call while PostgreSQL is waking.
+            # An empty provider table is still handled below as the explicit local
+            # fallback seam; an actual database error must stop inference.
+            raise
 
         if self.forced_model:
             filtered = [c for c in self.models_config if self.forced_model.lower() in c.get("model", "").lower() or c.get("model", "").lower() in self.forced_model.lower()]

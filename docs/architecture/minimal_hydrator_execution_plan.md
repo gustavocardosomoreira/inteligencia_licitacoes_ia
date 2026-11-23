@@ -1,119 +1,44 @@
-# Plano de execução para um hidratador mínimo compatível com o aplicativo
+# Hidratador mínimo — contrato de compatibilidade
 
-Data: 2026-11-20. Estado: as ações 1–6 da otimização do seletor/hidratação foram
-implementadas e validadas localmente. Em 2026-11-20, após auditoria do baseline web,
-o usuário aceitou a direção de otimizar primeiro o processo Python e depois separar o
-hidratador para permitir sleep independente. A sequência de implementação vigente está
-em [backend runtime cost and hydration split](backend_runtime_cost_and_hydration_split_spec.md).
-Este documento permanece como referência normativa para compatibilidade, coordenação,
-benchmark, falhas, pacing e rollback do hidratador.
+Atualizado em 2026-11-22. Implementação Python separada entregue e validada em
+Railway DEV. Este arquivo preserva a matriz de compatibilidade, falhas, pacing,
+benchmark e rollback; não é um plano pendente de implementação.
+A [spec do split](backend_runtime_cost_and_hydration_split_spec.md) registra
+configuração, medições e a decisão de manter Python. Uma comparação/port para Go
+só deve ser reaberta se novas medições justificarem seu custo.
 
 ## Decisão e escopo
 
-Primeiro construir, em etapa futura, uma versão mínima e verificável da hidratação.
-Comparar Python enxuto e Go com o mesmo trabalho, política e resultados. Só depois
-escolher a implementação e decidir a integração. Não reescrever o aplicativo inteiro.
+Hidratar todos os Workspaces até esgotar o trabalho elegível, mesmo sem navegador
+ativo, em um processo independente da API. Workspace Core e Procurement mantêm
+propriedade dos dados; PostgreSQL permanece canônico. Preservar prioridades, cache,
+estados, limites PNCP e isolamento. Não carregar LLM, OCR ou tooling web no runtime
+mínimo; não adicionar Redis, broker ou cron de varredura.
 
-O usuário autorizou expressamente que o plano contemple um hidratador implantável
-separadamente da API **se a economia total for comprovada**. Isso é uma exceção
-condicional à forma de implantação do ADR-014, não autorização para criar serviços,
-alterar configuração ou fazer deploy sem passar pelos gates.
-
-Este foi o plano canônico da exploração inicial e continua sendo o contrato técnico
-detalhado do hidratador. O sequenciamento de implementação foi substituído pela
-[spec de custo/split](backend_runtime_cost_and_hydration_split_spec.md), preservando
-o contexto da [proposta inicial](idle_resources_and_global_hydration_proposal.md) e
-as regras de abas ociosas. Não substitui os contratos de domínio de
-[ADR-003](../adr/ADR-003-background-scheduler-for-pncp-metadata.md) e
+Este contrato complementa a [spec do split](backend_runtime_cost_and_hydration_split_spec.md),
+a [ADR-003](../adr/ADR-003-background-scheduler-for-pncp-metadata.md) e a
 [ADR-014](../adr/ADR-014-modular-backend-and-incremental-extraction.md).
+As seções de fases/experimentos abaixo preservam os critérios originais de
+comparação; o estado entregue é o descrito na spec, e não seus verbos no futuro.
 
-Decisões fechadas para o planejamento:
+## Resultado entregue e medições
 
-- Hidratar todos os workspaces; a restrição ao workspace ativo no DEV não é o alvo.
-- Preservar prioridades, cache, estados, limites do PNCP e isolamento de workspace.
-- Não usar LLM, OCR, downloads de documentos ou infraestrutura web completa no
-  runtime mínimo de hidratação.
-- Não adicionar Redis, broker, cron de varredura ou segunda base de fatos.
-- Tratar linguagem e implantação como decisões por evidência, não como promessa
-  de uma quantidade de megabytes.
-- Incluir as abas esquecidas no plano: um runtime menor não elimina tráfego inútil.
-- Preservar código, dados e Railway atuais durante a avaliação e integração local.
+A seleção global usa projeções compactas em lotes de 256, índice reconstruível
+por sessão e invalidação localizada por Workspace. O encerramento libera índices
+e conjuntos de concluídos/adiados. O benchmark original de 5.019 candidatos
+acrescentou 15,83 MiB ao processo de medição; isso não era o RSS do hidratador.
 
-## Resultado da execução e auditoria E0–E4
+O runtime Python separado implementa a coordenação PostgreSQL e permite sono
+independente da API. A [spec do split](backend_runtime_cost_and_hydration_split_spec.md#implementation-evidence--2026-11-21)
+concentra as medições Windows e Railway/Linux, com suas janelas e limitações.
+O teste do núcleo puro Python/Go preserva equivalência de seleção; não compara
+por si só dois runtimes PostgreSQL completos. Go permanece adiado por decisão
+baseada no custo observado do Python.
 
-A auditoria desta rodada confirmou a implementação das ações 1–6 da proposta de
-seleção eficiente, recuperando duas lacunas: a projeção global ainda materializava
-todo o corpus e um novo candidato invalidava o índice global inteiro. O código agora
-lê candidatos/cache em lotes de 256 e recompõe somente o workspace alterado.
-
-- **E0:** comportamento global foi restaurado como referência: foco/workspace ativo
-  primeiro, demais workspaces por recência, `wake -> drain -> idle`, sem polling em
-  repouso. O comportamento restrito ao workspace ativo do hotfix deixou de ser o alvo.
-- **E1/E2:** o seletor puro foi extraído para `app.hydration_selection`, sem importar
-  SQLAlchemy, FastAPI ou Pydantic. Python e Go produzem exatamente o mesmo traço no
-  corpus determinístico. Em medições WSL do núcleo puro, Go foi substancialmente menor
-  e mais barato em CPU; isso demonstra vantagem do runtime isolado, não do conjunto.
-- **E3:** a separação **não foi rejeitada por evidência suficiente**. Não existe ainda
-  adaptação/coordenação PostgreSQL equivalente nos dois protótipos, portanto G2 e G3
-  não podem ser demonstrados honestamente. Até essa comparação existir, o backend
-  único otimizado é a escolha provisória de menor risco; Go não foi disprovido.
-- **E4:** o monólito foi otimizado com leitura agrupada, projeção leve derivada do
-  cache, índice de seleção por sessão, candidatos paginados em lotes de 256 e
-  invalidação localizada por workspace em commits de candidatos. A migration aditiva
-  `f180a7b8c9d0` introduz os campos derivados, faz
-  backfill em lotes dos envelopes v1 existentes e o writer faz dual-write mantendo
-  fallback para dados legados ou inválidos.
-
-Benchmark PostgreSQL com 30 workspaces, 5.019 candidatos e 25.095 estados de cache,
-após a correção de batching/invalidação: RSS 85,96 -> 101,79 MiB (+15,83 MiB),
-construção inicial 1,0156 CPU-s e 100 seleções seguintes em 0,03125 CPU-s no total
-(0,3125 ms/unidade), sem novas consultas SQL. Dez segundos em idle consumiram 0 CPU
-e não aumentaram RSS. Ao inserir candidato em um workspace de 169 candidatos, somente
-esses 169 foram relidos; o índice global de 5.020 candidatos não foi reconstruído.
-
-Em um drain local integrado, 300 candidatos/1.500 aquisições falsas consumiram
-32,14 CPU-s sem a cadência real. Normalizando esse trabalho pelos intervalos do
-scheduler (10 s/unidade após as primeiras 30), a estimativa de longa duração fica em
-aproximadamente 0,3% de 1 vCPU; 0,5% é adotado como envelope prudente até uma medição
-do código otimizado implantado no Railway DEV.
-
-A regressão auditada das áreas afetadas terminou com 195 testes passando, sem falhas,
-incluindo hidratação, wake/foco, projeção de cache, falhas PNCP e escopo. Há testes
-específicos provando lotes 256/256/88 para 600 candidatos e atualização apenas do
-workspace afetado. A migration já havia sido exercitada em upgrade/downgrade/backfill.
-O corpus Python/Go continua idêntico. A parte do G5 referente a abas esquecidas pertence
-à E5 e permanece explicitamente pendente.
-
-O fechamento da ação 6 acrescentou liberação explícita dos conjuntos reconstruíveis
-`completed`, `deferred`, `excluded` e `yielded focus` quando o executor chega a idle,
-além dos índices já descartados. A regressão afetada passou a 197 testes, incluindo
-casos específicos de `idle_complete` e `idle_deferred` sem retenção dessas estruturas.
-
-A suíte completa do backend terminou inicialmente em 1.602 passados, 11 pulados e três
-falhas. Uma falha era um mock antigo da assinatura de `wake`, atualizado para verificar
-também o workspace do commit; as outras duas eram timeouts de Maestro/LiteLLM fora do
-caminho de hidratação. Os três testes passaram quando rerodados isoladamente.
-
-## Evidência existente e suas limitações
-
-| Medição já realizada | Memória aproximada | Interpretação |
-| --- | --- | --- |
-| Backend DEV leve e acordado | 105–111 MiB | Hidratação global está restringida; serve como base do processo, não como medida final global. |
-| Índice global PostgreSQL, 5.019 candidatos | +15,83 MiB | Medição local do código otimizado contra PostgreSQL; projeta ~120–125 MiB no backend Railway já leve. |
-| Python com psutil no Windows | 17 MiB | Base do processo e do medidor, não consumo de produção. |
-| Import de Procurement em processo novo no Windows | 61 MiB | O pacote já carrega persistência e outras dependências. |
-| Import do scheduler isolado no Windows | 71 MiB | Separar o scheduler atual sem reduzir dependências não basta. |
-| Import da aplicação completa no Windows | 89–90 MiB | Sem executar hidratação; não comparar diretamente com o Linux. |
-
-Os conjuntos de imports atuais são excessivamente amplos para essa tarefa:
-`app.procurement.__init__` importa também discovery, documentos e arquivos;
-`app.workspace_core.__init__` importa casos e serviços gerais; aquisição e cache
-dependem diretamente de SQLAlchemy. Nenhuma dessas observações demonstra que Go
-já consome menos no trabalho real. Imports tardios não descarregam bibliotecas
-depois do uso do Maestro no mesmo processo.
-
-Os orçamentos anteriores de 150–250 MiB e CPU abaixo de 5% não são o aceite do
-hidratador mínimo. Eram estimativas provisórias para a arquitetura monolítica.
+O frontend possui controle de atividade e liderança entre abas. O contrato está
+na seção correspondente abaixo; a aceitação integrada e o custo sustentado não
+são inferidos de testes locais. O [registro de validação](../research/postgres_sleep_validation.md)
+concentra as provas posteriores e as lacunas ainda não certificadas.
 
 ## Matriz obrigatória de compatibilidade
 
@@ -323,7 +248,10 @@ validação precisa identificar a versão usada; deploy do frontend sozinho não
 que uma aba anterior tenha adotado a política nova. Não introduzir reload forçado
 durante trabalho ou heartbeat de versão para resolver isso.
 
-## Protocolo de comparação e critérios de decisão
+## Protocolo para eventual nova comparação
+
+Referência para reabrir a decisão apenas quando novas medições justificarem.
+Não é requisito pendente de uma implementação Go ou de novo provisionamento.
 
 ### Referências e cargas iguais
 
@@ -458,13 +386,12 @@ global eficiente e abas silenciosas, publicar os números e não criar outro ser
 - Preservar caches, dados, volumes, credenciais e novos campos aditivos. Não apagar
   fatos ou fazer downgrade destrutivo para reverter.
 
-Provisionamento do serviço, variáveis/autenticação interna, sleep, limites e qualquer
-validação por deploy em Railway DEV precisam de uma etapa posterior autorizada.
-Produção permanece imutável. As ações 1–6 do seletor/hidratação foram implementadas
-e a versão global otimizada foi implantada no Railway DEV no commit `394a393`. A
-arquitetura separada da spec de custo/split também foi implementada e validada localmente
-contra PostgreSQL DEV descartável; permanecem a implantação do serviço separado, a
-medição Linux/Railway e o soak de sleep independente.
+O serviço separado e suas variáveis foram configurados e o split foi validado em
+Railway DEV. O [contrato de configuração](backend_runtime_cost_and_hydration_split_spec.md#railway-service-configuration--2026-11-22)
+registra as pastas e Dockerfiles; a API dormiu durante o drain independente.
+A aceitação posterior do sono do PostgreSQL e do custo integrado permanece
+não certificada no [registro de validação](../research/postgres_sleep_validation.md).
+Produção permanece imutável.
 
 ## Fontes e verificação futura
 

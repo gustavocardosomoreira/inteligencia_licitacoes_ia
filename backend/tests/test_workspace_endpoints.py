@@ -39,6 +39,7 @@ from app.db.workspace_models import (
 )
 from app.investigation.persistence import WorkspaceInvestigation
 from app.services.turn_activity import TurnActivityService
+from app.services.conversation_lease import ConversationLeaseLostError
 from app.services.turn_control import turn_execution_registry
 from app.workspace_core import (
     ConversationCases,
@@ -980,7 +981,9 @@ async def test_workspace_chat_stream_closing_client_iterator_keeps_turn_running_
         turn = db_session.query(WorkspaceTurn).one()
         assert turn.outcome_status == "running"
         assert turn.completed_at is None
-        assert db_session.query(WorkspaceConversationLease).one_or_none() is not None
+        lease_row = db_session.query(WorkspaceConversationLease).one_or_none()
+        assert lease_row is not None
+        assert lease_row.lease_token == turn.id
         assert turn_execution_registry.get(turn.id) is not None
 
         finish_runtime.set()
@@ -1009,6 +1012,42 @@ async def test_workspace_chat_stream_closing_client_iterator_keeps_turn_running_
     )
     assert len(assistant_messages) == 1
     assert assistant_messages[0].content == "primeiro evento"
+
+
+@pytest.mark.parametrize(
+    ("endpoint_suffix", "payload"),
+    [
+        ("/chat", {"message": "Pesquise"}),
+        ("/agent-task", {"instruction": "Pesquise"}),
+    ],
+)
+def test_non_streaming_turn_stops_when_conversation_lease_is_lost(
+    client,
+    monkeypatch,
+    endpoint_suffix,
+    payload,
+):
+    workspace_id = client.post("/api/workspace", json={
+        "descricao_necessidade": "Aquisição de Camisetas",
+        "criterios": {"objeto": "camisetas"},
+        "max_pncp_results": 10,
+    }).json()["id"]
+
+    async def lose_immediately(self, interval_seconds=60):
+        self._lost.set()
+
+    async def agy_stream(_context, *, db, execution_context=None):
+        await asyncio.sleep(0)
+        yield AgentEvent(AgentEventType.MESSAGE, {"text": "não deve escapar"})
+
+    monkeypatch.setattr(
+        "app.services.conversation_lease.ConversationLease.start",
+        lose_immediately,
+    )
+    with patch("app.services.maestro_agent.MaestroAgentService") as agent_service:
+        agent_service.return_value.stream_run = agy_stream
+        with pytest.raises(ConversationLeaseLostError):
+            client.post(f"/api/workspace/{workspace_id}{endpoint_suffix}", json=payload)
 
 
 def test_workspace_chat_stream_redacts_thoughts_and_tool_payloads(client):

@@ -15,6 +15,9 @@ from app.llm.circuit_breaker import CircuitBreaker
 def _use_explicit_router_config(monkeypatch):
     """Keep retry-policy tests independent from provider rows created by other tests."""
     monkeypatch.setattr(RouterLLM, "_get_active_configs", lambda self: self.models_config)
+    monkeypatch.setattr(
+        "app.llm.router.check_model_rate_limit", lambda _model: (False, None, None)
+    )
 
 
 class _AlwaysUnavailableHandler(BaseHTTPRequestHandler):

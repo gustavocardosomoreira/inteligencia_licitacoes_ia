@@ -10,6 +10,7 @@ from typing import Any, Iterable, Iterator, Mapping, Optional
 
 import psycopg
 from psycopg.rows import dict_row
+from app.db.connectivity import connect_postgres
 
 from app.procurement.cache_codec import (
     CACHE_VERSION,
@@ -120,7 +121,7 @@ class DirectHydrationStore:
 
     @contextmanager
     def connection(self):
-        with psycopg.connect(self.database_url, row_factory=dict_row) as conn:
+        with connect_postgres(self.database_url, row_factory=dict_row) as conn:
             yield conn
 
     # ------------------------------------------------------------------

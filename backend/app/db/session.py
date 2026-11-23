@@ -54,8 +54,11 @@ elif SQLALCHEMY_DATABASE_URL.startswith("sqlite"):
         pool_pre_ping=True,
     )
 else:
+    from app.db.connectivity import connect_postgres
+
     engine = create_engine(
         SQLALCHEMY_DATABASE_URL,
+        creator=lambda: connect_postgres(DATABASE_URL),
         pool_size=5,
         max_overflow=10,
         pool_pre_ping=True,

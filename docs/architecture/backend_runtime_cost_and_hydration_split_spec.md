@@ -2,7 +2,7 @@
 
 `status`: `RAILWAY DEV VALIDATED — split active in DEV`
 
-`date`: `2026-11-21`
+`date`: `2026-11-22`
 
 `branch at audit`: `codex/fix-idle-resources-20261118`
 
@@ -24,13 +24,15 @@ document remains normative for the hydration compatibility matrix, failure cases
 benchmark corpus, pacing, cache semantics, foreground priority, and rollback details
 unless this spec explicitly changes them.
 
-The planning-only stop was lifted by the user on 2026-11-21. The implementation may
-proceed through local validation, branch publication and Railway DEV validation. Railway
-production remains immutable.
+Implementation and DEV split validation were completed after authorization on
+2026-11-21. Production remains immutable. The separate PostgreSQL recovery
+corrections and unverified acceptance gates are recorded in the
+[validation record](../research/postgres_sleep_validation.md).
 
 ## Accepted direction
 
-The implementation order is fixed:
+The delivered implementation followed the sequence below; it is not an open work queue.
+Go remains conditional on new measurements:
 
 1. remove avoidable import/package startup cost from the Python API;
 2. narrow the oversized workspace HTTP composition and lazy-load rarely used
@@ -108,6 +110,36 @@ These measurements do **not** justify a Go port. Python already reaches a small 
 Linux footprint and low enough measured cost that a second implementation would add
 material maintenance/compatibility cost for limited economic gain. Reopen the Go gate only
 if sustained Railway billing or a future soak materially misses these numbers.
+
+### Railway service configuration — 2026-11-22
+
+The deployable layout uses four services in the same project/environment. The
+three application services can follow the same GitHub repository and branch;
+PostgreSQL uses its database image and persistent volume, not a repository folder.
+
+| Service | Root Directory | Build/configuration |
+| --- | --- | --- |
+| Backend/API | `/backend` | `Dockerfile`; Config File `/backend/railway.toml`. Runs the API and Alembic predeploy. |
+| Frontend | `/frontend` | `Dockerfile`; Config File `/frontend/railway.toml`. Serves the built frontend. |
+| Hydrator | `/` (repository root) | `RAILWAY_DOCKERFILE_PATH=backend/Dockerfile.hydrator`; do not select the API's `/backend/railway.toml`. Starts `python -m app.minimal_hydrator`. |
+| PostgreSQL | Not applicable | Existing PostgreSQL service/image and durable database volume. No GitHub build. |
+
+The hydrator Dockerfile copies `backend/requirements-hydrator.txt` and
+`backend/app` relative to the repository root. Setting its Root Directory to
+`/backend` would break these COPY paths. Sharing source files does not make it
+share the API process or install the API's full dependencies. Railway Config File
+paths are relative to the repository root, independently of Root Directory.
+
+The API and hydrator use the same canonical PostgreSQL database. External hydration
+uses `HYDRATION_RUNTIME_URL` on the API and the shared
+`HYDRATION_RUNTIME_TOKEN` for wake dispatch. Keep the existing API storage volume
+contract in `backend/railway.toml`; the hydrator does not run API migrations.
+
+This table records the repository deployment contract, not a fresh inspection or
+change of Railway settings. Independent API/hydrator sleep was measured above;
+safe PostgreSQL sleep and total-cost acceptance remain governed by the
+[PostgreSQL sleep plan](postgres_sleep_transition_plan.md). Service creation or
+successful deployment alone does not certify those gates or a combined $5 budget.
 
 ## Audit completed before implementation
 
@@ -301,6 +333,10 @@ The hydrator exposes only minimal private control/health. It does not host works
 Maestro, document, report, price-research or public application routes.
 
 ## Implementation phases
+
+The following phases preserve the original implementation and validation criteria.
+The delivered Python split and measured results are recorded above. Do not resume
+completed phases or the conditional Go comparison as pending work.
 
 ### Phase 0 — audit and baseline — COMPLETE
 
