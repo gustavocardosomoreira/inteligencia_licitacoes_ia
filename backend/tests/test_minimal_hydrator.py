@@ -1,12 +1,17 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
+import threading
 from types import SimpleNamespace
 
+import psycopg
+import pytest
+
 from app.hydration_selection import ResourceSnapshot
-from app.minimal_hydrator.db import CacheRecord, ControlSnapshot
+from app.minimal_hydrator.db import CacheRecord, ControlSnapshot, ExecutorLease
 from app.minimal_hydrator.pncp_http import MinimalPNCPClient
-from app.minimal_hydrator.runtime import MinimalHydrationRuntime
+from app.minimal_hydrator.runtime import ALL_RESOURCES, MinimalHydrationRuntime
 from app.procurement.cache_codec import decode_payload, encode_payload, project_legacy
 
 
@@ -160,8 +165,158 @@ class ClaimStore:
 
 
 class ClaimClient:
+    def __init__(self):
+        self.calls = []
+
     def fetch(self, _ncp, kind):
+        self.calls.append((_ncp, kind))
         return {"kind": kind}
+
+
+class DrainStore(ClaimStore):
+    """In-memory DB boundary for a full public wake/drain, with one pending resource."""
+
+    def __init__(self):
+        super().__init__()
+        self.control = snapshot()
+        self.finished = threading.Event()
+        self.projected = {}
+        now = datetime.now(timezone.utc)
+        self.cache = {
+            kind: CacheRecord("success", [], now, now, is_empty=True)
+            for kind in ALL_RESOURCES if kind != "metadata"
+        }
+
+    def snapshot(self):
+        return self.control
+
+    def claim_executor(self, session_id):
+        return ExecutorLease("owner", 1, session_id)
+
+    def observe_executor(self, lease):
+        return self.control
+
+    def workspace_order(self, active_workspace_id):
+        return ["ws-active"]
+
+    def list_candidates(self, workspace_id):
+        return [{"id": 1, "numero_controle_pncp": NCP, "edital_search_summary_complete": False}]
+
+    def read_state_batch(self, ncps, kinds):
+        return {(ncp, kind): self.cache.get(kind) for ncp in ncps for kind in kinds}
+
+    def read_cache(self, ncp, kind):
+        return self.cache.get(kind)
+
+    def write_success(self, ncp, kind, *args, **kwargs):
+        record = super().write_success(ncp, kind, *args, **kwargs)
+        self.cache[kind] = record
+        return record
+
+    def wait_for_background_admission(self):
+        pass
+
+    def apply_projection(self, workspace_id, candidate_id, hydration):
+        self.projected.update({kind: result.data for kind, result in hydration.items()})
+        return True
+
+    def try_finish(self, lease, *, observed_generation, lifecycle):
+        self.control = replace(self.control, observed_generation=observed_generation, lifecycle=lifecycle)
+        self.finished.set()
+        return True
+
+    def abandon_executor(self, lease, *, lifecycle):
+        self.control = replace(self.control, lifecycle=lifecycle)
+        self.finished.set()
+
+
+@pytest.mark.parametrize("source_failed", [False, True])
+def test_drain_retries_projection_before_consuming_wake_without_refetching_pncp(source_failed):
+    class FlakyProjectionStore(DrainStore):
+        def __init__(self):
+            super().__init__()
+            self.projection_attempts = 0
+
+        def apply_projection(self, *args, **kwargs):
+            self.projection_attempts += 1
+            if self.projection_attempts == 1:
+                raise psycopg.OperationalError("connection lost before projection")
+            return super().apply_projection(*args, **kwargs)
+
+        def write_failure(self, ncp, kind, *, attempted_at, error, prior, claim):
+            return CacheRecord("failed", None, None, attempted_at, error=error)
+
+    class Client(ClaimClient):
+        def fetch(self, ncp, kind):
+            result = super().fetch(ncp, kind)
+            if source_failed:
+                raise ValueError("PNCP source unavailable")
+            return result
+
+    store = FlakyProjectionStore()
+    client = Client()
+    runtime = MinimalHydrationRuntime(store, client, sleep_fn=lambda _: None)
+
+    assert runtime.accept_wake().acknowledgement == "started"
+    assert store.finished.wait(5)
+
+    assert store.projected == {"metadata": None if source_failed else {"kind": "metadata"}}
+    assert client.calls == [(NCP, "metadata")]
+    assert runtime.snapshot().lifecycle == ("idle_deferred" if source_failed else "idle_complete")
+    assert runtime.snapshot().observed_generation == 1
+
+
+@pytest.mark.parametrize("failure_boundary", ["admission", "projection"])
+def test_drain_late_outage_gets_recovery_time_after_long_healthy_work(monkeypatch, failure_boundary):
+    clock = {"now": 0.0}
+    monkeypatch.setattr("app.minimal_hydrator.runtime.time.monotonic", lambda: clock["now"])
+
+    class LateOutageStore(DrainStore):
+        failed_once = False
+
+        def maybe_fail(self, boundary):
+            if boundary == failure_boundary and not self.failed_once:
+                self.failed_once = True
+                clock["now"] = 60.0  # Foreground admission / PNCP work took a minute.
+                raise psycopg.OperationalError("brief database outage")
+
+        def wait_for_background_admission(self):
+            self.maybe_fail("admission")
+
+        def apply_projection(self, *args, **kwargs):
+            self.maybe_fail("projection")
+            return super().apply_projection(*args, **kwargs)
+
+    store = LateOutageStore()
+    runtime = MinimalHydrationRuntime(store, ClaimClient(), sleep_fn=lambda _: None)
+    runtime.accept_wake()
+    assert store.finished.wait(5)
+
+    assert store.projected == {"metadata": {"kind": "metadata"}}
+    assert runtime.snapshot().lifecycle == "idle_complete"
+
+
+def test_drain_persistent_projection_outage_is_bounded_and_keeps_wake_pending(monkeypatch):
+    clock = {"now": 0.0}
+    monkeypatch.setattr("app.minimal_hydrator.runtime.time.monotonic", lambda: clock["now"])
+
+    class UnavailableProjectionStore(DrainStore):
+        def apply_projection(self, *args, **kwargs):
+            raise psycopg.OperationalError("database remains unavailable")
+
+    def advance_clock(_seconds):
+        clock["now"] += 10.0
+
+    store = UnavailableProjectionStore()
+    client = ClaimClient()
+    runtime = MinimalHydrationRuntime(store, client, sleep_fn=advance_clock)
+    runtime.accept_wake()
+    assert store.finished.wait(5)
+
+    assert clock["now"] == 30.0
+    assert runtime.snapshot().lifecycle == "idle_deferred"
+    assert runtime.snapshot().observed_generation == 0
+    assert client.calls == [(NCP, "metadata")]
 
 
 def test_minimal_runtime_claim_keys_match_existing_cross_process_contract():
@@ -178,6 +333,49 @@ def test_minimal_runtime_claim_keys_match_existing_cross_process_contract():
         f"{NCP}\x1fitems\x1factive_background",
     ]
     assert store.released == store.claim_keys
+
+
+def test_minimal_runtime_retries_only_persistence_after_pncp_response_on_db_wake():
+    class FlakyPersistenceStore(ClaimStore):
+        def __init__(self):
+            super().__init__()
+            self.write_attempts = 0
+
+        def write_success(self, *args, **kwargs):
+            self.write_attempts += 1
+            if self.write_attempts == 1:
+                raise psycopg.OperationalError("server closed the connection unexpectedly")
+            return super().write_success(*args, **kwargs)
+
+    store = FlakyPersistenceStore()
+    client = ClaimClient()
+    runtime = MinimalHydrationRuntime(store, client)
+    runtime._sleep = lambda _seconds: None
+
+    result = runtime._hydrate_one(NCP, "metadata", "background")
+
+    assert result.state == "fresh"
+    assert client.calls == [(NCP, "metadata")]
+    assert store.write_attempts == 2
+    assert len(store.successes) == 1
+
+
+def test_minimal_runtime_stops_persistence_retry_when_recovery_budget_expires(monkeypatch):
+    class AlwaysUnavailableStore(ClaimStore):
+        def write_success(self, *args, **kwargs):
+            raise psycopg.OperationalError("server closed the connection unexpectedly")
+
+    store = AlwaysUnavailableStore()
+    client = ClaimClient()
+    runtime = MinimalHydrationRuntime(store, client)
+    runtime.INFRA_RECOVERY_SECONDS = 0.02
+    runtime.INFRA_RECOVERY_DELAY = 0.0
+    runtime._sleep = lambda _seconds: None
+
+    with pytest.raises(psycopg.OperationalError):
+        runtime._hydrate_one(NCP, "metadata", "background")
+
+    assert client.calls == [(NCP, "metadata")]
 
 
 class ScriptedClient(MinimalPNCPClient):

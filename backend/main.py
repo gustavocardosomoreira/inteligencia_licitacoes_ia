@@ -5,7 +5,8 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import OperationalError, SQLAlchemyError
+from app.db.connectivity import connection_budget
 
 from app.api.endpoints import router as api_router
 from app.api.hydration_endpoints import router as hydration_router
@@ -71,6 +72,11 @@ app.add_middleware(
 # handled once per deploy by Railway's preDeployCommand.
 @app.on_event("startup")
 def startup_event():
+    with connection_budget(20):
+        _initialize_runtime()
+
+
+def _initialize_runtime():
     # AGY conversation files are part of the durable resume contract.  Fail
     # before opening the service to traffic when Railway has no writable
     # persistent volume configured.
@@ -152,6 +158,22 @@ def health_check():
         "database": "ready",
         "agy_storage": "ready",
     }
+
+
+@app.get('/live')
+def liveness():
+    """Process liveness only; safe for monitors that must not wake PostgreSQL."""
+    return {'status': 'ok', 'database': 'not_checked'}
+
+
+@app.exception_handler(OperationalError)
+async def database_unavailable_handler(request, exc):
+    # An earlier commit in this request may have succeeded. Never tell clients
+    # that replaying a mutating command is safe merely because SQL disconnected.
+    return JSONResponse(status_code=503, headers={'Retry-After': '1'}, content={
+        'detail': 'Banco temporariamente indisponível. Consulte o estado antes de repetir uma ação.',
+        'code': 'database_unavailable', 'operation_result': 'unknown',
+    })
 
 @app.on_event("shutdown")
 def shutdown_event():

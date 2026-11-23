@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Mapping, Optional
 
+from app.db.connectivity import connection_budget, transient_database_error
 from app.hydration_selection import CandidateSnapshot, ResourceSnapshot, select_workspace
 from app.minimal_hydrator.db import (
     CacheRecord,
@@ -82,6 +83,7 @@ class MinimalHydrationRuntime:
         self._worker: Optional[threading.Thread] = None
         self._lease: Optional[ExecutorLease] = None
         self._prefetched_work: Optional[WorkItem] = None
+        self._pending_projection: Optional[tuple[WorkItem, dict[str, ResourceResult]]] = None
         self._workspace_order: list[str] = []
         self._workspace_index: dict[str, WorkspaceIndex] = {}
         self._exhausted_workspaces: set[str] = set()
@@ -99,6 +101,8 @@ class MinimalHydrationRuntime:
         self.SLOW_N = 30
         self.CACHE_TTL = timedelta(days=90)
         self.EMPTY_TTL = timedelta(minutes=5)
+        self.INFRA_RECOVERY_SECONDS = 30.0
+        self.INFRA_RECOVERY_DELAY = 0.5
 
     def reconcile_startup(self) -> Optional[WakeAcknowledgement]:
         snapshot = self.store.snapshot()
@@ -162,6 +166,7 @@ class MinimalHydrationRuntime:
 
     def _reset_session_state(self) -> None:
         self._prefetched_work = None
+        self._pending_projection = None
         self._workspace_order = []
         self._workspace_index.clear()
         self._exhausted_workspaces.clear()
@@ -389,28 +394,52 @@ class MinimalHydrationRuntime:
             self.store.renew_resource_claim(claim)
             data = self.client.fetch(numero_controle_pncp, kind)
             fetched_at = datetime.now(timezone.utc)
-            self.store.renew_resource_claim(claim)
-            record = self.store.write_success(
-                numero_controle_pncp,
-                kind,
-                data,
-                attempted_at=attempted_at,
-                fetched_at=fetched_at,
-                claim=claim,
-            )
+            persistence_deadline = time.monotonic() + self.INFRA_RECOVERY_SECONDS
+            with connection_budget(self.INFRA_RECOVERY_SECONDS):
+                while True:
+                    try:
+                        self.store.renew_resource_claim(claim)
+                        record = self.store.write_success(
+                            numero_controle_pncp,
+                            kind,
+                            data,
+                            attempted_at=attempted_at,
+                            fetched_at=fetched_at,
+                            claim=claim,
+                        )
+                        break
+                    except Exception as exc:
+                        if not transient_database_error(exc):
+                            raise
+                        if time.monotonic() >= persistence_deadline:
+                            raise
+                        self._sleep(self.INFRA_RECOVERY_DELAY)
             return self._record_to_result(kind, record)
         except LeaseLost:
             raise
         except Exception as exc:
-            self.store.renew_resource_claim(claim)
-            record = self.store.write_failure(
-                numero_controle_pncp,
-                kind,
-                attempted_at=attempted_at,
-                error=str(exc),
-                prior=prior,
-                claim=claim,
-            )
+            if transient_database_error(exc):
+                raise
+            persistence_deadline = time.monotonic() + self.INFRA_RECOVERY_SECONDS
+            with connection_budget(self.INFRA_RECOVERY_SECONDS):
+                while True:
+                    try:
+                        self.store.renew_resource_claim(claim)
+                        record = self.store.write_failure(
+                            numero_controle_pncp,
+                            kind,
+                            attempted_at=attempted_at,
+                            error=str(exc),
+                            prior=prior,
+                            claim=claim,
+                        )
+                        break
+                    except Exception as persist_exc:
+                        if not transient_database_error(persist_exc):
+                            raise
+                        if time.monotonic() >= persistence_deadline:
+                            raise
+                        self._sleep(self.INFRA_RECOVERY_DELAY)
             return self._record_to_result(kind, record)
         finally:
             try:
@@ -424,17 +453,22 @@ class MinimalHydrationRuntime:
             if work.workspace_id == snapshot.active_workspace_id
             else "background"
         )
-        hydration: dict[str, ResourceResult] = {}
+        pending = self._pending_projection
+        hydration = pending[1] if pending is not None and pending[0] == work else {}
+        # Retain only the admitted unit. A DB outage must retry its projection
+        # before selection can skip cached/completed resources or consume wakes.
+        self._pending_projection = (work, hydration)
         focused_failed = False
         try:
             for resource in work.resources:
-                self.store.wait_for_background_admission()
-                result = self._hydrate_one(
-                    work.numero_controle_pncp,
-                    resource,
-                    execution_class,
-                )
-                hydration[resource] = result
+                if resource not in hydration:
+                    self.store.wait_for_background_admission()
+                    hydration[resource] = self._hydrate_one(
+                        work.numero_controle_pncp,
+                        resource,
+                        execution_class,
+                    )
+                result = hydration[resource]
                 key = (work.workspace_id, work.candidate_id, resource)
                 if result.state in SATISFIED_STATES:
                     self._completed_resources.add(key)
@@ -450,6 +484,7 @@ class MinimalHydrationRuntime:
                 work.candidate_id,
                 hydration,
             )
+            self._pending_projection = None
             if not applied:
                 self._excluded_candidates.add((work.workspace_id, work.candidate_id))
                 return
@@ -469,7 +504,10 @@ class MinimalHydrationRuntime:
                 self._yielded_focused_candidates.add(
                     (work.workspace_id, work.candidate_id)
                 )
-        except Exception:
+        except Exception as exc:
+            if transient_database_error(exc):
+                raise
+            self._pending_projection = None
             logger.exception(
                 "minimal hydrator failed for %s (%s)",
                 work.numero_controle_pncp,
@@ -501,29 +539,50 @@ class MinimalHydrationRuntime:
         if lease is None:
             return
         completed_units = 0
+        recovery_deadline: Optional[float] = None
         try:
             while True:
-                snapshot = self.store.observe_executor(lease)
-                work = prefetched
-                prefetched = None
-                if work is None:
-                    work = self._next_work(snapshot)
-                if work is not None:
-                    self._execute_work(work, snapshot)
-                    self._delay_after_unit(completed_units)
-                    completed_units += 1
-                    continue
+                try:
+                    snapshot = self.store.observe_executor(lease)
+                    work = prefetched
+                    prefetched = None
+                    if work is None:
+                        work = self._next_work(snapshot)
+                    if work is not None:
+                        prefetched = work
+                        self._execute_work(work, snapshot)
+                        prefetched = None
+                        self._delay_after_unit(completed_units)
+                        completed_units += 1
+                        recovery_deadline = None
+                        continue
 
-                lifecycle = (
-                    "idle_deferred" if self._deferred_resources else "idle_complete"
-                )
-                if not self.store.try_finish(
-                    lease,
-                    observed_generation=snapshot.requested_generation,
-                    lifecycle=lifecycle,
-                ):
+                    lifecycle = (
+                        "idle_deferred" if self._deferred_resources else "idle_complete"
+                    )
+                    if not self.store.try_finish(
+                        lease,
+                        observed_generation=snapshot.requested_generation,
+                        lifecycle=lifecycle,
+                    ):
+                        continue
+                    return
+                except LeaseLost:
+                    raise
+                except Exception as exc:
+                    if not transient_database_error(exc):
+                        raise
+                    now = time.monotonic()
+                    if recovery_deadline is None:
+                        recovery_deadline = now + self.INFRA_RECOVERY_SECONDS
+                    if now >= recovery_deadline:
+                        raise
+                    logger.warning(
+                        "minimal hydrator database temporarily unavailable; "
+                        "preserving admitted drain for bounded recovery"
+                    )
+                    self._sleep(self.INFRA_RECOVERY_DELAY)
                     continue
-                return
         except LeaseLost:
             logger.warning("minimal hydrator executor lease lost")
         except Exception:
@@ -538,6 +597,7 @@ class MinimalHydrationRuntime:
                     self._lease = None
                 self._worker = None
                 self._prefetched_work = None
+                self._pending_projection = None
                 self._workspace_order = []
                 self._workspace_index.clear()
                 self._exhausted_workspaces.clear()

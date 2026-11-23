@@ -1,6 +1,6 @@
 # Price Research effectiveness — active handoff
 
-Updated: 2026-11-16. Canonical integration target: `main`.
+Updated: 2026-11-22. Canonical integration target: `main`.
 
 ## Railway DEV idle-resource remediation
 
@@ -21,6 +21,23 @@ Updated: 2026-11-16. Canonical integration target: `main`.
 - Post-deploy backend idle measurement: about 111 MiB RSS/HWM, 2 threads, and 0.30% CPU
   over 10 seconds. `/health` is OK, hydration reports `idle_complete`, and no
   `/api/llm/status` requests were observed in the following five-minute HTTP-log window.
+
+## Hydrator split and PostgreSQL sleep recovery
+
+- API/hydrator split and PostgreSQL sleep-recovery implementation are complete locally.
+  The split runtime was validated in DEV; the last recorded PostgreSQL sleep deployment is
+  `1b174d3`. Subsequent recovery corrections have local regression coverage but no recorded
+  deployment.
+- Canonical references: `docs/architecture/backend_runtime_cost_and_hydration_split_spec.md`,
+  `docs/architecture/minimal_hydrator_execution_plan.md`,
+  `docs/architecture/postgres_sleep_transition_plan.md`, and
+  `docs/research/postgres_sleep_validation.md`.
+- Natural sleep/wake cycles, integrated failure cases, and a representative 24-hour cost
+  window remain unverified. The combined $5 budget is not certified, and no heartbeat is
+  configured.
+- Parallel ZIP-worker and Maestro/assistant-ui changes are intentionally outside this front.
+  Any new worker must be added to the DB-consumer inventory when integrated. Production
+  remains immutable.
 
 ## Goal
 
