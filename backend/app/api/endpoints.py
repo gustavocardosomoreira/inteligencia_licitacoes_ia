@@ -18,9 +18,6 @@ from app.domain.models import (
     LLMProviderOrderSchema,
     LLMToggleSchema,
 )
-from app.llm.circuit_breaker import circuit_breaker
-from app.llm.telemetry import load_provider_telemetry
-from app.services.backup import BackupService
 from app.services.agy_provider_probe_dependency import get_agy_provider_probe_service
 
 logger = logging.getLogger(__name__)
@@ -71,6 +68,8 @@ def disparar_backup(background_tasks: BackgroundTasks):
     Endpoint para disparar manualmente o backup físico para o Google Drive
     como uma tarefa em background (não trava a requisição HTTP).
     """
+    from app.services.backup import BackupService
+
     backup_service = BackupService()
     background_tasks.add_task(backup_service.executar_backup_completo)
     return {"message": "Rotina de backup iniciada em segundo plano."}
@@ -245,6 +244,9 @@ def obter_status_llm(db: Session = Depends(get_db)):
     """
     Retorna o status de saúde em tempo real, circuito e telemetria de uso dos provedores de LLM.
     """
+    from app.llm.circuit_breaker import circuit_breaker
+    from app.llm.telemetry import load_provider_telemetry
+
     providers = db.query(LLMProvider).order_by(LLMProvider.priority.asc(), LLMProvider.id.asc()).all()
     now = datetime.utcnow()
     telemetry = load_provider_telemetry(db, {p.model for p in providers}, now)

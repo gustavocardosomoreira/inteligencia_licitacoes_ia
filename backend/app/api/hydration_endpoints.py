@@ -1,14 +1,9 @@
-from typing import Optional
+from typing import Any, Optional
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
-from app.services.scheduler import (
-    HydrationCoordinator,
-    HydrationLifecycle,
-    HydrationWakeStatus,
-    scheduler,
-)
+from app.hydration_contract import HydrationLifecycle, HydrationWakeStatus
 
 
 router = APIRouter(prefix="/api/hydration", tags=["Hydration"])
@@ -30,19 +25,28 @@ class HydrationStatusResponse(BaseModel):
     drain_session_id: Optional[str]
 
 
-def get_hydration_coordinator() -> HydrationCoordinator:
-    return scheduler
+def get_hydration_coordinator():
+    from app.hydration_gateway import get_hydration_controller
+
+    return get_hydration_controller()
 
 
 @router.post("/wake", response_model=HydrationWakeResponse)
 def wake_hydration(
     request: HydrationWakeRequest,
-    coordinator: HydrationCoordinator = Depends(get_hydration_coordinator),
+    coordinator: Any = Depends(get_hydration_coordinator),
 ) -> HydrationWakeResponse:
-    acknowledgement = coordinator.wake(
-        reason=request.reason,
-        active_workspace_id=request.active_workspace_id,
-    )
+    try:
+        acknowledgement = coordinator.wake(
+            reason=request.reason,
+            active_workspace_id=request.active_workspace_id,
+        )
+    except Exception as exc:
+        from app.hydration_gateway import HydrationDispatchUnavailable
+
+        if isinstance(exc, HydrationDispatchUnavailable):
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        raise
     return HydrationWakeResponse(
         acknowledgement=acknowledgement.status,
         lifecycle_state=acknowledgement.state,
@@ -52,7 +56,7 @@ def wake_hydration(
 
 @router.get("/status", response_model=HydrationStatusResponse)
 def hydration_status(
-    coordinator: HydrationCoordinator = Depends(get_hydration_coordinator),
+    coordinator: Any = Depends(get_hydration_coordinator),
 ) -> HydrationStatusResponse:
     snapshot = coordinator.snapshot()
     return HydrationStatusResponse(

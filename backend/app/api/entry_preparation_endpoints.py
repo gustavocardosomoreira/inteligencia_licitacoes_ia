@@ -28,24 +28,15 @@ from app.entry_preparation import (
     PreparationUploadLimitError,
     entry_preparation_store,
 )
-from app.entry_preparation.cases import EntryPreparationCaseError, EntryPreparationCases
+from app.entry_preparation.errors import EntryConfirmationError, EntryPreparationCaseError
 from app.entry_preparation.item_table import ItemTableError
-from app.entry_preparation.confirmation import (
-    EntryConfirmationError,
-    EntryConfirmationService,
-)
-from app.entry_preparation.initial_discovery import (
-    InitialDiscoveryWaker,
-    initial_discovery_waker,
-)
 from app.entry_preparation.proposal import (
     EntryProposalValidationError,
 )
 from app.db.session import get_db
 from app.services.candidate_decision_service import CandidateDecisionService
 from app.workspace_core.referential import ReferentialRevisionService
-from app.workspace_core.service import WorkspaceCoreService
-from app.workspace_core import (
+from app.workspace_core.execution import (
     AuthorizationDenied,
     AuthorizationPolicy,
     ExecutionContext,
@@ -96,7 +87,10 @@ def get_entry_preparation_agent():
     return entry_preparation_agent
 
 
-def get_entry_confirmation_service() -> EntryConfirmationService:
+def get_entry_confirmation_service() -> Any:
+    from app.entry_preparation.confirmation import EntryConfirmationService
+    from app.workspace_core.service import WorkspaceCoreService
+
     decisions = CandidateDecisionService()
     return EntryConfirmationService(
         WorkspaceCoreService(decision_service=decisions),
@@ -104,7 +98,9 @@ def get_entry_confirmation_service() -> EntryConfirmationService:
     )
 
 
-def get_initial_discovery_waker() -> InitialDiscoveryWaker:
+def get_initial_discovery_waker() -> Any:
+    from app.entry_preparation.initial_discovery import initial_discovery_waker
+
     return initial_discovery_waker
 
 
@@ -112,8 +108,10 @@ def _entry_cases(
     store: EntryPreparationStore,
     context: ExecutionContext | object,
     policy: AuthorizationPolicy | object,
-) -> tuple[EntryPreparationCases, ExecutionContext]:
+) -> tuple[Any, ExecutionContext]:
     """Resolve FastAPI dependencies while preserving direct handler test compatibility."""
+    from app.entry_preparation.cases import EntryPreparationCases
+
     resolved_context = (
         context if isinstance(context, ExecutionContext) else ExecutionContext.http()
     )
@@ -564,8 +562,8 @@ def confirm_entry_preparation(
     idempotency_key: str = Header(alias="Idempotency-Key"),
     db: Session = Depends(get_db),
     store: EntryPreparationStore = Depends(get_entry_preparation_store),
-    service: EntryConfirmationService = Depends(get_entry_confirmation_service),
-    discovery_waker: InitialDiscoveryWaker = Depends(get_initial_discovery_waker),
+    service: Any = Depends(get_entry_confirmation_service),
+    discovery_waker: Any = Depends(get_initial_discovery_waker),
     context: ExecutionContext = Depends(get_execution_context),
     policy: AuthorizationPolicy = Depends(get_authorization_policy),
 ):

@@ -15,10 +15,21 @@ from threading import RLock
 from typing import Any, Literal
 import zipfile
 
-from app.services.pdf_extraction import detectar_formato, extrair_de_arquivo
-
-
 PreparationMode = Literal["pesquisa_precos", "benchmarking"]
+
+
+def detectar_formato(*args, **kwargs):
+    """Compatibility seam that loads document extraction only on first real use."""
+    from app.services.pdf_extraction import detectar_formato as _detectar_formato
+
+    return _detectar_formato(*args, **kwargs)
+
+
+def extrair_de_arquivo(*args, **kwargs):
+    """Compatibility seam that loads document extraction only on first real use."""
+    from app.services.pdf_extraction import extrair_de_arquivo as _extrair_de_arquivo
+
+    return _extrair_de_arquivo(*args, **kwargs)
 
 MAX_FILE_BYTES = 25 * 1024 * 1024
 MAX_SESSION_BYTES = 100 * 1024 * 1024

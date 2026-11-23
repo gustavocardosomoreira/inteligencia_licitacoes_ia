@@ -78,6 +78,17 @@ I/O. Closing clears only the matching focus. The frontend serializes/coalesces t
 best-effort writes so a delayed old close cannot overwrite the new selection. This
 is process-local UI preference, not a durable queue or a multi-user presence registry.
 
+2026-11-20 deployment-shape clarification: while hydration runs inside the same
+process as the web API, this preference may remain process-local. If hydration is
+cut over to the independently sleepable runtime allowed by ADR-014, the same
+ephemeral focus/active-Workspace preference may be projected through the shared
+PostgreSQL coordination seam so that the separate executor can observe current
+priority without waking the web process for each decision. That projection remains
+transient and coalesced: it is not canonical Workspace state, not a durable work
+queue, not a historical presence log, and not a multi-user presence registry. Newer
+focus generations supersede delayed older updates, preserving the existing rule that
+an old close cannot clear a newer focus.
+
 Opening/switching cards retains immediate foreground Candidate Dossier acquisition.
 Returning to a visible window coalesces `focus` and `visibilitychange` (200 ms) and
 retries only the currently open candidate when its projection has failed resources,
@@ -114,13 +125,6 @@ snapshot remains discovery provenance, while Procurement continues to own detail
 resource acquisition, freshness and retry behavior.
 
 ## Consequences
-
-Planning note, 2026-11-20: the user reaffirmed global hydration through all
-Workspaces. The workspace-only restriction deployed in `55d1564` is not a revision
-of this contract. The [minimal runtime plan](../architecture/minimal_hydrator_execution_plan.md)
-preserves the behavior above and evaluates a smaller runtime under ADR-014's
-conditional deployment exception. No implementation or deployment occurs in this
-planning task.
 
 - **Positive:** Workspace data continues warming automatically while the backend is awake, with active-Workspace priority and reconstructible progress from canonical Workspace and Procurement state. The 3-stage pacing logic remains centralized in the coordinator, and idle owns no scheduler polling loop or timer.
 - **Tradeoff:** An active drain still owns one daemon worker, and process termination can discard in-flight work. This is acceptable because the database and Procurement cache remain authoritative and a later natural wake reconstructs pending work instead of relying on a durable scheduler queue.
