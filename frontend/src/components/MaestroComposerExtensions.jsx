@@ -1,4 +1,9 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useState } from 'react';
+import {
+  ComposerPrimitive,
+  unstable_useLiveCompletionAdapter,
+  unstable_useSlashCommandAdapter,
+} from '@assistant-ui/react';
 
 const SKILLS = [
   { id: 'goal', command: '/goal', desc: 'Ativa o modo Autônomo e focado' },
@@ -7,6 +12,49 @@ const SKILLS = [
   { id: 'relatorio', command: '/relatorio', desc: 'Gera relatório da conversa' },
 ];
 
+const PLAIN_TEXT_FORMATTER = {
+  serialize: (item) => item.label,
+  parse: (text) => [{ kind: 'text', text }],
+};
+
+function referenceFromTriggerItem(item) {
+  const metadata = item.metadata || {};
+  const candidateId = Number(metadata.candidateId);
+  if (!Number.isInteger(candidateId) || candidateId < 1) return null;
+  return {
+    candidateId,
+    reference: typeof metadata.reference === 'string' ? metadata.reference : `@candidate-${candidateId}`,
+    title: typeof metadata.title === 'string' ? metadata.title : item.label,
+    ataPncpId: typeof metadata.ataPncpId === 'string' ? metadata.ataPncpId : null,
+    ataNumero: typeof metadata.ataNumero === 'string' ? metadata.ataNumero : null,
+  };
+}
+
+function resultToTriggerItem(item) {
+  const candidateId = Number(item.candidate_id ?? item.id);
+  if (!Number.isInteger(candidateId) || candidateId < 1) return null;
+  const ataPncpId = item.ata_pncp_id || null;
+  const title = item.title || item.razao_social || `Candidato ${candidateId}`;
+  const ataNumero = item.ata_numero || null;
+  return {
+    id: `candidate-${candidateId}:${ataPncpId || 'candidate'}`,
+    type: 'candidate',
+    label: ataPncpId ? `Ata ${ataNumero || ataPncpId}` : title,
+    description: ataPncpId
+      ? `${title} · ${ataPncpId}`
+      : (item.numero_controle_pncp || `ID: ${candidateId}`),
+    metadata: {
+      candidateId,
+      reference: item.reference || `@candidate-${candidateId}`,
+      title,
+      ataPncpId,
+      ataNumero,
+    },
+  };
+}
+
+// Keep the experimental library adapters behind this product boundary.
+// eslint-disable-next-line react/only-export-components
 export function useMaestroComposerExtensions({
   draft,
   setDraft,
@@ -14,127 +62,48 @@ export function useMaestroComposerExtensions({
   searchBrowserReferences,
   inputRef,
   handleSendMessage,
+  cacheKey,
 }) {
-  const [showPopover, setShowPopover] = useState(false);
-  const [popoverType, setPopoverType] = useState(null);
-  const [filterText, setFilterText] = useState('');
-  const [selectedIndex, setSelectedIndex] = useState(0);
-  const [referenceSuggestions, setReferenceSuggestions] = useState([]);
   const [selectedReferences, setSelectedReferences] = useState([]);
+  const referenceFetcher = useCallback(async (query) => {
+    if (!searchBrowserReferences) return [];
+    const results = await searchBrowserReferences(query);
+    return (Array.isArray(results) ? results : []).map(resultToTriggerItem).filter(Boolean);
+  }, [searchBrowserReferences]);
+  const mentions = unstable_useLiveCompletionAdapter({
+    fetcher: referenceFetcher,
+    cacheKey,
+    debounceMs: 0,
+    enabled: Boolean(searchBrowserReferences),
+  });
+  const slash = unstable_useSlashCommandAdapter({
+    commands: SKILLS.map((skill) => ({
+      id: skill.id,
+      label: skill.command,
+      description: skill.desc,
+      execute: () => {},
+    })),
+    removeOnExecute: false,
+  });
 
-  useEffect(() => {
-    const matchCommand = draft.match(/(?:^|\s)(\/[^\s]*)$/);
-    const matchTag = draft.match(/(?:^|\s)(@[^\s]*)$/);
-
-    if (matchCommand) {
-      setPopoverType('skills');
-      setFilterText(matchCommand[1].toLowerCase());
-      setShowPopover(true);
-      setSelectedIndex(0);
-    } else if (matchTag) {
-      setPopoverType('candidates');
-      setFilterText(matchTag[1].substring(1).toLowerCase());
-      setShowPopover(true);
-      setSelectedIndex(0);
-    } else {
-      setShowPopover(false);
-    }
-  }, [draft]);
-
-  useEffect(() => {
-    if (popoverType !== 'candidates' || !showPopover || !searchBrowserReferences) {
-      setReferenceSuggestions([]);
-      return undefined;
-    }
-    let active = true;
-    Promise.resolve(searchBrowserReferences(filterText))
-      .then((results) => {
-        if (active) setReferenceSuggestions(Array.isArray(results) ? results : []);
-      })
-      .catch(() => {
-        if (active) setReferenceSuggestions([]);
-      });
-    return () => {
-      active = false;
-    };
-  }, [filterText, popoverType, searchBrowserReferences, showPopover]);
-
-  const filteredItems = useMemo(() => {
-    if (!popoverType) return [];
-    return popoverType === 'skills'
-      ? SKILLS.filter((skill) => skill.command.startsWith(filterText))
-      : referenceSuggestions;
-  }, [filterText, popoverType, referenceSuggestions]);
-
-  const itemIdentity = (item) => (
-    popoverType === 'skills'
-      ? item.id
-      : `${item.candidate_id ?? item.id}:${item.ata_pncp_id || 'candidate'}`
-  );
-
-  const applyCompletion = (item) => {
-    if (popoverType === 'skills') {
-      const replaced = draft.replace(/(?:^|\s)(\/[^\s]*)$/, ` ${item.command} `);
-      setDraft(replaced.trimStart());
-    } else {
-      const candidateId = item.candidate_id ?? item.id;
-      if (candidateId === null || candidateId === undefined) return;
-      setSelectedReferences((current) => (
-        current.some((reference) => String(reference.candidateId) === String(candidateId))
-          ? current
-          : [
-              ...current,
-              {
-                candidateId,
-                reference: item.reference || `@candidate-${candidateId}`,
-                title: item.title || item.razao_social || `Candidato ${candidateId}`,
-                ataPncpId: item.ata_pncp_id || null,
-                ataNumero: item.ata_numero || null,
-              },
-            ]
-      ));
-      const replaced = draft.replace(/(?:^|\s)(@[^\s]*)$/, ' ');
-      setDraft(replaced.trimStart());
-    }
-
-    setShowPopover(false);
-    inputRef.current?.focus();
-  };
-
-  const removeReference = (candidateId) => {
-    setSelectedReferences((current) => current.filter(
-      (reference) => String(reference.candidateId) !== String(candidateId),
+  const insertReference = useCallback((item) => {
+    const reference = referenceFromTriggerItem(item);
+    if (!reference) return;
+    setSelectedReferences((current) => (
+      current.some((entry) => entry.candidateId === reference.candidateId)
+        ? current
+        : [...current, reference]
     ));
     inputRef.current?.focus();
-  };
+  }, [inputRef]);
 
-  const handleKeyDown = (event) => {
-    if (!showPopover || filteredItems.length === 0) {
-      if (isRunning && event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
-        event.preventDefault();
-        event.currentTarget.closest('form')?.requestSubmit();
-      }
-      return;
-    }
-
-    if (event.key === 'ArrowDown') {
-      event.preventDefault();
-      setSelectedIndex((current) => (current < filteredItems.length - 1 ? current + 1 : current));
-    } else if (event.key === 'ArrowUp') {
-      event.preventDefault();
-      setSelectedIndex((current) => (current > 0 ? current - 1 : 0));
-    } else if (event.key === 'Enter' || event.key === 'Tab') {
-      event.preventDefault();
-      if (filteredItems[selectedIndex]) applyCompletion(filteredItems[selectedIndex]);
-    } else if (event.key === 'Escape') {
-      event.preventDefault();
-      setShowPopover(false);
-    }
-  };
+  const removeReference = useCallback((candidateId) => {
+    setSelectedReferences((current) => current.filter((entry) => entry.candidateId !== candidateId));
+    inputRef.current?.focus();
+  }, [inputRef]);
 
   const usesMaestroTransport = isRunning || selectedReferences.length > 0;
-
-  const handleSubmit = (event) => {
+  const handleSubmit = useCallback((event) => {
     if (!usesMaestroTransport) return;
     event.preventDefault();
     const referenceText = selectedReferences.map((reference) => {
@@ -144,36 +113,30 @@ export function useMaestroComposerExtensions({
     }).join(' ');
     const submittedText = [referenceText, draft.trim()].filter(Boolean).join(' ').trim();
     if (!submittedText) return;
-
-    if (selectedReferences.length > 0) {
-      handleSendMessage({
-        text: submittedText,
-        candidateIds: selectedReferences.map((reference) => reference.candidateId),
-      });
-    } else {
-      handleSendMessage(submittedText);
-    }
+    handleSendMessage(selectedReferences.length > 0
+      ? {
+          text: submittedText,
+          candidateIds: selectedReferences.map((reference) => reference.candidateId),
+        }
+      : submittedText);
     setDraft('');
     setSelectedReferences([]);
-  };
+  }, [draft, handleSendMessage, selectedReferences, setDraft, usesMaestroTransport]);
 
-  const activeDescendantId = showPopover && filteredItems[selectedIndex]
-    ? `autocomplete-opt-${popoverType}-${itemIdentity(filteredItems[selectedIndex])}`
-    : undefined;
+  const handleRunningKeyDown = useCallback((event) => {
+    if (event.defaultPrevented || !isRunning || event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing) return;
+    event.preventDefault();
+    event.currentTarget.closest('form')?.requestSubmit();
+  }, [isRunning]);
 
   return {
-    activeDescendantId,
-    applyCompletion,
-    filteredItems,
-    handleKeyDown,
+    handleRunningKeyDown,
     handleSubmit,
-    itemIdentity,
-    popoverType,
+    insertReference,
+    mentions,
     removeReference,
-    selectedIndex,
     selectedReferences,
-    setSelectedIndex,
-    showPopover,
+    slash,
     usesMaestroTransport,
   };
 }
@@ -181,10 +144,7 @@ export function useMaestroComposerExtensions({
 export function MaestroReferenceChips({ references, onRemove }) {
   if (references.length === 0) return null;
   return (
-    <div
-      aria-label="Referências selecionadas"
-      style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', padding: '6px 12px 0' }}
-    >
+    <div aria-label="Referências selecionadas" className="maestro-reference-chips">
       {references.map((reference) => {
         const label = reference.ataPncpId
           ? `Ata ${reference.ataNumero || reference.ataPncpId} · ${reference.title}`
@@ -196,15 +156,7 @@ export function MaestroReferenceChips({ references, onRemove }) {
             aria-label={`Remover referência ${label}`}
             title={reference.ataPncpId || reference.reference}
             onClick={() => onRemove(reference.candidateId)}
-            className="interactive-btn"
-            style={{
-              border: '1px solid rgba(56, 189, 248, 0.35)',
-              borderRadius: '999px',
-              background: 'rgba(56, 189, 248, 0.1)',
-              color: '#e2e8f0',
-              padding: '4px 8px',
-              fontSize: '11px',
-            }}
+            className="maestro-reference-chip interactive-btn"
           >
             {label} ×
           </button>
@@ -214,77 +166,51 @@ export function MaestroReferenceChips({ references, onRemove }) {
   );
 }
 
-export function MaestroComposerAutocomplete({
-  showPopover,
-  filteredItems,
-  popoverType,
-  selectedIndex,
-  setSelectedIndex,
-  itemIdentity,
-  applyCompletion,
-}) {
-  if (!showPopover || filteredItems.length === 0) return null;
+function TriggerItems() {
   return (
-    <div
-      id="autocomplete-listbox"
-      role="listbox"
-      aria-label="Sugestões de autocompletar"
-      className="maestro-autocomplete"
-      style={{
-        position: 'absolute',
-        bottom: '100%',
-        left: '12px',
-        marginBottom: '8px',
-        backgroundColor: '#0f172a',
-        border: '1px solid rgba(255, 255, 255, 0.15)',
-        borderRadius: '8px',
-        padding: '6px',
-        minWidth: '240px',
-        maxHeight: '200px',
-        overflowY: 'auto',
-        boxShadow: '0 -4px 20px rgba(0,0,0,0.5)',
-        zIndex: 100,
-      }}
-    >
-      {filteredItems.map((item, index) => (
-        <button
-          key={itemIdentity(item)}
-          id={`autocomplete-opt-${popoverType}-${itemIdentity(item)}`}
-          role="option"
-          aria-selected={index === selectedIndex}
-          onClick={(event) => { event.preventDefault(); applyCompletion(item); }}
-          style={{
-            width: '100%',
-            textAlign: 'left',
-            padding: '6px 10px',
-            backgroundColor: index === selectedIndex ? 'rgba(56, 189, 248, 0.15)' : 'transparent',
-            border: 'none',
-            borderRadius: '4px',
-            cursor: 'pointer',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: '2px',
-            marginBottom: '2px',
-          }}
-          className="interactive-btn"
-          onMouseEnter={() => setSelectedIndex(index)}
+    <ComposerPrimitive.TriggerPopoverItems className="maestro-autocomplete-items">
+      {(items) => items.map((item, index) => (
+        <ComposerPrimitive.TriggerPopoverItem
+          key={item.id}
+          item={item}
+          index={index}
+          className="maestro-autocomplete-item interactive-btn"
         >
-          <div style={{ color: index === selectedIndex ? '#38bdf8' : '#e2e8f0', fontSize: '12px', fontWeight: '600' }}>
-            {popoverType === 'skills'
-              ? item.command
-              : item.ata_pncp_id
-                ? `Ata ${item.ata_numero || item.ata_pncp_id}`
-                : item.title || item.razao_social || `Candidato ${item.candidate_id ?? item.id}`}
-          </div>
-          <div style={{ color: '#94a3b8', fontSize: '10px' }}>
-            {popoverType === 'skills'
-              ? item.desc
-              : item.ata_pncp_id
-                ? `${item.title || 'Contratação'} · ${item.ata_pncp_id}`
-                : `${item.numero_controle_pncp || `ID: ${item.candidate_id ?? item.id}`}`}
-          </div>
-        </button>
+          <span className="maestro-autocomplete-label">{item.label}</span>
+          {item.description && <span className="maestro-autocomplete-description">{item.description}</span>}
+        </ComposerPrimitive.TriggerPopoverItem>
       ))}
-    </div>
+    </ComposerPrimitive.TriggerPopoverItems>
+  );
+}
+
+export function MaestroComposerTriggers({ extensions }) {
+  const { mentions, slash, insertReference } = extensions;
+  return (
+    <>
+      <ComposerPrimitive.TriggerPopover
+        char="@"
+        adapter={mentions.adapter}
+        isLoading={mentions.isLoading}
+        aria-label="Referências do workspace"
+        className="maestro-autocomplete"
+      >
+        <ComposerPrimitive.TriggerPopover.Action onExecute={insertReference} removeOnExecute />
+        {mentions.isLoading && <div className="maestro-autocomplete-loading" role="status">Buscando referências…</div>}
+        <TriggerItems />
+      </ComposerPrimitive.TriggerPopover>
+      <ComposerPrimitive.TriggerPopover
+        char="/"
+        adapter={slash.adapter}
+        aria-label="Comandos do Maestro"
+        className="maestro-autocomplete"
+      >
+        <ComposerPrimitive.TriggerPopover.Action
+          {...slash.action}
+          formatter={PLAIN_TEXT_FORMATTER}
+        />
+        <TriggerItems />
+      </ComposerPrimitive.TriggerPopover>
+    </>
   );
 }

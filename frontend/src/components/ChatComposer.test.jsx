@@ -154,4 +154,78 @@ describe('ChatComposer draft seam', () => {
     });
     expect(screen.queryByRole('button', { name: /Remover referência/i })).toBeNull();
   });
+
+  it('supports multiple workspace references and preserves candidateIds in selection order', async () => {
+    const onSubmit = vi.fn();
+    const searchReferences = vi.fn().mockResolvedValue([
+      {
+        candidate_id: 61,
+        title: 'Edital 61/2026',
+        reference: '@candidate-61',
+        numero_controle_pncp: 'controle-61',
+      },
+      {
+        candidate_id: 72,
+        title: 'Edital 72/2026',
+        reference: '@candidate-72',
+        numero_controle_pncp: 'controle-72',
+      },
+    ]);
+    useWorkspaceStore.setState({
+      currentWorkspace: { id: 'ws-composer-multiple' },
+      candidates: [],
+      searchBrowserReferences: searchReferences,
+    });
+
+    render(<RuntimeComposer handleSendMessage={onSubmit} isRunning={false} />);
+    const input = screen.getByPlaceholderText('Digite sua instrução para o Agente Maestro... (@ ou /)');
+
+    await act(async () => fireEvent.change(input, { target: { value: '@edit' } }));
+    await act(async () => fireEvent.click(await screen.findByRole('option', { name: /Edital 61\/2026/i })));
+    await act(async () => fireEvent.change(input, { target: { value: '@edit' } }));
+    await act(async () => fireEvent.click(await screen.findByRole('option', { name: /Edital 72\/2026/i })));
+
+    expect(screen.getAllByRole('button', { name: /Remover referência/i })).toHaveLength(2);
+    await act(async () => fireEvent.change(input, { target: { value: 'compare as duas' } }));
+    await act(async () => fireEvent.submit(input.closest('form')));
+
+    expect(onSubmit).toHaveBeenCalledWith({
+      text: '@candidate-61 @candidate-72 compare as duas',
+      candidateIds: [61, 72],
+    });
+  });
+
+  it('uses assistant-ui keyboard navigation for mention and slash trigger popovers', async () => {
+    const onSubmit = vi.fn();
+    const searchReferences = vi.fn().mockResolvedValue([{
+      candidate_id: 61,
+      title: 'Edital 61/2026',
+      reference: '@candidate-61',
+      numero_controle_pncp: 'controle-61',
+    }]);
+    useWorkspaceStore.setState({
+      currentWorkspace: { id: 'ws-composer-keyboard' },
+      candidates: [],
+      searchBrowserReferences: searchReferences,
+    });
+
+    render(<RuntimeComposer handleSendMessage={onSubmit} isRunning={false} />);
+    const input = screen.getByPlaceholderText('Digite sua instrução para o Agente Maestro... (@ ou /)');
+
+    await act(async () => fireEvent.change(input, { target: { value: '@edi' } }));
+    await screen.findByRole('option', { name: /Edital 61\/2026/i });
+    fireEvent.keyDown(input, { key: 'ArrowDown' });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await waitFor(() => expect(screen.getAllByRole('button', { name: /Remover referência/i })).toHaveLength(1));
+
+    fireEvent.click(screen.getByRole('button', { name: /Remover referência/i }));
+    await act(async () => fireEvent.change(input, { target: { value: '/gri' } }));
+    await screen.findByRole('option', { name: /\/grill-me/i });
+    fireEvent.keyDown(input, { key: 'ArrowDown' });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await waitFor(() => expect(input.value).toContain('/grill-me'));
+
+    await act(async () => fireEvent.submit(input.closest('form')));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledWith('/grill-me'));
+  });
 });

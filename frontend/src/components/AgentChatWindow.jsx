@@ -10,13 +10,13 @@ import { DesktopPanelResizeHandle } from './DesktopPanelResizeHandle';
 import { MobilePanelResizeHandle } from './MobilePanelResizeHandle';
 import { useDesktopPanelBounds } from './desktopPanelBounds';
 import { useMaestroCheckpointController } from '../hooks/useMaestroCheckpointController';
+import { useMaestroUiVariant, useVisualViewportKeyboard } from '../hooks/useMaestroUiPresentation';
 import {
   Loader2, Sparkles,
   CheckCircle2, AlertCircle,
   X, Minimize2,
   HelpCircle, Search
 } from 'lucide-react';
-import '../styles/reasoning.css';
 import styles from './AgentChatWindow.module.css';
 
 /**
@@ -60,6 +60,7 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
     isRunning,
     sendError,
     activeStreamTurnId,
+    prepareNewThread,
     onNewMessage,
     cancelTurn,
     resumeCheckpoint,
@@ -121,6 +122,8 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
   const { bounds: desktopPanelBounds, resizePanel } = useDesktopPanelBounds(layoutMode);
   const closeQuestionModal = useCallback(() => setIsQuestionModalOpen(false), []);
   const panelVisible = isOpen && !isMinimized && Boolean(currentWorkspace);
+  const maestroUiVariant = useMaestroUiVariant();
+  const { keyboardOpen, keyboardInset, visualHeight } = useVisualViewportKeyboard(isMobile && panelVisible);
   const { checkpointData, handleHitlAction } = useMaestroCheckpointController({
     workspaceId: currentWorkspace?.id,
     activeThreadId,
@@ -357,6 +360,8 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
         data-state={presentationState}
         data-testid="active-chat-window"
         data-layout={isMobile ? 'mobile' : layoutMode}
+        data-maestro-ui={maestroUiVariant}
+        data-keyboard-open={keyboardOpen ? 'true' : 'false'}
         ref={panelRef}
         onFocusCapture={(event) => {
           if (!event.target.closest('.maestro-header-actions')) lastPanelFocusRef.current = event.target;
@@ -381,22 +386,20 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
           position: 'fixed',
           ...(isMobile
             ? {
-                bottom: 0,
+                bottom: keyboardOpen ? `${keyboardInset}px` : 0,
                 left: 0,
                 width: '100%',
-                minHeight: `${mobilePanelHeight}dvh`,
-                height: `${mobilePanelHeight}dvh`,
-                maxHeight: '100dvh',
-                backgroundColor: '#0f172a',
+                minHeight: keyboardOpen && visualHeight ? `${visualHeight}px` : `${mobilePanelHeight}dvh`,
+                height: keyboardOpen && visualHeight ? `${visualHeight}px` : `${mobilePanelHeight}dvh`,
+                maxHeight: keyboardOpen && visualHeight ? `${visualHeight}px` : '100dvh',
                 borderTopLeftRadius: '20px',
                 borderTopRightRadius: '20px',
-                boxShadow: '0 -10px 40px rgba(0,0,0,0.5)',
                 display: 'flex',
                 flexDirection: 'column',
                 transform: `translateY(${dragOffsetY}px)`,
                 transition: isDragging ? 'none' : undefined,
                 zIndex: 1000,
-                paddingBottom: 'env(safe-area-inset-bottom, 0px)'
+                paddingBottom: keyboardOpen ? 0 : 'env(safe-area-inset-bottom, 0px)'
               }
             : isDrawer
             ? {
@@ -406,7 +409,7 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
                 width: `${desktopPanelBounds.width}px`,
                 maxWidth: '90vw',
                 borderRadius: 0,
-                borderLeft: '1px solid rgba(255, 255, 255, 0.15)',
+                borderLeft: '1px solid var(--maestro-panel-border)',
                 zIndex: 1050
               }
             : {
@@ -417,15 +420,15 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
                 height: `${desktopPanelBounds.height}px`,
                 maxHeight: 'calc(100vh - 32px)',
                 borderRadius: '16px',
-                border: '1px solid rgba(255, 255, 255, 0.18)',
+                border: '1px solid var(--maestro-panel-border)',
                 zIndex: 1050
               }),
-          backgroundColor: 'rgba(15, 23, 42, 0.97)',
-          backdropFilter: 'blur(16px)',
-          boxShadow: '0 24px 60px rgba(0, 0, 0, 0.65), 0 0 20px rgba(2, 132, 199, 0.2)',
+          backgroundColor: 'var(--maestro-panel-bg)',
+          backdropFilter: 'var(--maestro-panel-backdrop)',
+          boxShadow: 'var(--maestro-panel-shadow)',
           display: 'flex',
           flexDirection: 'column',
-          color: '#ffffff',
+          color: 'var(--maestro-panel-fg)',
           overflow: 'hidden'
         }}
       >
@@ -437,7 +440,7 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
         />
         <ThreadPrimitive.Root className={styles.content} inert={isQuestionModalOpen && panelVisible}>
         {/* Mobile Top Drag Handle Bar with Swipe-down Gesture */}
-        {isMobile && (
+        {isMobile && !keyboardOpen && (
           <div
             data-testid="mobile-drag-handle"
             className="maestro-mobile-drag-handle"
@@ -475,7 +478,7 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
           </div>
         )}
 
-        {isMobile && (
+        {isMobile && !keyboardOpen && (
           <MobilePanelResizeHandle
             height={mobilePanelHeight}
             onResize={setMobilePanelHeight}
@@ -500,17 +503,17 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
             alignItems: 'center',
             justifyContent: 'space-between',
             padding: '10px 14px',
-            borderBottom: '1px solid rgba(255, 255, 255, 0.1)',
-            backgroundColor: 'rgba(255, 255, 255, 0.03)',
+            borderBottom: '1px solid var(--maestro-divider)',
+            backgroundColor: 'var(--maestro-header-bg)',
             flexShrink: 0
           }}
         >
           <div className="maestro-header-main" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <div style={{ width: '24px', height: '24px', borderRadius: '6px', backgroundColor: 'rgba(56, 189, 248, 0.15)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-              <Sparkles size={14} color="#38bdf8" />
+            <div style={{ width: '24px', height: '24px', borderRadius: '6px', backgroundColor: 'var(--maestro-brand-icon-bg)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+              <Sparkles size={14} color="var(--maestro-live-accent)" />
             </div>
 
-            <MaestroThreadSwitcher />
+            <MaestroThreadSwitcher onNewThreadIntent={prepareNewThread} />
 
             {analysisProgress?.total > 0 && (
               <span style={{ fontSize: '11px', fontFamily: 'var(--font-mono)', fontWeight: '600', color: '#94a3b8', backgroundColor: 'rgba(255, 255, 255, 0.08)', padding: '1px 6px', borderRadius: '4px' }}>
@@ -544,7 +547,7 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
                 setIsInvestigationIndexOpen(true);
               }}
               className="interactive-btn"
-              style={{ background: 'none', border: '1px solid rgba(148, 163, 184, 0.25)', color: '#bae6fd', cursor: 'pointer', padding: '8px', minWidth: '44px', minHeight: '44px', borderRadius: '6px', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
+              style={{ background: 'none', border: '1px solid var(--maestro-control-border)', color: 'var(--maestro-control-accent)', cursor: 'pointer', padding: '8px', minWidth: '44px', minHeight: '44px', borderRadius: '6px', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
               title="Abrir investigações"
               aria-label="Abrir investigações"
             >
@@ -567,7 +570,7 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
               type="button"
               onClick={() => setIsMinimized(true)}
               className="interactive-btn"
-              style={{ background: 'none', border: 'none', color: '#94a3b8', cursor: 'pointer', padding: '8px', minWidth: '36px', minHeight: '36px', borderRadius: '4px', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
+              style={{ background: 'none', border: 'none', color: 'var(--maestro-muted-fg)', cursor: 'pointer', padding: '8px', minWidth: '36px', minHeight: '36px', borderRadius: '4px', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
               title="Minimizar para Botão Ícone"
               aria-label="Minimizar para Botão Ícone"
             >
@@ -579,7 +582,7 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
                 type="button"
                 onClick={onClose}
                 className="interactive-btn"
-                style={{ background: 'none', border: 'none', color: '#94a3b8', cursor: 'pointer', padding: '8px', minWidth: '36px', minHeight: '36px', borderRadius: '4px', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
+                style={{ background: 'none', border: 'none', color: 'var(--maestro-muted-fg)', cursor: 'pointer', padding: '8px', minWidth: '36px', minHeight: '36px', borderRadius: '4px', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
                 title="Fechar Chat"
                 aria-label="Fechar Chat"
               >
@@ -591,7 +594,7 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
 
         {/* Integrated Progress Bar */}
         {analysisProgress?.total > 0 && (
-          <div style={{ width: '100%', height: '3px', backgroundColor: 'rgba(255, 255, 255, 0.08)', overflow: 'hidden' }}>
+          <div style={{ width: '100%', height: '3px', backgroundColor: 'var(--maestro-divider)', overflow: 'hidden' }}>
             <div
               style={{
                 height: '100%',
@@ -631,6 +634,7 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
           handleSendMessage={handleSendMessage}
           isRunning={isRunning}
           draftRef={draftRef}
+          keyboardOpen={keyboardOpen}
         />
         </ThreadPrimitive.Root>
       </div>

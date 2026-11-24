@@ -19,6 +19,7 @@ import {
   completeWorkspaceChatSnapshot,
   buildCheckpointInputPayload,
   toAssistantUIMessage,
+  projectAssistantRuntimeMessages,
 } from './MaestroRuntimeAdapter';
 import { renderHook, act, waitFor, cleanup } from '@testing-library/react';
 import { useWorkspaceStore } from '../store/workspaceStore';
@@ -43,6 +44,162 @@ describe('Assistant UI message boundary', () => {
     expect(message.status.type).toBe('in_progress');
     expect(message.metadata.custom.turn_id).toBe('turn-2');
     expect(stored.content[0]).toEqual({ type: 'reasoning', reasoning: 'Conferindo as fontes.' });
+  });
+});
+
+describe('assistant-ui activity projection', () => {
+  const assistant = (turnId, text = 'Resposta final.') => ({
+    id: `assistant-${turnId}`,
+    role: 'assistant',
+    status: { type: 'complete' },
+    turn_id: turnId,
+    content: [{ type: 'text', text }],
+    metadata: { custom: { turn_id: turnId } },
+  });
+
+  const activityItem = (id, turnId, eventType, overrides = {}) => ({
+    id,
+    turn_id: turnId,
+    sequence: 0,
+    event_type: eventType,
+    status: 'updated',
+    summary: id,
+    metadata: {},
+    ...overrides,
+  });
+
+  it('preserves reasoning/tool order and consecutive tools with safe empty args', () => {
+    const projected = projectAssistantRuntimeMessages(
+      [assistant('turn-order')],
+      [
+        activityItem('reason-1', 'turn-order', 'reasoning', { sequence: 1, summary: 'R1' }),
+        activityItem('tool-1', 'turn-order', 'tool', {
+          sequence: 2,
+          status: 'completed',
+          summary: 'T1',
+          metadata: { tool_name: 'buscar_pncp' },
+        }),
+        activityItem('reason-2', 'turn-order', 'reasoning', { sequence: 3, summary: 'R2' }),
+        activityItem('tool-2', 'turn-order', 'tool', {
+          sequence: 4,
+          status: 'completed',
+          summary: 'T2',
+          metadata: { tool_name: 'ler_documento' },
+        }),
+        activityItem('tool-3', 'turn-order', 'tool', {
+          sequence: 5,
+          status: 'completed',
+          summary: 'T3',
+          metadata: { tool_name: 'comparar' },
+        }),
+      ],
+      [{ id: 'turn-order', outcome_status: 'completed' }],
+      true,
+    );
+
+    expect(projected[0].content.map((part) => part.type)).toEqual([
+      'reasoning', 'tool-call', 'reasoning', 'tool-call', 'tool-call', 'text',
+    ]);
+    expect(projected[0].content.filter((part) => part.type === 'tool-call')).toEqual([
+      expect.objectContaining({ toolName: 'buscar_pncp', args: {}, argsText: '{}', result: 'T1' }),
+      expect.objectContaining({ toolName: 'ler_documento', args: {}, argsText: '{}', result: 'T2' }),
+      expect.objectContaining({ toolName: 'comparar', args: {}, argsText: '{}', result: 'T3' }),
+    ]);
+    expect(projected[0].metadata.custom.run_outcome).toBe('completed');
+  });
+
+  it('isolates activity by turn_id across assistant turns', () => {
+    const projected = projectAssistantRuntimeMessages(
+      [assistant('turn-a', 'Final A'), assistant('turn-b', 'Final B')],
+      [
+        activityItem('activity-a', 'turn-a', 'reasoning', { summary: 'Somente A' }),
+        activityItem('activity-b', 'turn-b', 'reasoning', { summary: 'Somente B' }),
+      ],
+      [],
+      true,
+    );
+
+    expect(projected[0].content.map((part) => part.text).filter(Boolean)).toEqual(['Somente A', 'Final A']);
+    expect(projected[1].content.map((part) => part.text).filter(Boolean)).toEqual(['Somente B', 'Final B']);
+  });
+
+  it('projects failed and unknown tools through the generic safe fallback', () => {
+    const projected = projectAssistantRuntimeMessages(
+      [assistant('turn-failure')],
+      [activityItem('tool-failure', 'turn-failure', 'tool', {
+        status: 'failed',
+        summary: 'Falha pública.',
+        metadata: {},
+      })],
+      [{ id: 'turn-failure', outcome_status: 'failed' }],
+      true,
+    );
+
+    expect(projected[0].content[0]).toEqual(expect.objectContaining({
+      type: 'tool-call',
+      toolName: 'ferramenta',
+      args: {},
+      result: 'Falha pública.',
+      isError: true,
+    }));
+    expect(projected[0].metadata.custom.run_outcome).toBe('failed');
+  });
+
+  it('creates an activity-only stopped assistant message when no answer exists', () => {
+    const projected = projectAssistantRuntimeMessages(
+      [],
+      [activityItem('progress-stop', 'turn-stop', 'progress', {
+        status: 'stopped',
+        summary: 'Turno interrompido.',
+      })],
+      [{ id: 'turn-stop', outcome_status: 'stopped' }],
+      true,
+    );
+
+    expect(projected).toHaveLength(1);
+    expect(projected[0]).toEqual(expect.objectContaining({
+      id: 'activity-only:turn-stop',
+      role: 'assistant',
+    }));
+    expect(projected[0].content[0]).toEqual(expect.objectContaining({
+      type: 'reasoning',
+      text: 'Turno interrompido.',
+    }));
+    expect(projected[0].metadata.custom).toMatchObject({
+      turn_id: 'turn-stop',
+      run_outcome: 'stopped',
+    });
+  });
+
+  it('uses provider reasoning once and keeps tools visible when reasoning is hidden', () => {
+    const source = {
+      ...assistant('turn-provider'),
+      content: [
+        { type: 'reasoning', reasoning: 'Raciocínio do provider.' },
+        { type: 'text', text: 'Resposta final.' },
+      ],
+    };
+    const activity = [
+      activityItem('reason-provider', 'turn-provider', 'reasoning', { summary: 'Resumo genérico.' }),
+      activityItem('tool-provider', 'turn-provider', 'tool', {
+        status: 'completed',
+        summary: 'Ferramenta concluída.',
+        metadata: { tool_name: 'pesquisar' },
+      }),
+    ];
+
+    const detailed = projectAssistantRuntimeMessages([source], activity, [], true);
+    const reasoning = detailed[0].content.filter((part) => part.type === 'reasoning');
+    expect(reasoning).toHaveLength(1);
+    expect(reasoning[0].text).toBe('Raciocínio do provider.');
+    expect(JSON.stringify(detailed)).not.toContain('Resumo genérico.');
+
+    const concise = projectAssistantRuntimeMessages([source], activity, [], false);
+    expect(concise[0].content.some((part) => part.type === 'reasoning')).toBe(false);
+    expect(concise[0].content).toEqual(expect.arrayContaining([
+      expect.objectContaining({ type: 'tool-call', toolName: 'pesquisar', result: 'Ferramenta concluída.' }),
+      expect.objectContaining({ type: 'text', text: 'Resposta final.' }),
+    ]));
   });
 });
 
