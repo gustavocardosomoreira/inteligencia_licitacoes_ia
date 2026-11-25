@@ -137,9 +137,12 @@ async def leased_event_stream(
     async def consume_events() -> None:
         nonlocal subscriber_active
         try:
-            async for event in lease_guarded_events(lease, events):
-                if subscriber_active:
-                    queue.put_nowait(("event", event))
+            try:
+                async for event in lease_guarded_events(lease, events):
+                    if subscriber_active:
+                        queue.put_nowait(("event", event))
+            finally:
+                await lease.close()
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -171,7 +174,7 @@ async def leased_event_stream(
 async def lease_guarded_events(
     lease: ConversationLease, events: AsyncIterator[T]
 ) -> AsyncIterator[T]:
-    """Fence an event source by lease ownership for the caller's own lifetime."""
+    """Fence events; the caller releases the lease after its durable finalization."""
     loss_task: asyncio.Task[None] | None = None
     next_task: asyncio.Future[T] | None = None
     try:
@@ -208,4 +211,3 @@ async def lease_guarded_events(
         close_events = getattr(events, "aclose", None)
         if callable(close_events):
             await close_events()
-        await lease.close()

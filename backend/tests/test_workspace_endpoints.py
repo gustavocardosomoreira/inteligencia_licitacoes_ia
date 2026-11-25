@@ -1326,6 +1326,48 @@ def test_workspace_chat_releases_its_lease_after_completion(client, db_session):
     ).one_or_none() is None
 
 
+@pytest.mark.parametrize("endpoint", ["chat", "agent-task"])
+def test_workspace_non_sse_keeps_lease_until_durable_turn_finalization(
+    client, db_session, endpoint
+):
+    workspace_id = client.post("/api/workspace", json={
+        "descricao_necessidade": "Aquisição de Camisetas",
+        "criterios": {"objeto": "camisetas"},
+        "max_pncp_results": 10,
+    }).json()["id"]
+    sessions = sessionmaker(bind=db_session.get_bind())
+    core = WorkspaceCoreService()
+    competing_acquisitions = []
+    original_finish = TurnActivityService.finish_turn
+
+    def finish_with_competing_acquisition(activity, ws_id, turn_id, **kwargs):
+        with sessions() as competing_db:
+            acquired = core.acquire_conversation_lease(
+                competing_db, ws_id, "competing-owner", kwargs["conversation_id"]
+            )
+            competing_acquisitions.append(acquired)
+            if acquired:
+                core.release_conversation_lease(
+                    competing_db, ws_id, "competing-owner", kwargs["conversation_id"]
+                )
+        return original_finish(activity, ws_id, turn_id, **kwargs)
+
+    async def agy_stream(_context, *, db, execution_context=None):
+        yield AgentEvent(AgentEventType.MESSAGE, {"text": "ok"})
+
+    with patch("app.services.maestro_agent.MaestroAgentService") as agent_service, patch.object(
+        TurnActivityService, "finish_turn", finish_with_competing_acquisition
+    ):
+        agent_service.return_value.stream_run = agy_stream
+        payload = {"message": "Pesquise"} if endpoint == "chat" else {"instruction": "Pesquise"}
+        response = client.post(f"/api/workspace/{workspace_id}/{endpoint}", json=payload)
+
+    assert response.status_code == 200
+    assert competing_acquisitions == [False]
+    assert core.acquire_conversation_lease(db_session, workspace_id, "next-owner")
+    core.release_conversation_lease(db_session, workspace_id, "next-owner")
+
+
 def test_workspace_chat_surfaces_missing_sdk_state_and_releases_lease(client, db_session):
     workspace_id = client.post("/api/workspace", json={
         "descricao_necessidade": "Aquisição de Camisetas",

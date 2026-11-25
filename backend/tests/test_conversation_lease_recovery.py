@@ -67,3 +67,33 @@ async def test_leased_event_stream_fences_slow_source_when_renewal_loses_ownersh
         assert cases.released == 1
     finally:
         await stream.aclose()
+
+
+@pytest.mark.asyncio
+async def test_leased_event_stream_releases_lease_when_source_cleanup_fails():
+    cases = _Cases(True)
+    lease = ConversationLease(
+        cases,
+        _Session,
+        ExecutionContext.system("ws-cleanup", subject="test"),
+        "ws-cleanup",
+    )
+
+    class FailingCleanupSource:
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            raise StopAsyncIteration
+
+        async def aclose(self):
+            raise RuntimeError("source cleanup failed")
+
+    stream = leased_event_stream(lease, FailingCleanupSource())
+    try:
+        with pytest.raises(RuntimeError, match="source cleanup failed"):
+            await asyncio.wait_for(anext(stream), timeout=1)
+        assert cases.released == 1
+    finally:
+        await stream.aclose()
+        await lease.close()
