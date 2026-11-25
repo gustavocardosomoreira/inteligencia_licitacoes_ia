@@ -201,6 +201,27 @@ describe('assistant-ui activity projection', () => {
       expect.objectContaining({ type: 'text', text: 'Resposta final.' }),
     ]));
   });
+
+  it('keeps identified root reasoning with its own activity across a verified child', () => {
+    const source = {
+      ...assistant('root-turn'),
+      content: [{ type: 'reasoning', id: 'root-b', reasoning: 'Texto B da raiz' }],
+    };
+    const projected = projectAssistantRuntimeMessages([source], [
+      activityItem('root-a', 'root-turn', 'reasoning', { summary: 'Resumo A salvo' }),
+      activityItem('child-a', 'child-turn', 'reasoning', {
+        parent_turn_id: 'root-turn', trajectory_id: 'public-child',
+        trajectory_kind: 'child', trajectory_attribution: 'verified', summary: 'Resumo child salvo',
+      }),
+      activityItem('root-b', 'root-turn', 'reasoning', { summary: 'Resumo B salvo' }),
+    ]);
+    expect(projected[0].content.map((part) => [part.id, part.text])).toEqual([
+      ['activity:root-a', 'Resumo A salvo'],
+      ['activity:child-a', 'Resumo child salvo'],
+      ['activity:root-b', 'Texto B da raiz'],
+    ]);
+    expect(projected[0].content[1].parentId).toBe('maestro-trajectory:public-child');
+  });
 });
 
 describe('extractUserText - content serialization (regression: [object Object] bug)', () => {
@@ -259,14 +280,10 @@ describe('workspace chat persistence', () => {
 
     expect(hydrated.activity).toHaveLength(2);
     expect(hydrated.activity[0]).not.toHaveProperty('metadata.arguments');
-    expect(hydrated.thoughts).toEqual([
-      {
-        id: 'activity-2',
-        text: 'O agente atualizou o raciocínio.',
-        timestamp: '2026-08-30T10:00:01Z',
-        subagent_id: undefined,
-      },
-    ]);
+    expect(hydrated.activity[1]).toMatchObject({
+      id: '2', summary: 'O agente atualizou o raciocínio.',
+      created_at: '2026-08-30T10:00:01Z',
+    });
     expect(JSON.stringify(hydrated)).not.toContain('secret');
   });
 
@@ -347,7 +364,7 @@ describe('workspace chat persistence', () => {
     });
     expect(hydrated.activity[1]).not.toHaveProperty('trajectory_id');
     expect(hydrated.activity[1].trajectory_attribution).toBe('unverified');
-    expect(hydrated.thoughts[0]).toMatchObject({
+    expect(hydrated.activity[0]).toMatchObject({
       subagent_id: 'child-public-1',
       trajectory_id: 'child-public-1',
       parent_turn_id: 'turn-parent',
@@ -378,7 +395,7 @@ describe('workspace chat persistence', () => {
     }]);
 
     expect(hydrated.activity[0]).not.toHaveProperty('trajectory_attribution', 'verified');
-    expect(hydrated.thoughts[0].subagent_id).toBeUndefined();
+    expect(hydrated.activity[0].subagent_id).toBeUndefined();
   });
 
   it('hydrates child lifecycle outcomes for the related window', () => {
@@ -458,8 +475,9 @@ describe('workspace chat persistence', () => {
     expect(hydrateWorkspaceChatHistory([
       { id: 7, role: 'assistant', content: 'Nova.', reasoning: 'Raciocínio salvo.' },
       { id: 8, role: 'assistant', content: 'Antiga.' },
-    ]).thoughts).toEqual([
-      { id: 'persisted-reasoning-7', text: 'Raciocínio salvo.' },
+    ]).messages.map((message) => message.content)).toEqual([
+      [{ type: 'reasoning', reasoning: 'Raciocínio salvo.' }, { type: 'text', text: 'Nova.' }],
+      [{ type: 'text', text: 'Antiga.' }],
     ]);
   });
 
@@ -690,7 +708,7 @@ describe('MaestroRuntimeAdapter - provider-visible reasoning stream', () => {
     });
   });
 
-  const runReasoningStream = async (showThinking) => {
+  const runReasoningStream = async (showThinking, events = null) => {
     useWorkspaceStore.setState({
       currentWorkspace: { id: 'ws-reasoning' },
       conversationsLoadedForWorkspace: 'ws-reasoning',
@@ -714,11 +732,11 @@ describe('MaestroRuntimeAdapter - provider-visible reasoning stream', () => {
       activeThreadId: 'default',
     });
 
-    const streamChunk = new TextEncoder().encode(
+    const streamChunk = new TextEncoder().encode(events || (
       'event: thought\r\ndata: {"turn_id":"turn-reasoning","text":"Comparei os critérios.","delta":true}\r\n\r\n'
       + 'event: message\r\ndata: {"turn_id":"turn-reasoning","text":"SIM","complete":true}\r\n\r\n'
       + 'event: pipeline_step\r\ndata: {"turn_id":"turn-reasoning","step":"agent_run","status":"completed"}\r\n\r\n'
-    );
+    ));
 
     global.fetch = vi.fn(async (url, options = {}) => {
       if (url === 'http://test-api/workspace/ws-reasoning/activity' && !options.method) {
@@ -747,6 +765,8 @@ describe('MaestroRuntimeAdapter - provider-visible reasoning stream', () => {
       workspaceId: 'ws-reasoning',
       apiBase: 'http://test-api',
     }));
+    // Finish navigation hydration before starting the live protocol fixture.
+    await act(async () => {});
     await act(async () => {
       await result.current.onNewMessage('Avalie');
     });
@@ -758,12 +778,16 @@ describe('MaestroRuntimeAdapter - provider-visible reasoning stream', () => {
       url === 'http://test-api/workspace/ws-reasoning/chat' && options.method === 'PUT'
     ));
     const assistantMessage = useWorkspaceStore.getState().threads[0].messages.at(-1);
+    const runtimeMessage = toAssistantUIMessage(projectAssistantRuntimeMessages(
+      result.current.messages, result.current.activity, result.current.turns, showThinking,
+    ).at(-1));
     unmount();
 
     return {
       streamBody: JSON.parse(streamWrite[1].body),
       persistenceBody: JSON.parse(persistenceWrite[1].body),
       assistantMessage,
+      runtimeMessage,
     };
   };
 
@@ -781,6 +805,32 @@ describe('MaestroRuntimeAdapter - provider-visible reasoning stream', () => {
       reasoning: null,
       turn_id: 'turn-reasoning',
     });
+  });
+
+  it('streams A, a provider tool and B as distinct ordered runtime parts', async () => {
+    const events = [
+      ['thought', { activity_id: 101, step_id: 'step-a', text: 'Texto ', delta: true }],
+      ['thought', { activity_id: 101, step_id: 'step-a', text: 'A', delta: true }],
+      ['tool_call', { activity_id: 102, step_id: 'tool-call:safe', tool_name: 'listar_candidatos' }],
+      ['tool_result', { activity_id: 102, step_id: 'tool-call:safe', tool_name: 'listar_candidatos', status: 'completed' }],
+      ['thought', { activity_id: 103, step_id: 'step-b', text: 'Texto B', delta: false }],
+      ['message', { text: 'Resposta final', complete: true }],
+      ['pipeline_step', { step: 'agent_run', status: 'completed' }],
+    ].map(([event, data]) => `event: ${event}\r\ndata: ${JSON.stringify({
+      turn_id: 'turn-reasoning', ...data,
+    })}\r\n\r\n`).join('');
+    const result = await runReasoningStream(true, events);
+    expect(result.runtimeMessage.content.map((part) => (
+      part.type === 'tool-call' ? [part.type, part.toolName] : [part.type, part.text]
+    ))).toEqual([
+      ['reasoning', 'Texto A'],
+      ['tool-call', 'listar_candidatos'],
+      ['reasoning', 'Texto B'],
+      ['text', 'Resposta final'],
+    ]);
+    expect(result.runtimeMessage.content[1]).toMatchObject({ providerExecuted: true, args: {} });
+    expect(result.runtimeMessage.content[0].id).not.toBe(result.runtimeMessage.content[2].id);
+    expect(result.persistenceBody.messages.some((message) => message.role === 'assistant')).toBe(false);
   });
 
   it('keeps provider-visible reasoning out of concise mode while preserving the generic turn', async () => {

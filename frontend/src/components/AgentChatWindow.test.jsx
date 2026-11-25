@@ -1134,6 +1134,46 @@ describe('AgentChatWindow Activity Pills (Bug 2 & 3)', () => {
     expect(activity.textContent).toContain('Execução em andamento');
   });
 
+  it('renders distinct A, tool and B parts in protocol order in verbose mode', () => {
+    const previous = { ...mockAdapterData };
+    useWorkspaceStore.setState({
+      currentWorkspace: { id: 'ws-123', name: 'Test' },
+      analysisStatus: 'idle', showThinking: true,
+    });
+    Object.assign(mockAdapterData, {
+      messages: [{
+        id: 'ordered-answer', role: 'assistant', turn_id: 'ordered-turn',
+        status: { type: 'complete' },
+        content: [
+          { type: 'reasoning', id: '101', reasoning: 'Texto A' },
+          { type: 'reasoning', id: '103', reasoning: 'Texto B' },
+          { type: 'text', text: 'Resposta final' },
+        ],
+      }],
+      activity: [
+        { id: '101', turn_id: 'ordered-turn', event_type: 'reasoning', summary: 'Resumo A' },
+        { id: '102', turn_id: 'ordered-turn', event_type: 'tool', status: 'completed',
+          metadata: { tool_name: 'listar_candidatos' }, summary: 'Consulta concluída' },
+        { id: '103', turn_id: 'ordered-turn', event_type: 'reasoning', summary: 'Resumo B' },
+      ],
+      turns: [{ id: 'ordered-turn', outcome_status: 'completed' }],
+      isRunning: false,
+    });
+    try {
+      render(<AgentChatWindow isOpen={true} />);
+      fireEvent.click(screen.getByTestId('resting-chat-pill'));
+      const activity = screen.getByTestId('run-activity');
+      fireEvent.click(within(activity).getByRole('button', { name: 'Execução concluída' }));
+      const parts = activity.querySelectorAll('[data-testid="run-reasoning"], [data-testid="run-tool-call"]');
+      expect(Array.from(parts, (part) => part.textContent)).toEqual([
+        'Texto A', 'listar_candidatosConsulta concluída', 'Texto B',
+      ]);
+      expect(screen.getByText('Resposta final')).toBeDefined();
+    } finally {
+      Object.assign(mockAdapterData, previous);
+    }
+  });
+
   it('restores one stopped Run Activity with grouped tools and provider reasoning', () => {
     useWorkspaceStore.setState({
       currentWorkspace: { id: 'ws-123', name: 'Test' },

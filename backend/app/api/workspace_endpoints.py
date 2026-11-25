@@ -2,6 +2,7 @@ import logging
 import json
 import asyncio
 import re
+from uuid import uuid4
 from typing import List, Dict, Any, Optional, AsyncGenerator, Literal, Sequence
 from datetime import datetime
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, Response
@@ -11,7 +12,7 @@ from sse_starlette.sse import EventSourceResponse
 from starlette.responses import FileResponse
 
 from app.db.session import get_db
-from app.domain.agent_contract import AgentEventType
+from app.domain.agent_contract import AgentEvent, AgentEventType
 from app.api.execution_dependencies import get_authorization_policy, get_execution_context
 from app.api.hydration_endpoints import get_hydration_coordinator
 from app.candidate_dossier import (
@@ -2341,6 +2342,11 @@ async def workspace_chat_stream(
     """
     SSE streaming version of the chat endpoint.
     Streams thought, tool_call, tool_result, pipeline_step, message, and error events.
+
+    Reasoning deltas share activity identity within a Step; subsequent Steps
+    or real tool boundaries retain separate ordered envelopes per trajectory.
+    Text and delta/snapshot mode are live opt-in only. Durable activity stores
+    safe summaries, so reload cannot reconstruct unsaved reasoning text.
     """
     try:
         ws = workspace_cases.get(db, execution_context, workspace_id)
@@ -2426,7 +2432,7 @@ async def workspace_chat_stream(
         stream_exhausted = False
         runtime_stream = None
         reasoning_activity_cache: dict[
-            tuple[Optional[str], Optional[str], Optional[str]],
+            tuple[Optional[str], Optional[str], Optional[str], Optional[str]],
             dict[str, Any],
         ] = {}
         try:
@@ -2442,16 +2448,37 @@ async def workspace_chat_stream(
             async for event in runtime_stream:
                 reasoning_cache_key = None
                 activity_payload = None
-                if event.event_type is AgentEventType.THOUGHT:
+                if event.event_type in {
+                    AgentEventType.THOUGHT, AgentEventType.TOOL_CALL, AgentEventType.TOOL_RESULT,
+                }:
                     relation, parent_sdk_trajectory_id = event_trajectory_relation(event)
-                    reasoning_cache_key = (
+                    trajectory_key = (
                         event_sdk_trajectory_id(event),
                         relation,
                         parent_sdk_trajectory_id,
                     )
-                    activity_payload = reasoning_activity_cache.get(reasoning_cache_key)
+                    if event.event_type in {AgentEventType.TOOL_CALL, AgentEventType.TOOL_RESULT}:
+                        # A real tool boundary ends only this trajectory's
+                        # segment, including streams without Step identities.
+                        for key in list(reasoning_activity_cache):
+                            if key[:3] == trajectory_key:
+                                del reasoning_activity_cache[key]
+                    else:
+                        reasoning_cache_key = (
+                            *trajectory_key,
+                            # Deltas of one Step share an envelope; a later Step
+                            # must keep its own identity and position after tools.
+                            event.payload.get("step_id"),
+                        )
+                        activity_payload = reasoning_activity_cache.get(reasoning_cache_key)
 
                 if activity_payload is None:
+                    if event.event_type is AgentEventType.THOUGHT and not event.payload.get("step_id"):
+                        event = AgentEvent(
+                            event.event_type,
+                            {**event.payload, "step_id": f"reasoning:{uuid4().hex}"},
+                            timestamp=event.timestamp,
+                        )
                     with activity_sessions() as activity_db:
                         activity = TurnActivityService(activity_db)
                         activity_row = activity.record_event(
@@ -2511,6 +2538,8 @@ async def workspace_chat_stream(
                     reasoning_text = event.payload.get("text")
                     if isinstance(reasoning_text, str) and reasoning_text.strip():
                         payload["text"] = reasoning_text[:8_000]
+                        if isinstance(event.payload.get("delta"), bool):
+                            payload["delta"] = event.payload["delta"]
                 payload.update(activity_payload)
                 yield {"event": event.event_type.value,
                        "data": json.dumps(payload, ensure_ascii=False)}

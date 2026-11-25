@@ -158,7 +158,6 @@ function createThreadStateFromConversation(conversation) {
     createdAt: conversation.created_at ? new Date(conversation.created_at).getTime() : Date.now(),
     updatedAt: conversation.updated_at ? new Date(conversation.updated_at).getTime() : undefined,
     messages: [],
-    thoughts: [],
     sdkConversationId: conversation.sdk_conversation_id || null,
   };
 }
@@ -199,7 +198,7 @@ export const useWorkspaceStore = create((set, get) => ({
   workspacesHistory: [],
 
   // Multi-Thread State
-  threads: [{ id: 'default', title: 'Conversa Principal', createdAt: Date.now(), messages: [], thoughts: [], activity: [], sdkConversationId: null }],
+  threads: [{ id: 'default', title: 'Conversa Principal', createdAt: Date.now(), messages: [], activity: [], sdkConversationId: null }],
   activeThreadId: 'default',
   conversationsLoadedForWorkspace: null,
 
@@ -400,7 +399,7 @@ export const useWorkspaceStore = create((set, get) => ({
       selectedCandidateDetail: null,
       isPreviewOpen: false,
       expandedCandidateId: null,
-      threads: [{ id: 'default', title: 'Conversa Principal', createdAt: Date.now(), messages: [], thoughts: [], activity: [], sdkConversationId: null }],
+      threads: [{ id: 'default', title: 'Conversa Principal', createdAt: Date.now(), messages: [], activity: [], sdkConversationId: null }],
       activeThreadId: 'default',
       conversationsLoadedForWorkspace: null,
       pendingMaestroIntent: null,
