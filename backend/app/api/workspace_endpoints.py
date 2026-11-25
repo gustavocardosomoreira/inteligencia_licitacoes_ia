@@ -1988,24 +1988,26 @@ async def run_agent_task(
             if runtime_stream is not None:
                 await runtime_stream.aclose()
         finally:
-            control = turn_execution_registry.get(turn_id)
-            if control is not None and control.cancel_requested:
-                turn_status = "stopped"
-            with activity_sessions() as activity_db:
-                TurnActivityService(activity_db).finish_turn(
-                    workspace_id,
-                    turn_id,
-                    status=turn_status,
-                    conversation_id=conversation_id,
-                )
-                _promote_unapplied_steering(
-                    activity_db,
-                    workspace_id,
-                    turn_id,
-                    conversation_id,
-                )
-            turn_execution_registry.unregister(turn_id)
-            await lease.close()
+            try:
+                control = turn_execution_registry.get(turn_id)
+                if control is not None and control.cancel_requested:
+                    turn_status = "stopped"
+                with activity_sessions() as activity_db:
+                    TurnActivityService(activity_db).finish_turn(
+                        workspace_id,
+                        turn_id,
+                        status=turn_status,
+                        conversation_id=conversation_id,
+                    )
+                    _promote_unapplied_steering(
+                        activity_db,
+                        workspace_id,
+                        turn_id,
+                        conversation_id,
+                    )
+            finally:
+                turn_execution_registry.unregister(turn_id)
+                await lease.close()
 
 def _workspace_turn_context(
     ws,
@@ -2305,22 +2307,24 @@ async def workspace_chat(
             if runtime_stream is not None:
                 await runtime_stream.aclose()
         finally:
-            control = turn_execution_registry.get(turn_id)
-            if control is not None and control.cancel_requested:
-                turn_status = "stopped"
-            with activity_sessions() as activity_db:
-                _finalize_workspace_chat_turn(
-                    activity_db,
-                    conversation_cases,
-                    execution_context,
-                    workspace_id,
-                    conversation_id,
-                    turn_id,
-                    turn_status,
-                    assistant_text,
-                )
-            turn_execution_registry.unregister(turn_id)
-            await lease.close()
+            try:
+                control = turn_execution_registry.get(turn_id)
+                if control is not None and control.cancel_requested:
+                    turn_status = "stopped"
+                with activity_sessions() as activity_db:
+                    _finalize_workspace_chat_turn(
+                        activity_db,
+                        conversation_cases,
+                        execution_context,
+                        workspace_id,
+                        conversation_id,
+                        turn_id,
+                        turn_status,
+                        assistant_text,
+                    )
+            finally:
+                turn_execution_registry.unregister(turn_id)
+                await lease.close()
 
 @router.post("/{workspace_id}/chat/stream", summary="Chat streaming via SSE")
 async def workspace_chat_stream(
