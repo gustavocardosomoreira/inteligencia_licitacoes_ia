@@ -244,16 +244,49 @@ export function projectAssistantRuntimeMessages(messages, activity = [], turns =
     const key = item.parent_turn_id || item.turn_id || 'unassigned';
     groups.set(key, [...(groups.get(key) || []), item]);
   });
+  const orderedTurnIds = [...turnById.values()]
+    .filter((turn) => Number.isFinite(Date.parse(turn.started_at || '')))
+    .sort((left, right) => {
+      const difference = Date.parse(left.started_at) - Date.parse(right.started_at);
+      return difference || String(left.id).localeCompare(String(right.id));
+    })
+    .map((turn) => turn.id);
+  const turnOrder = new Map(orderedTurnIds.map((turnId, index) => [turnId, index]));
+
   groups.forEach((items, turnId) => {
     if (!items.some((item) => shouldProjectActivityItem(item, showReasoning))) return;
-    projectedMessages.push(projectMessage({
+    const orphanMessage = projectMessage({
       id: `activity-only:${turnId}`,
       role: 'assistant',
       status: { type: 'complete' },
       content: [],
       ...(turnId !== 'unassigned' ? { turn_id: turnId } : {}),
       metadata: { custom: turnId !== 'unassigned' ? { turn_id: turnId } : {} },
-    }, items));
+    }, items);
+
+    const lastRelatedMessage = projectedMessages.reduce((lastIndex, message, index) => (
+      messageTurnId(message) === turnId ? index : lastIndex
+    ), -1);
+    if (lastRelatedMessage >= 0) {
+      projectedMessages.splice(lastRelatedMessage + 1, 0, orphanMessage);
+      return;
+    }
+
+    const orphanOrder = turnOrder.get(turnId);
+    if (orphanOrder === undefined) {
+      projectedMessages.push(orphanMessage);
+      return;
+    }
+
+    const nextRelatedTurn = projectedMessages.findIndex((message) => {
+      const messageOrder = turnOrder.get(messageTurnId(message));
+      return messageOrder !== undefined && messageOrder > orphanOrder;
+    });
+    projectedMessages.splice(
+      nextRelatedTurn >= 0 ? nextRelatedTurn : projectedMessages.length,
+      0,
+      orphanMessage,
+    );
   });
   return projectedMessages;
 }
@@ -684,6 +717,47 @@ function isRootTrajectory(item) {
   return item?.trajectory_kind !== 'child' && !item?.parent_turn_id;
 }
 
+function mergeWorkspaceTurns(existingTurns, incomingTurns) {
+  const byId = new Map(hydrateWorkspaceTurns(existingTurns).map((turn) => [turn.id, turn]));
+  const statusRank = {
+    running: 1,
+    awaiting_input: 2,
+    waiting_for_input: 2,
+    completed: 3,
+    failed: 3,
+    stopped: 3,
+    cancelled: 3,
+  };
+
+  hydrateWorkspaceTurns(incomingTurns).forEach((incoming) => {
+    const existing = byId.get(incoming.id);
+    if (!existing) {
+      byId.set(incoming.id, incoming);
+      return;
+    }
+
+    const merged = { ...existing, ...incoming };
+    for (const field of [
+      'workspace_id', 'conversation_id', 'started_at', 'completed_at',
+      'trajectory_id', 'parent_turn_id', 'trajectory_kind', 'trajectory_label',
+    ]) {
+      if (incoming[field] == null && existing[field] != null) merged[field] = existing[field];
+    }
+    if ((statusRank[existing.outcome_status] || 0) > (statusRank[incoming.outcome_status] || 0)) {
+      merged.outcome_status = existing.outcome_status;
+      merged.completed_at = existing.completed_at || incoming.completed_at;
+    }
+    byId.set(incoming.id, merged);
+  });
+
+  return Array.from(byId.values()).sort((left, right) => {
+    const leftTime = left.started_at ? Date.parse(left.started_at) : 0;
+    const rightTime = right.started_at ? Date.parse(right.started_at) : 0;
+    if (leftTime !== rightTime) return leftTime - rightTime;
+    return String(left.id).localeCompare(String(right.id));
+  });
+}
+
 export function findLiveTurnId(threads, threadId) {
   const thread = (Array.isArray(threads) ? threads : [])
     .find((candidate) => candidate?.id === threadId);
@@ -760,6 +834,8 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
   const activeThreadId = useWorkspaceStore(state => state.activeThreadId);
   const activeThread = useWorkspaceStore(state => state.threads.find(t => t.id === activeThreadId));
   const updateThreadState = useWorkspaceStore(state => state.updateThreadState);
+  const currentWorkspaceId = useWorkspaceStore(state => state.currentWorkspace?.id);
+  const conversationsLoadedForWorkspace = useWorkspaceStore(state => state.conversationsLoadedForWorkspace);
   
   const messages = (activeThread?.messages?.length > 0) ? activeThread.messages : [WELCOME_MESSAGE];
   const activity = activeThread?.activity || [];
@@ -775,6 +851,8 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
   const regularStreamsRef = useRef(new Map());
   const activeStreamThreadIdRef = useRef(null);
   const activeStreamTurnIdRef = useRef(null);
+  const activityHistoryRequestsRef = useRef(new Map());
+  const activityHistoryLoadsRef = useRef(new Map());
 
   useEffect(() => {
     setSendError(null);
@@ -795,7 +873,7 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
     updateThreadState(targetThreadId, { messages: nextMsgs });
   }, [workspaceId, updateThreadState]);
 
-  const updateThreadActivity = useCallback((targetThreadId, updater) => {
+  const updateThreadActivity = useCallback((targetThreadId, updater, options = {}) => {
     if (!targetThreadId) return;
     const currentActivity = useWorkspaceStore.getState().threads.find(t => t.id === targetThreadId)?.activity || [];
     const nextActivity = typeof updater === 'function' ? updater(currentActivity) : updater;
@@ -819,6 +897,11 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
       }
       return (left.sequence ?? 0) - (right.sequence ?? 0);
     });
+    if (options.deriveStatus === false) {
+      updateThreadState(targetThreadId, { activity: safeActivity });
+      return;
+    }
+
     const currentTurns = useWorkspaceStore.getState().threads.find(t => t.id === targetThreadId)?.turns || [];
     const turnsById = new Map(hydrateWorkspaceTurns(currentTurns).map((turn) => [turn.id, turn]));
     safeActivity.forEach((item) => {
@@ -867,6 +950,167 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
       ...(analysisStatus ? { analysisStatus } : {}),
     });
   }, [updateThreadState]);
+
+  const fetchActivityHistoryPage = useCallback((targetThreadId, cursor = null) => {
+    if (!workspaceId || !targetThreadId) return Promise.resolve(false);
+    const requestKey = `${workspaceId}:${targetThreadId}`;
+    const pending = activityHistoryRequestsRef.current.get(requestKey);
+    if (pending) return pending;
+
+    const query = [];
+    if (targetThreadId !== 'default') query.push(`conversation_id=${encodeURIComponent(targetThreadId)}`);
+    if (cursor) query.push(`cursor=${encodeURIComponent(cursor)}`);
+    const url = `${apiBase}/workspace/${workspaceId}/activity${query.length ? `?${query.join('&')}` : ''}`;
+    const state = useWorkspaceStore.getState();
+    if (!state.threads.some((thread) => thread.id === targetThreadId)) return Promise.resolve(false);
+    if (state.currentWorkspace?.id && state.currentWorkspace.id !== workspaceId) return Promise.resolve(false);
+    if (state.conversationsLoadedForWorkspace && state.conversationsLoadedForWorkspace !== workspaceId) {
+      return Promise.resolve(false);
+    }
+
+    updateThreadState(targetThreadId, {
+      activityHistoryWorkspaceId: workspaceId,
+      activityHistoryStatus: 'loading',
+      activityHistoryError: null,
+    });
+
+    let request;
+    request = (async () => {
+      try {
+        const response = await fetch(url);
+        if (!response?.ok) {
+          const error = new Error(`Activity history request failed: HTTP ${response?.status || 'unknown'}`);
+          error.status = response?.status;
+          throw error;
+        }
+        const page = await response.json();
+        if (!page || !Array.isArray(page.activity) || !Array.isArray(page.turns)) {
+          throw new Error('Activity history response has an invalid shape.');
+        }
+
+        const hasMore = typeof page.has_more === 'boolean' ? page.has_more : null;
+        const nextCursor = typeof page.next_cursor === 'string' && page.next_cursor
+          ? page.next_cursor
+          : null;
+        if (hasMore === true && (!nextCursor || nextCursor === cursor)) {
+          const error = new Error('Activity history cursor did not advance.');
+          error.cursorInvalid = true;
+          throw error;
+        }
+
+        updateThreadActivity(targetThreadId, (previous) => [...previous, ...page.activity], {
+          deriveStatus: false,
+        });
+        const currentThread = useWorkspaceStore.getState().threads
+          .find((thread) => thread.id === targetThreadId);
+        const mergedTurns = mergeWorkspaceTurns(currentThread?.turns, page.turns);
+        const mergedActivity = currentThread?.activity || [];
+        const waitingTurnIds = new Set(mergedTurns
+          .filter((turn) => isRootTrajectory(turn)
+            && ['awaiting_input', 'waiting_for_input'].includes(turn.outcome_status))
+          .map((turn) => turn.id));
+        const latestCheckpoint = [...mergedActivity].reverse().find((item) => (
+          isRootTrajectory(item)
+          && item.event_type === 'checkpoint'
+          && item.status === 'awaiting_input'
+          && waitingTurnIds.has(item.turn_id)
+        ));
+        const checkpointData = latestCheckpoint?.metadata?.checkpoint_id
+          ? {
+              checkpoint_id: latestCheckpoint.metadata.checkpoint_id,
+              turn_id: latestCheckpoint.turn_id,
+              pergunta: latestCheckpoint.summary,
+              opcoes: latestCheckpoint.metadata.options || [],
+            }
+          : null;
+        const canRestoreCheckpoint = Boolean(checkpointData) && hasMore !== true;
+        const latestTurn = mergedTurns.filter(isRootTrajectory).at(-1);
+        const hydratedAnalysisStatus = latestTurn?.outcome_status === 'completed'
+          ? 'concluido'
+          : latestTurn?.outcome_status === 'stopped' || latestTurn?.outcome_status === 'cancelled'
+            ? 'parado'
+            : latestTurn?.outcome_status === 'failed'
+              ? 'erro'
+              : latestTurn?.outcome_status === 'running'
+                ? 'analisando'
+                : null;
+
+        updateThreadState(targetThreadId, {
+          turns: mergedTurns,
+          activityHistoryWorkspaceId: workspaceId,
+          activityHistoryCursor: hasMore ? nextCursor : null,
+          activityHistoryHasMore: hasMore,
+          activityHistoryStatus: hasMore === null ? 'unsupported' : 'ready',
+          activityHistoryError: hasMore === null
+            ? 'O servidor não informou se há continuação; o histórico pode estar incompleto.'
+            : null,
+          activityHistoryRestartRequired: false,
+          ...(canRestoreCheckpoint
+            ? { checkpointData, analysisStatus: 'checkpoint' }
+            : hasMore === false
+              ? {
+                  checkpointData: null,
+                  ...(hydratedAnalysisStatus ? { analysisStatus: hydratedAnalysisStatus } : {}),
+                }
+              : {}),
+        });
+        return true;
+      } catch (error) {
+        const restartRequired = Boolean(cursor && (error?.status === 400 || error?.cursorInvalid));
+        updateThreadState(targetThreadId, {
+          activityHistoryWorkspaceId: workspaceId,
+          activityHistoryStatus: 'error',
+          activityHistoryError: restartRequired
+            ? 'O cursor de continuação foi rejeitado. Reinicie a continuação para tentar novamente.'
+            : 'Não foi possível carregar a continuação do histórico. A atividade já exibida foi preservada.',
+          ...(restartRequired
+            ? {
+                activityHistoryCursor: null,
+                activityHistoryHasMore: true,
+                activityHistoryRestartRequired: true,
+              }
+            : {}),
+        });
+        console.warn('Aviso ao carregar histórico de atividade do workspace:', error);
+        return false;
+      } finally {
+        if (activityHistoryRequestsRef.current.get(requestKey) === request) {
+          activityHistoryRequestsRef.current.delete(requestKey);
+        }
+      }
+    })();
+    activityHistoryRequestsRef.current.set(requestKey, request);
+    return request;
+  }, [apiBase, updateThreadActivity, updateThreadState, workspaceId]);
+
+  const loadActivityHistory = useCallback((targetThreadId, initialCursor = null) => {
+    if (!workspaceId || !targetThreadId) return Promise.resolve(false);
+    const requestKey = `${workspaceId}:${targetThreadId}`;
+    const pending = activityHistoryLoadsRef.current.get(requestKey);
+    if (pending) return pending;
+
+    let load;
+    load = fetchActivityHistoryPage(targetThreadId, initialCursor).finally(() => {
+      if (activityHistoryLoadsRef.current.get(requestKey) === load) {
+        activityHistoryLoadsRef.current.delete(requestKey);
+      }
+    });
+    activityHistoryLoadsRef.current.set(requestKey, load);
+    return load;
+  }, [fetchActivityHistoryPage, workspaceId]);
+
+  const loadMoreActivity = useCallback(() => {
+    const state = useWorkspaceStore.getState();
+    const targetThreadId = state.activeThreadId;
+    const thread = state.threads.find((item) => item.id === targetThreadId);
+    if (!thread || (thread.activityHistoryHasMore !== true && thread.activityHistoryStatus !== 'error')) {
+      return Promise.resolve(false);
+    }
+    const cursor = thread.activityHistoryRestartRequired
+      ? null
+      : thread.activityHistoryCursor || null;
+    return loadActivityHistory(targetThreadId, cursor);
+  }, [loadActivityHistory]);
 
   const appendLiveActivity = useCallback((targetThreadId, eventType, data, index = 0) => {
     const item = projectLiveTurnActivity(eventType, data, index);
@@ -1202,77 +1446,23 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
   }, [workspaceId, apiBase, activeThreadId, updateThreadState]);
 
   // Activity is a separate durable projection from AGY conversation history.
-  // Hydrate it independently so it can be replayed in the UI without ever
-  // being sent back to the agent as model context.
+  // Follow every advertised cursor before treating the projection as complete.
   useEffect(() => {
     if (!workspaceId || !activeThreadId) return;
+    const selectedThread = useWorkspaceStore.getState().threads
+      .find((thread) => thread.id === activeThreadId);
+    if (!selectedThread) return;
 
-    let isMounted = true;
-    let response;
-    try {
-        const activityQuery = activeThreadId === 'default'
-          ? ''
-          : `?conversation_id=${encodeURIComponent(activeThreadId)}`;
-        response = fetch(
-          `${apiBase}/workspace/${workspaceId}/activity${activityQuery}`
-        );
-    } catch (err) {
-      console.warn('Aviso ao carregar atividade do workspace:', err);
-      return () => { isMounted = false; };
-    }
-    Promise.resolve(response)
-      .then((res) => {
-        if (!res?.ok) return null;
-        return res.json();
-      })
-      .then((data) => {
-        if (!isMounted || !data || !Array.isArray(data.activity)) return;
-        const hydrated = hydrateWorkspaceTurnActivity(data.activity);
-        const hydratedTurns = hydrateWorkspaceTurns(data.turns);
-        const waitingTurnIds = new Set(hydratedTurns
-          .filter((turn) => isRootTrajectory(turn) && ['awaiting_input', 'waiting_for_input'].includes(turn.outcome_status))
-          .map((turn) => turn.id));
-        const latestCheckpoint = [...hydrated.activity].reverse().find(
-          (item) => isRootTrajectory(item) && item.event_type === 'checkpoint' && item.status === 'awaiting_input'
-            && waitingTurnIds.has(item.turn_id)
-        );
-        const checkpointData = latestCheckpoint?.metadata?.checkpoint_id
-          ? {
-              checkpoint_id: latestCheckpoint.metadata.checkpoint_id,
-              turn_id: latestCheckpoint.turn_id,
-              pergunta: latestCheckpoint.summary,
-              opcoes: latestCheckpoint.metadata.options || [],
-            }
-          : null;
-        const latestTurn = hydratedTurns.filter(isRootTrajectory).at(-1);
-        const hydratedAnalysisStatus = latestTurn?.outcome_status === 'completed'
-          ? 'concluido'
-          : latestTurn?.outcome_status === 'stopped' || latestTurn?.outcome_status === 'cancelled'
-            ? 'parado'
-            : latestTurn?.outcome_status === 'failed'
-              ? 'erro'
-              : latestTurn?.outcome_status === 'running'
-                ? 'analisando'
-                : null;
-        updateThreadState(activeThreadId, {
-          ...hydrated,
-          turns: hydratedTurns,
-          ...(checkpointData
-            ? { checkpointData, analysisStatus: 'checkpoint' }
-            : {
-                checkpointData: null,
-                ...(hydratedAnalysisStatus ? { analysisStatus: hydratedAnalysisStatus } : {}),
-              }),
-        });
-      })
-      .catch((err) => {
-        console.warn('Aviso ao carregar atividade do workspace:', err);
-      });
+    const sameWorkspace = selectedThread.activityHistoryWorkspaceId === workspaceId;
+    const status = sameWorkspace ? selectedThread.activityHistoryStatus : null;
+    const requestKey = `${workspaceId}:${activeThreadId}`;
+    if (sameWorkspace && status === 'ready' && selectedThread.activityHistoryHasMore === true) return;
+    if (sameWorkspace && status === 'loading'
+      && activityHistoryLoadsRef.current.has(requestKey)) return;
 
-    return () => {
-      isMounted = false;
-    };
-  }, [workspaceId, apiBase, activeThreadId, updateThreadState]);
+    const cursor = sameWorkspace ? selectedThread.activityHistoryCursor || null : null;
+    void loadActivityHistory(activeThreadId, cursor);
+  }, [workspaceId, activeThreadId, currentWorkspaceId, conversationsLoadedForWorkspace, loadActivityHistory]);
 
   const resumeCheckpoint = useCallback(
     async (checkpointId, userChoice, checkpointContext = {}) => {
@@ -1941,6 +2131,11 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
     messages,
     activity,
     turns,
+    activityHistoryHasMore: activeThread?.activityHistoryHasMore ?? null,
+    activityHistoryStatus: activeThread?.activityHistoryStatus || 'idle',
+    activityHistoryLoading: activeThread?.activityHistoryStatus === 'loading',
+    activityHistoryError: activeThread?.activityHistoryError || null,
+    loadMoreActivity,
     activeCheckpoint,
     sdkConversationId,
     activeTurn,

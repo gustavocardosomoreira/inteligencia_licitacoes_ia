@@ -2587,6 +2587,7 @@ def get_workspace_activity(
     turn_id: Optional[str] = Query(default=None),
     conversation_id: Optional[str] = Query(default=None),
     limit: int = Query(default=500, ge=1, le=1000),
+    cursor: Optional[str] = Query(default=None, max_length=4096),
     db: Session = Depends(get_db),
     context: ExecutionContext = Depends(get_execution_context),
     workspace_cases: WorkspaceLifecycleCases = Depends(get_workspace_cases),
@@ -2612,23 +2613,23 @@ def get_workspace_activity(
         raise HTTPException(status_code=404, detail="Conversa não encontrada")
     resolved_conversation_id = conversation.id if conversation is not None else conversation_id
     activity_service = TurnActivityService(db)
-    rows = activity_service.list_activity(
-        workspace_id,
-        turn_id=turn_id,
-        conversation_id=resolved_conversation_id,
-        limit=limit,
-    )
-    turns = activity_service.list_turns(
-        workspace_id,
-        turn_id=turn_id,
-        conversation_id=resolved_conversation_id,
-        limit=limit,
-    )
+    try:
+        page = activity_service.list_history_page(
+            workspace_id,
+            turn_id=turn_id,
+            conversation_id=resolved_conversation_id,
+            limit=limit,
+            cursor=cursor,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Cursor de histórico inválido") from exc
     return {
         "conversation_id": resolved_conversation_id or ws.sdk_conversation_id,
         "turn_id": turn_id,
-        "turns": [serialize_turn(turn) for turn in turns],
-        "activity": [serialize_activity(row) for row in rows],
+        "turns": [serialize_turn(turn) for turn in page["turns"]],
+        "activity": [serialize_activity(row) for row in page["activity"]],
+        "has_more": page["has_more"],
+        "next_cursor": page["next_cursor"],
     }
 
 @router.get("/{workspace_id}/chat", summary="Obter histórico de mensagens e sdk_conversation_id do chat do workspace")

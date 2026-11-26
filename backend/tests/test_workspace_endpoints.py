@@ -35,6 +35,7 @@ from app.db.workspace_models import (
     WorkspaceConversation,
     WorkspaceConversationLease,
     WorkspaceTurn,
+    WorkspaceTurnActivity,
     WorkspaceTurnSteering,
 )
 from app.investigation.persistence import WorkspaceInvestigation
@@ -445,6 +446,266 @@ def test_get_workspace_activity_returns_only_safe_ordered_projection(client, db_
     assert all("trajectory_id" not in item for item in payload["activity"])
     assert "secret" not in response.text
     assert "arguments" not in response.text
+
+
+def test_workspace_activity_cursor_pages_turns_and_activity_without_duplicates(client, db_session):
+    workspace_id = client.post("/api/workspace", json={
+        "descricao_necessidade": "Histórico longo",
+        "criterios": {"objeto": "histórico"},
+        "max_pncp_results": 10,
+    }).json()["id"]
+    conversation_id = client.post(
+        f"/api/workspace/{workspace_id}/conversations",
+        json={"title": "Histórico longo"},
+    ).json()["id"]
+    service = TurnActivityService(db_session)
+
+    for index in range(5):
+        turn_id = service.start_turn(workspace_id, conversation_id=conversation_id)
+        service.record_event(
+            workspace_id,
+            turn_id,
+            AgentEvent(AgentEventType.TOOL_CALL, {"tool_name": f"tool_{index}"}),
+            conversation_id=conversation_id,
+        )
+        service.finish_turn(workspace_id, turn_id, conversation_id=conversation_id)
+
+    expected_turn_ids = [row.id for row in db_session.query(WorkspaceTurn)
+        .filter_by(workspace_id=workspace_id, conversation_id=conversation_id)
+        .order_by(WorkspaceTurn.started_at.asc(), WorkspaceTurn.id.asc()).all()]
+    expected_activity_ids = [row.id for row in db_session.query(WorkspaceTurnActivity)
+        .filter_by(workspace_id=workspace_id, conversation_id=conversation_id)
+        .order_by(
+            WorkspaceTurnActivity.created_at.asc(),
+            WorkspaceTurnActivity.sequence.asc(),
+            WorkspaceTurnActivity.id.asc(),
+        ).all()]
+
+    turns = []
+    activities = []
+    cursors = set()
+    params = {"conversation_id": conversation_id, "limit": 2}
+    while True:
+        response = client.get(f"/api/workspace/{workspace_id}/activity", params=params)
+        assert response.status_code == 200
+        page = response.json()
+        turns.extend(row["id"] for row in page["turns"])
+        activities.extend(row["id"] for row in page["activity"])
+        if not page["has_more"]:
+            assert page["next_cursor"] is None
+            break
+        cursor = page["next_cursor"]
+        assert isinstance(cursor, str) and cursor
+        assert workspace_id not in cursor
+        assert cursor not in cursors
+        cursors.add(cursor)
+        params["cursor"] = cursor
+
+    assert turns == expected_turn_ids
+    assert activities == expected_activity_ids
+    assert len(turns) == len(set(turns))
+    assert len(activities) == len(set(activities))
+    assert len(cursors) == 2
+
+
+def test_workspace_activity_cursor_pages_one_turn_by_sequence_and_binds_turn_filter(client, db_session):
+    workspace_id = client.post("/api/workspace", json={
+        "descricao_necessidade": "Histórico de um turno",
+        "criterios": {"objeto": "histórico"},
+        "max_pncp_results": 10,
+    }).json()["id"]
+    conversation_id = client.post(
+        f"/api/workspace/{workspace_id}/conversations",
+        json={"title": "Turno longo"},
+    ).json()["id"]
+    service = TurnActivityService(db_session)
+    turn_id = service.start_turn(workspace_id, conversation_id=conversation_id)
+    for index in range(5):
+        service.record_event(
+            workspace_id,
+            turn_id,
+            AgentEvent(AgentEventType.TOOL_CALL, {"tool_name": f"tool_{index}"}),
+            conversation_id=conversation_id,
+        )
+    service.finish_turn(workspace_id, turn_id, conversation_id=conversation_id)
+
+    other_turn_id = service.start_turn(workspace_id, conversation_id=conversation_id)
+    service.record_event(
+        workspace_id,
+        other_turn_id,
+        AgentEvent(AgentEventType.MESSAGE, {"text": "Outro turno"}),
+        conversation_id=conversation_id,
+    )
+    service.finish_turn(workspace_id, other_turn_id, conversation_id=conversation_id)
+
+    expected_ids = [row.id for row in db_session.query(WorkspaceTurnActivity)
+        .filter_by(workspace_id=workspace_id, turn_id=turn_id)
+        .order_by(WorkspaceTurnActivity.sequence.asc(), WorkspaceTurnActivity.id.asc()).all()]
+    activity_ids = []
+    params = {"turn_id": turn_id, "conversation_id": conversation_id, "limit": 2}
+    page_number = 0
+    while True:
+        response = client.get(f"/api/workspace/{workspace_id}/activity", params=params)
+        assert response.status_code == 200
+        page = response.json()
+        activity_ids.extend(item["id"] for item in page["activity"])
+        if page_number == 0:
+            assert [item["id"] for item in page["turns"]] == [turn_id]
+        else:
+            assert page["turns"] == []
+        if not page["has_more"]:
+            assert page["next_cursor"] is None
+            break
+        params["cursor"] = page["next_cursor"]
+        page_number += 1
+
+    assert activity_ids == expected_ids
+    assert len(activity_ids) == len(set(activity_ids))
+    assert page_number == 2
+
+    rejected = client.get(
+        f"/api/workspace/{workspace_id}/activity",
+        params={
+            "turn_id": other_turn_id,
+            "conversation_id": conversation_id,
+            "limit": 2,
+            "cursor": params["cursor"],
+        },
+    )
+    assert rejected.status_code == 400
+
+
+def test_workspace_activity_cursor_keeps_advancing_turns_after_activity_is_exhausted(client, db_session):
+    workspace_id = client.post("/api/workspace", json={
+        "descricao_necessidade": "Turnos sem atividade",
+        "criterios": {"objeto": "histórico"},
+        "max_pncp_results": 10,
+    }).json()["id"]
+    conversation_id = client.post(
+        f"/api/workspace/{workspace_id}/conversations",
+        json={"title": "Histórico misto"},
+    ).json()["id"]
+    service = TurnActivityService(db_session)
+    for index in range(5):
+        turn_id = service.start_turn(workspace_id, conversation_id=conversation_id)
+        if index < 2:
+            service.record_event(
+                workspace_id,
+                turn_id,
+                AgentEvent(AgentEventType.MESSAGE, {"text": f"Resposta {index}"}),
+                conversation_id=conversation_id,
+            )
+        service.finish_turn(workspace_id, turn_id, conversation_id=conversation_id)
+
+    expected_turn_ids = [row.id for row in db_session.query(WorkspaceTurn)
+        .filter_by(workspace_id=workspace_id, conversation_id=conversation_id)
+        .order_by(WorkspaceTurn.started_at.asc(), WorkspaceTurn.id.asc()).all()]
+    expected_activity_ids = [row.id for row in db_session.query(WorkspaceTurnActivity)
+        .filter_by(workspace_id=workspace_id, conversation_id=conversation_id)
+        .order_by(
+            WorkspaceTurnActivity.created_at.asc(),
+            WorkspaceTurnActivity.sequence.asc(),
+            WorkspaceTurnActivity.id.asc(),
+        ).all()]
+    turn_ids = []
+    activity_ids = []
+    params = {"conversation_id": conversation_id, "limit": 1}
+    while True:
+        response = client.get(f"/api/workspace/{workspace_id}/activity", params=params)
+        assert response.status_code == 200
+        page = response.json()
+        turn_ids.extend(item["id"] for item in page["turns"])
+        activity_ids.extend(item["id"] for item in page["activity"])
+        if not page["has_more"]:
+            assert page["next_cursor"] is None
+            break
+        params["cursor"] = page["next_cursor"]
+
+    assert turn_ids == expected_turn_ids
+    assert activity_ids == expected_activity_ids
+
+
+def test_workspace_activity_rejects_cursor_from_another_conversation(client, db_session):
+    workspace_id = client.post("/api/workspace", json={
+        "descricao_necessidade": "Cursor vinculado",
+        "criterios": {"objeto": "cursor"},
+        "max_pncp_results": 10,
+    }).json()["id"]
+    conversations = [client.post(
+        f"/api/workspace/{workspace_id}/conversations",
+        json={"title": f"Conversa {index}"},
+    ).json()["id"] for index in range(2)]
+    service = TurnActivityService(db_session)
+    for conversation_id in conversations:
+        for _ in range(2):
+            turn_id = service.start_turn(workspace_id, conversation_id=conversation_id)
+            service.record_event(
+                workspace_id,
+                turn_id,
+                AgentEvent(AgentEventType.MESSAGE, {"text": "Resposta"}),
+                conversation_id=conversation_id,
+            )
+            service.finish_turn(workspace_id, turn_id, conversation_id=conversation_id)
+
+    first_page = client.get(
+        f"/api/workspace/{workspace_id}/activity",
+        params={"conversation_id": conversations[0], "limit": 1},
+    ).json()
+    assert first_page["has_more"] is True
+
+    response = client.get(
+        f"/api/workspace/{workspace_id}/activity",
+        params={"conversation_id": conversations[1], "limit": 1, "cursor": first_page["next_cursor"]},
+    )
+
+    assert response.status_code == 400
+
+
+def test_workspace_activity_includes_legacy_rows_scoped_through_their_turn(client, db_session):
+    workspace_id = client.post("/api/workspace", json={
+        "descricao_necessidade": "Atividade legada",
+        "criterios": {"objeto": "atividade"},
+        "max_pncp_results": 10,
+    }).json()["id"]
+    conversation_id = client.post(
+        f"/api/workspace/{workspace_id}/conversations",
+        json={"title": "Conversa legada"},
+    ).json()["id"]
+    service = TurnActivityService(db_session)
+    turn_id = service.start_turn(workspace_id, conversation_id=conversation_id)
+    row = service.record_event(
+        workspace_id,
+        turn_id,
+        AgentEvent(AgentEventType.MESSAGE, {"text": "Resposta legada"}),
+        conversation_id=conversation_id,
+    )
+    row.conversation_id = None
+    db_session.commit()
+
+    response = client.get(
+        f"/api/workspace/{workspace_id}/activity",
+        params={"conversation_id": conversation_id},
+    )
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert [item["id"] for item in payload["activity"]] == [row.id]
+    assert payload["activity"][0]["conversation_id"] == conversation_id
+
+
+def test_workspace_activity_rejects_invalid_cursor_without_returning_a_partial_page(client):
+    workspace_id = client.post("/api/workspace", json={
+        "descricao_necessidade": "Cursor inválido",
+        "criterios": {"objeto": "cursor inválido"},
+        "max_pncp_results": 10,
+    }).json()["id"]
+
+    response = client.get(
+        f"/api/workspace/{workspace_id}/activity",
+        params={"cursor": "cursor-corrompido"},
+    )
+
+    assert response.status_code == 400
 
 
 def test_workspace_chat_not_found(client):

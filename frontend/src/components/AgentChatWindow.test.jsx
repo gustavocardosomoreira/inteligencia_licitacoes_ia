@@ -23,6 +23,11 @@ const mockAdapterData = {
   ],
   turns: [],
   thoughts: [],
+  activityHistoryHasMore: null,
+  activityHistoryStatus: 'idle',
+  activityHistoryLoading: false,
+  activityHistoryError: null,
+  loadMoreActivity: vi.fn(),
   isRunning: false,
   activeStreamTurnId: null,
 };
@@ -66,6 +71,11 @@ describe('AgentChatWindow Component (Ticket 1 / Issue #77 Comprehensive QA Suite
   beforeEach(() => {
     mockOnNewMessage.mockClear();
     mockAdapterData.resumeCheckpoint = undefined;
+    mockAdapterData.activityHistoryHasMore = null;
+    mockAdapterData.activityHistoryStatus = 'idle';
+    mockAdapterData.activityHistoryLoading = false;
+    mockAdapterData.activityHistoryError = null;
+    mockAdapterData.loadMoreActivity.mockClear();
     mockAdapterState.activity = null;
     mockAdapterState.turns = null;
     window.innerWidth = 1024;
@@ -106,6 +116,31 @@ describe('AgentChatWindow Component (Ticket 1 / Issue #77 Comprehensive QA Suite
     expect(screen.getByText('Conversa Principal')).toBeDefined();
     expect(screen.getByText('Cascavel/PR')).toBeDefined();
     expect(screen.getByText('R$ 685.000')).toBeDefined();
+  });
+
+  it('shows pending activity continuation and retries without hiding loaded history', () => {
+    mockAdapterData.activityHistoryHasMore = true;
+    mockAdapterData.activityHistoryStatus = 'error';
+    mockAdapterData.activityHistoryError = 'Não foi possível carregar a continuação do histórico. A atividade já exibida foi preservada.';
+
+    render(<AgentChatWindow isOpen={true} />);
+    fireEvent.click(screen.getByTestId('resting-chat-pill'));
+
+    expect(screen.getByTestId('activity-history-error').textContent).toContain('atividade já exibida foi preservada');
+    fireEvent.click(screen.getByTestId('activity-history-retry'));
+    expect(mockAdapterData.loadMoreActivity).toHaveBeenCalledTimes(1);
+  });
+
+  it('offers an explicit continuation when the loaded activity page has a cursor', () => {
+    mockAdapterData.activityHistoryHasMore = true;
+    mockAdapterData.activityHistoryStatus = 'ready';
+
+    render(<AgentChatWindow isOpen={true} />);
+    fireEvent.click(screen.getByTestId('resting-chat-pill'));
+
+    expect(screen.getByText('Há mais atividade registrada para esta conversa.')).toBeDefined();
+    fireEvent.click(screen.getByText('Carregar mais atividade'));
+    expect(mockAdapterData.loadMoreActivity).toHaveBeenCalledTimes(1);
   });
 
   it('consumes a Deep Analysis UI intent through the ordinary Maestro message path', async () => {

@@ -222,6 +222,67 @@ describe('assistant-ui activity projection', () => {
     ]);
     expect(projected[0].content[1].parentId).toBe('maestro-trajectory:public-child');
   });
+
+  it('keeps orphan activity visible without inventing a parent trajectory', () => {
+    const { activity } = hydrateWorkspaceTurnActivity([{
+      id: 77,
+      turn_id: 'orphan-turn',
+      event_type: 'tool',
+      status: 'completed',
+      summary: 'Ferramenta registrada sem pai confiável.',
+      metadata: { tool_name: 'buscar_pncp' },
+      trajectory_kind: 'child',
+      trajectory_attribution: 'unverified',
+    }]);
+
+    const projected = projectAssistantRuntimeMessages([], activity, [
+      { id: 'orphan-turn', trajectory_kind: 'child', outcome_status: 'completed' },
+    ]);
+
+    expect(projected).toHaveLength(1);
+    expect(projected[0].id).toBe('activity-only:orphan-turn');
+    expect(projected[0].content[0]).toMatchObject({
+      type: 'tool-call',
+      toolName: 'buscar_pncp',
+      result: 'buscar_pncp concluída.',
+    });
+    expect(projected[0].content[0]).not.toHaveProperty('parentId');
+  });
+
+  it('positions orphan activity by its durable turn chronology', () => {
+    const messages = [
+      { id: 'user-turn-1', role: 'user', turn_id: 'turn-1', content: 'Primeira pergunta.' },
+      assistant('turn-1'),
+      { id: 'user-turn-3', role: 'user', turn_id: 'turn-3', content: 'Terceira pergunta.' },
+      assistant('turn-3'),
+    ];
+    const { activity } = hydrateWorkspaceTurnActivity([{
+      id: 78,
+      turn_id: 'orphan-turn',
+      event_type: 'tool',
+      status: 'completed',
+      summary: 'Atividade sem mensagem de resposta.',
+      metadata: { tool_name: 'buscar_pncp' },
+      trajectory_kind: 'child',
+      trajectory_attribution: 'unverified',
+      created_at: '2026-11-25T10:01:10Z',
+    }]);
+
+    const projected = projectAssistantRuntimeMessages(messages, activity, [
+      { id: 'turn-1', started_at: '2026-11-25T10:00:00Z', outcome_status: 'completed' },
+      { id: 'orphan-turn', started_at: '2026-11-25T10:01:00Z', outcome_status: 'completed', trajectory_kind: 'child' },
+      { id: 'turn-3', started_at: '2026-11-25T10:02:00Z', outcome_status: 'completed' },
+    ]);
+
+    expect(projected.map((message) => message.id)).toEqual([
+      'user-turn-1',
+      'assistant-turn-1',
+      'activity-only:orphan-turn',
+      'user-turn-3',
+      'assistant-turn-3',
+    ]);
+    expect(projected[2].content[0]).not.toHaveProperty('parentId');
+  });
 });
 
 describe('extractUserText - content serialization (regression: [object Object] bug)', () => {
@@ -917,6 +978,367 @@ describe('MaestroRuntimeAdapter - provider-visible reasoning stream', () => {
       message: '@candidate-61 [Ata ARP 61/2026] compare os documentos',
       candidate_ids: [61],
     });
+  });
+});
+
+describe('Maestro activity history pagination', () => {
+  const workspaceId = 'ws-activity-history';
+  const conversationId = 'conversation-activity-history';
+
+  const firstPage = {
+    activity: [{
+      id: 1,
+      turn_id: 'turn-1',
+      sequence: 1,
+      step_id: 'tool:one',
+      event_type: 'tool',
+      status: 'started',
+      summary: 'Primeira atividade.',
+      metadata: { tool_name: 'buscar_pncp' },
+      created_at: '2026-11-25T10:00:00Z',
+    }],
+    turns: [{
+      id: 'turn-1',
+      conversation_id: conversationId,
+      started_at: '2026-11-25T10:00:00Z',
+      outcome_status: 'running',
+    }],
+    has_more: true,
+    next_cursor: 'opaque-cursor-one',
+  };
+
+  const secondPage = {
+    activity: [
+      {
+        ...firstPage.activity[0],
+        status: 'completed',
+        summary: 'Primeira atividade concluída.',
+      },
+      {
+        id: 2,
+        turn_id: 'turn-2',
+        sequence: 1,
+        step_id: 'tool:two',
+        event_type: 'tool',
+        status: 'completed',
+        summary: 'Segunda atividade.',
+        metadata: { tool_name: 'ler_documento' },
+        created_at: '2026-11-25T10:01:00Z',
+      },
+    ],
+    turns: [
+      {
+        id: 'turn-1',
+        conversation_id: conversationId,
+        started_at: '2026-11-25T10:00:00Z',
+        completed_at: '2026-11-25T10:00:30Z',
+        outcome_status: 'completed',
+      },
+      {
+        id: 'turn-2',
+        conversation_id: conversationId,
+        started_at: '2026-11-25T10:01:00Z',
+        completed_at: '2026-11-25T10:01:30Z',
+        outcome_status: 'completed',
+      },
+    ],
+    has_more: false,
+    next_cursor: null,
+  };
+
+  beforeEach(() => {
+    useWorkspaceStore.setState({
+      currentWorkspace: { id: workspaceId },
+      conversationsLoadedForWorkspace: workspaceId,
+      activeThreadId: conversationId,
+      threads: [{
+        id: conversationId,
+        title: 'Histórico longo',
+        messages: [],
+        activity: [],
+        turns: [],
+        sdkConversationId: null,
+      }],
+    });
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    useWorkspaceStore.setState({
+      currentWorkspace: null,
+      conversationsLoadedForWorkspace: null,
+      activeThreadId: 'default',
+      threads: [{
+        id: 'default',
+        title: 'Conversa Principal',
+        messages: [],
+        activity: [],
+        turns: [],
+        sdkConversationId: null,
+      }],
+    });
+  });
+
+  it('continues explicitly with the opaque cursor and merges pages idempotently with live activity', async () => {
+    let releaseSecondPage;
+    let activityReads = 0;
+    global.fetch = vi.fn(async (url) => {
+      if (String(url).includes('/activity')) {
+        activityReads += 1;
+        if (activityReads === 1) {
+          return { ok: true, json: async () => firstPage };
+        }
+        expect(String(url)).toContain(`cursor=${firstPage.next_cursor}`);
+        return new Promise((resolve) => { releaseSecondPage = resolve; });
+      }
+      if (String(url).endsWith(`/conversations/${conversationId}/chat`)) {
+        return { ok: true, json: async () => ({ messages: [] }) };
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+
+    const { result, unmount } = renderHook(() => useMaestroRuntimeAdapter({
+      workspaceId,
+      apiBase: 'http://test-api',
+    }));
+
+    await waitFor(() => expect(result.current.activityHistoryStatus).toBe('ready'));
+    expect(result.current.activityHistoryHasMore).toBe(true);
+    expect(result.current.activity.map((item) => item.id)).toEqual(['1']);
+    expect(activityReads).toBe(1);
+
+    let continuation;
+    act(() => { continuation = result.current.loadMoreActivity(); });
+    await waitFor(() => expect(releaseSecondPage).toBeTypeOf('function'));
+
+    const liveActivity = projectLiveTurnActivity('pipeline_step', {
+      activity_id: 'live-activity',
+      turn_id: 'turn-live',
+      step: 'agent_run',
+      status: 'completed',
+      created_at: '2026-11-25T10:02:00Z',
+    });
+    act(() => {
+      const thread = useWorkspaceStore.getState().threads.find((item) => item.id === conversationId);
+      useWorkspaceStore.getState().updateThreadState(conversationId, {
+        activity: [...thread.activity, liveActivity],
+        turns: [...thread.turns, {
+          id: 'turn-live',
+          conversation_id: conversationId,
+          started_at: '2026-11-25T10:02:00Z',
+          completed_at: '2026-11-25T10:02:10Z',
+          outcome_status: 'completed',
+        }],
+      });
+    });
+
+    await act(async () => {
+      releaseSecondPage({ ok: true, json: async () => secondPage });
+      await continuation;
+    });
+
+    const thread = useWorkspaceStore.getState().threads.find((item) => item.id === conversationId);
+    expect(thread.activity.map((item) => item.id)).toEqual(['1', '2', 'live-activity']);
+    expect(thread.activity.filter((item) => item.id === '1')).toHaveLength(1);
+    expect(thread.activity.find((item) => item.id === '1').status).toBe('completed');
+    expect(thread.turns.map((turn) => turn.id)).toEqual(['turn-1', 'turn-2', 'turn-live']);
+    expect(thread.turns.find((turn) => turn.id === 'turn-1').outcome_status).toBe('completed');
+    expect(result.current.activityHistoryHasMore).toBe(false);
+    expect(result.current.activityHistoryStatus).toBe('ready');
+    expect(activityReads).toBe(2);
+    unmount();
+  });
+
+  it('preserves loaded history and retries the same cursor after a page failure', async () => {
+    let activityReads = 0;
+    global.fetch = vi.fn(async (url) => {
+      if (String(url).includes('/activity')) {
+        activityReads += 1;
+        if (activityReads === 1) return { ok: true, json: async () => firstPage };
+        if (activityReads === 2) return { ok: false, status: 503 };
+        return { ok: true, json: async () => secondPage };
+      }
+      if (String(url).endsWith(`/conversations/${conversationId}/chat`)) {
+        return { ok: true, json: async () => ({ messages: [] }) };
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+
+    const { result, unmount } = renderHook(() => useMaestroRuntimeAdapter({
+      workspaceId,
+      apiBase: 'http://test-api',
+    }));
+
+    await waitFor(() => expect(result.current.activityHistoryStatus).toBe('ready'));
+    expect(result.current.activityHistoryHasMore).toBe(true);
+    expect(activityReads).toBe(1);
+
+    await act(async () => { await result.current.loadMoreActivity(); });
+    expect(result.current.activityHistoryStatus).toBe('error');
+
+    expect(result.current.activity.map((item) => item.id)).toEqual(['1']);
+    expect(result.current.activityHistoryHasMore).toBe(true);
+    expect(result.current.activityHistoryStatus).toBe('error');
+    expect(result.current.activityHistoryError).toBeTruthy();
+
+    await act(async () => { await result.current.loadMoreActivity(); });
+
+    const thread = useWorkspaceStore.getState().threads.find((item) => item.id === conversationId);
+    expect(thread.activity.map((item) => item.id)).toEqual(['1', '2']);
+    expect(result.current.activityHistoryHasMore).toBe(false);
+    expect(result.current.activityHistoryStatus).toBe('ready');
+    expect(activityReads).toBe(3);
+    const cursorCalls = global.fetch.mock.calls
+      .filter(([url]) => String(url).includes('/activity'))
+      .slice(1)
+      .map(([url]) => String(url));
+    expect(cursorCalls.every((url) => url.includes(`cursor=${firstPage.next_cursor}`))).toBe(true);
+    unmount();
+  });
+
+  it('restarts from the first page after a rejected cursor without duplicating history', async () => {
+    let activityReads = 0;
+    global.fetch = vi.fn(async (url) => {
+      if (String(url).includes('/activity')) {
+        activityReads += 1;
+        if (activityReads === 1 || activityReads === 3) {
+          return { ok: true, json: async () => firstPage };
+        }
+        if (activityReads === 2) return { ok: false, status: 400 };
+        return { ok: true, json: async () => secondPage };
+      }
+      if (String(url).endsWith(`/conversations/${conversationId}/chat`)) {
+        return { ok: true, json: async () => ({ messages: [] }) };
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+
+    const { result, unmount } = renderHook(() => useMaestroRuntimeAdapter({
+      workspaceId,
+      apiBase: 'http://test-api',
+    }));
+
+    await waitFor(() => expect(result.current.activityHistoryStatus).toBe('ready'));
+    await act(async () => { await result.current.loadMoreActivity(); });
+    expect(result.current.activityHistoryStatus).toBe('error');
+    expect(result.current.activity.map((item) => item.id)).toEqual(['1']);
+    expect(useWorkspaceStore.getState().threads[0].activityHistoryRestartRequired).toBe(true);
+
+    await act(async () => { await result.current.loadMoreActivity(); });
+    expect(result.current.activityHistoryStatus).toBe('ready');
+    expect(result.current.activityHistoryHasMore).toBe(true);
+
+    await act(async () => { await result.current.loadMoreActivity(); });
+
+    const thread = useWorkspaceStore.getState().threads.find((item) => item.id === conversationId);
+    expect(thread.activity.map((item) => item.id)).toEqual(['1', '2']);
+    expect(thread.activity.filter((item) => item.id === '1')).toHaveLength(1);
+    expect(result.current.activityHistoryStatus).toBe('ready');
+    expect(activityReads).toBe(4);
+    const activityUrls = global.fetch.mock.calls
+      .filter(([url]) => String(url).includes('/activity'))
+      .map(([url]) => String(url));
+    expect(activityUrls[1]).toContain(`cursor=${firstPage.next_cursor}`);
+    expect(activityUrls[2]).not.toContain('cursor=');
+    expect(activityUrls[3]).toContain(`cursor=${firstPage.next_cursor}`);
+    unmount();
+  });
+
+  it('does not mark a legacy response complete when it omits pagination metadata', async () => {
+    global.fetch = vi.fn(async (url) => {
+      if (String(url).includes('/activity')) {
+        return { ok: true, json: async () => ({ activity: [], turns: [] }) };
+      }
+      if (String(url).endsWith(`/conversations/${conversationId}/chat`)) {
+        return { ok: true, json: async () => ({ messages: [] }) };
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+
+    const { result, unmount } = renderHook(() => useMaestroRuntimeAdapter({
+      workspaceId,
+      apiBase: 'http://test-api',
+    }));
+
+    await waitFor(() => expect(result.current.activityHistoryStatus).toBe('unsupported'));
+    expect(result.current.activityHistoryHasMore).toBeNull();
+    expect(result.current.activityHistoryError).toContain('histórico pode estar incompleto');
+    unmount();
+  });
+
+  it('restores the latest historical HITL checkpoint only after the final activity page', async () => {
+    const firstPageWithOldCheckpoint = {
+      activity: [{
+        id: 10,
+        turn_id: 'turn-old',
+        sequence: 1,
+        event_type: 'checkpoint',
+        status: 'awaiting_input',
+        summary: 'Pergunta antiga.',
+        metadata: { checkpoint_id: 'old-checkpoint' },
+        created_at: '2026-11-25T10:00:00Z',
+      }],
+      turns: [{
+        id: 'turn-old',
+        conversation_id: conversationId,
+        started_at: '2026-11-25T10:00:00Z',
+        outcome_status: 'waiting_for_input',
+      }],
+      has_more: true,
+      next_cursor: 'checkpoint-cursor',
+    };
+    const finalPageWithLatestCheckpoint = {
+      activity: [{
+        id: 11,
+        turn_id: 'turn-new',
+        sequence: 1,
+        event_type: 'checkpoint',
+        status: 'awaiting_input',
+        summary: 'Pergunta atual.',
+        metadata: { checkpoint_id: 'new-checkpoint' },
+        created_at: '2026-11-25T10:01:00Z',
+      }],
+      turns: [{
+        id: 'turn-new',
+        conversation_id: conversationId,
+        started_at: '2026-11-25T10:01:00Z',
+        outcome_status: 'waiting_for_input',
+      }],
+      has_more: false,
+      next_cursor: null,
+    };
+    let activityReads = 0;
+    global.fetch = vi.fn(async (url) => {
+      if (String(url).includes('/activity')) {
+        activityReads += 1;
+        return {
+          ok: true,
+          json: async () => activityReads === 1
+            ? firstPageWithOldCheckpoint
+            : finalPageWithLatestCheckpoint,
+        };
+      }
+      if (String(url).endsWith(`/conversations/${conversationId}/chat`)) {
+        return { ok: true, json: async () => ({ messages: [] }) };
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+
+    const { result, unmount } = renderHook(() => useMaestroRuntimeAdapter({
+      workspaceId,
+      apiBase: 'http://test-api',
+    }));
+
+    await waitFor(() => expect(result.current.activityHistoryStatus).toBe('ready'));
+    expect(result.current.activityHistoryHasMore).toBe(true);
+    expect(result.current.activeCheckpoint).toBeNull();
+
+    await act(async () => { await result.current.loadMoreActivity(); });
+
+    expect(result.current.activeCheckpoint?.checkpoint_id).toBe('new-checkpoint');
+    expect(useWorkspaceStore.getState().threads[0].analysisStatus).toBe('checkpoint');
+    expect(activityReads).toBe(2);
+    unmount();
   });
 });
 

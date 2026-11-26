@@ -7,14 +7,16 @@ does not serialize SDK event payloads.
 
 from __future__ import annotations
 
-import json
+import base64
+import binascii
 import hashlib
+import json
 import re
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Optional
 
-from sqlalchemy import func
+from sqlalchemy import and_, func, or_
 from sqlalchemy.orm import Session
 
 from app.db.workspace_models import (
@@ -41,6 +43,8 @@ _SAFE_RUNTIME_ERROR_MESSAGES = frozenset({
     "Sessão AGY não encontrada.",
     "A conversa salva do agente é inválida e não pode ser retomada.",
 })
+_HISTORY_CURSOR_VERSION = 1
+_HISTORY_CURSOR_MAX_LENGTH = 4_096
 _SAFE_ACTIVITY_EVENT_TYPES = frozenset({
     "turn", "reasoning", "tool", "progress", "checkpoint", "artifact", "message", "error",
     "steering",
@@ -454,6 +458,235 @@ class TurnActivityService:
         current = self.db.query(func.max(WorkspaceTurnActivity.sequence)).filter_by(turn_id=turn_id).scalar()
         return (int(current) if current is not None else -1) + 1
 
+    @staticmethod
+    def _cursor_datetime(value: Any) -> datetime:
+        if not isinstance(value, str) or not value:
+            raise ValueError("Cursor de histórico inválido")
+        try:
+            return datetime.fromisoformat(value)
+        except ValueError as exc:
+            raise ValueError("Cursor de histórico inválido") from exc
+
+    @classmethod
+    def _decode_history_cursor(
+        cls,
+        token: str,
+        *,
+        workspace_id: str,
+        conversation_id: Optional[str],
+        turn_id: Optional[str],
+    ) -> dict[str, Any]:
+        if not isinstance(token, str) or not token or len(token) > _HISTORY_CURSOR_MAX_LENGTH:
+            raise ValueError("Cursor de histórico inválido")
+        try:
+            padding = "=" * (-len(token) % 4)
+            payload = json.loads(base64.urlsafe_b64decode(token + padding).decode("utf-8"))
+        except (binascii.Error, UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
+            raise ValueError("Cursor de histórico inválido") from exc
+        if not isinstance(payload, dict) or (
+            payload.get("v") != _HISTORY_CURSOR_VERSION
+            or payload.get("workspace_id") != workspace_id
+            or payload.get("conversation_id") != conversation_id
+            or payload.get("turn_id") != turn_id
+        ):
+            raise ValueError("Cursor de histórico incompatível com a consulta")
+
+        activity = payload.get("activity")
+        if activity is not None:
+            if not isinstance(activity, dict) or not isinstance(activity.get("id"), int):
+                raise ValueError("Cursor de atividade inválido")
+            if turn_id:
+                if not isinstance(activity.get("sequence"), int):
+                    raise ValueError("Cursor de atividade inválido")
+            else:
+                activity = {
+                    **activity,
+                    "created_at": cls._cursor_datetime(activity.get("created_at")),
+                }
+                if not isinstance(activity.get("sequence"), int):
+                    raise ValueError("Cursor de atividade inválido")
+
+        turn = payload.get("turn")
+        if turn is not None:
+            if not isinstance(turn, dict) or not isinstance(turn.get("id"), str):
+                raise ValueError("Cursor de turno inválido")
+            turn = {**turn, "started_at": cls._cursor_datetime(turn.get("started_at"))}
+
+        return {"activity": activity, "turn": turn}
+
+    @staticmethod
+    def _encode_history_cursor(
+        *,
+        workspace_id: str,
+        conversation_id: Optional[str],
+        turn_id: Optional[str],
+        activity: Optional[dict[str, Any]],
+        turn: Optional[dict[str, Any]],
+    ) -> str:
+        activity_position = dict(activity) if activity is not None else None
+        if isinstance(activity_position, dict) and isinstance(activity_position.get("created_at"), datetime):
+            activity_position["created_at"] = activity_position["created_at"].isoformat()
+        turn_position = dict(turn) if turn is not None else None
+        if isinstance(turn_position, dict) and isinstance(turn_position.get("started_at"), datetime):
+            turn_position["started_at"] = turn_position["started_at"].isoformat()
+        payload = {
+            "v": _HISTORY_CURSOR_VERSION,
+            "workspace_id": workspace_id,
+            "conversation_id": conversation_id,
+            "turn_id": turn_id,
+            "activity": activity_position,
+            "turn": turn_position,
+        }
+        encoded = base64.urlsafe_b64encode(
+            json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8")
+        ).decode("ascii")
+        return encoded.rstrip("=")
+
+    def list_history_page(
+        self,
+        workspace_id: str,
+        *,
+        conversation_id: Optional[str] = None,
+        turn_id: Optional[str] = None,
+        limit: int = 500,
+        cursor: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """Read one stable keyset page of durable turns and safe activity.
+
+        The cursor is bound to its workspace and filters. Activity and turn
+        positions advance independently because their durable timelines have
+        different ordering keys.
+        """
+        safe_limit = max(1, min(int(limit), 1_000))
+        position = self._decode_history_cursor(
+            cursor,
+            workspace_id=workspace_id,
+            conversation_id=conversation_id,
+            turn_id=turn_id,
+        ) if cursor else {"activity": None, "turn": None}
+
+        activity_query = self.db.query(WorkspaceTurnActivity).outerjoin(
+            WorkspaceTurn,
+            WorkspaceTurn.id == WorkspaceTurnActivity.turn_id,
+        ).filter(WorkspaceTurnActivity.workspace_id == workspace_id)
+        if turn_id:
+            activity_query = activity_query.filter(WorkspaceTurnActivity.turn_id == turn_id)
+        if conversation_id:
+            # Older activity rows may lack their direct conversation link;
+            # the durable turn relation still provides an authoritative scope.
+            activity_query = activity_query.filter(or_(
+                WorkspaceTurnActivity.conversation_id == conversation_id,
+                and_(
+                    WorkspaceTurnActivity.conversation_id.is_(None),
+                    WorkspaceTurn.conversation_id == conversation_id,
+                ),
+            ))
+
+        activity_after = position["activity"]
+        if activity_after:
+            if turn_id:
+                activity_query = activity_query.filter(or_(
+                    WorkspaceTurnActivity.sequence > activity_after["sequence"],
+                    and_(
+                        WorkspaceTurnActivity.sequence == activity_after["sequence"],
+                        WorkspaceTurnActivity.id > activity_after["id"],
+                    ),
+                ))
+                activity_order = (
+                    WorkspaceTurnActivity.sequence.asc(),
+                    WorkspaceTurnActivity.id.asc(),
+                )
+            else:
+                activity_query = activity_query.filter(or_(
+                    WorkspaceTurnActivity.created_at > activity_after["created_at"],
+                    and_(
+                        WorkspaceTurnActivity.created_at == activity_after["created_at"],
+                        WorkspaceTurnActivity.sequence > activity_after["sequence"],
+                    ),
+                    and_(
+                        WorkspaceTurnActivity.created_at == activity_after["created_at"],
+                        WorkspaceTurnActivity.sequence == activity_after["sequence"],
+                        WorkspaceTurnActivity.id > activity_after["id"],
+                    ),
+                ))
+                activity_order = (
+                    WorkspaceTurnActivity.created_at.asc(),
+                    WorkspaceTurnActivity.sequence.asc(),
+                    WorkspaceTurnActivity.id.asc(),
+                )
+        elif turn_id:
+            activity_order = (
+                WorkspaceTurnActivity.sequence.asc(),
+                WorkspaceTurnActivity.id.asc(),
+            )
+        else:
+            activity_order = (
+                WorkspaceTurnActivity.created_at.asc(),
+                WorkspaceTurnActivity.sequence.asc(),
+                WorkspaceTurnActivity.id.asc(),
+            )
+
+        turn_query = self.db.query(WorkspaceTurn).filter_by(workspace_id=workspace_id)
+        if turn_id:
+            turn_query = turn_query.filter_by(id=turn_id)
+        if conversation_id:
+            turn_query = turn_query.filter_by(conversation_id=conversation_id)
+        turn_after = position["turn"]
+        if turn_after:
+            turn_query = turn_query.filter(or_(
+                WorkspaceTurn.started_at > turn_after["started_at"],
+                and_(
+                    WorkspaceTurn.started_at == turn_after["started_at"],
+                    WorkspaceTurn.id > turn_after["id"],
+                ),
+            ))
+
+        activity_rows = activity_query.order_by(*activity_order).limit(safe_limit + 1).all()
+        turn_rows = turn_query.order_by(
+            WorkspaceTurn.started_at.asc(), WorkspaceTurn.id.asc()
+        ).limit(safe_limit + 1).all()
+        has_more = len(activity_rows) > safe_limit or len(turn_rows) > safe_limit
+        activity_rows = activity_rows[:safe_limit]
+        turn_rows = turn_rows[:safe_limit]
+
+        if not has_more:
+            next_cursor = None
+        else:
+            last_activity = activity_rows[-1] if activity_rows else None
+            last_turn = turn_rows[-1] if turn_rows else None
+            activity_position = (
+                {
+                    "sequence": last_activity.sequence,
+                    "id": last_activity.id,
+                }
+                if last_activity and turn_id
+                else {
+                    "created_at": last_activity.created_at.isoformat(),
+                    "sequence": last_activity.sequence,
+                    "id": last_activity.id,
+                }
+                if last_activity
+                else activity_after
+            )
+            turn_position = (
+                {"started_at": last_turn.started_at.isoformat(), "id": last_turn.id}
+                if last_turn else turn_after
+            )
+            next_cursor = self._encode_history_cursor(
+                workspace_id=workspace_id,
+                conversation_id=conversation_id,
+                turn_id=turn_id,
+                activity=activity_position,
+                turn=turn_position,
+            )
+
+        return {
+            "activity": activity_rows,
+            "turns": turn_rows,
+            "has_more": has_more,
+            "next_cursor": next_cursor,
+        }
+
     def _append(
         self,
         workspace_id: str,
@@ -837,7 +1070,7 @@ def serialize_activity(row: WorkspaceTurnActivity) -> dict[str, Any]:
         trajectory_attribution = "unverified" if trajectory_kind == "child" else None
     result = {
         "id": row.id,
-        "conversation_id": row.conversation_id,
+        "conversation_id": row.conversation_id or getattr(turn, "conversation_id", None),
         "turn_id": row.turn_id,
         "sequence": row.sequence,
         "event_type": event_type,
