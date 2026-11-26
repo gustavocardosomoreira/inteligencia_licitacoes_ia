@@ -1079,6 +1079,60 @@ describe('Maestro activity history pagination', () => {
     });
   });
 
+  it.each(['json', 'fetch', 'error'])('ignores activity returned for a previous workspace after switching default conversations (%s)', async (stage) => {
+    let releaseOldPage;
+    let rejectOldPage;
+    const oldPage = new Promise((resolve, reject) => { releaseOldPage = resolve; rejectOldPage = reject; });
+    const selectWorkspace = (id) => useWorkspaceStore.setState({
+      currentWorkspace: { id },
+      conversationsLoadedForWorkspace: id,
+      activeThreadId: 'default',
+      threads: [{ id: 'default', messages: [], activity: [], turns: [], checkpointData: null }],
+    });
+    global.fetch = vi.fn(async (url) => {
+      if (String(url).includes('/workspace/ws-old/activity')) {
+        return stage === 'json' ? { ok: true, json: () => oldPage } : oldPage;
+      }
+      if (String(url).includes('/workspace/ws-current/activity')) {
+        return { ok: true, json: async () => ({
+          activity: [{ id: 'current-activity', turn_id: 'current-turn', event_type: 'tool',
+            status: 'completed', summary: 'Current workspace', metadata: {} }],
+          turns: [{ id: 'current-turn', outcome_status: 'completed' }],
+          has_more: false, next_cursor: null,
+        }) };
+      }
+      return { ok: true, json: async () => ({ messages: [] }) };
+    });
+    selectWorkspace('ws-old');
+    const { result, rerender } = renderHook(
+      ({ workspaceId }) => useMaestroRuntimeAdapter({ workspaceId, apiBase: 'http://test-api' }),
+      { initialProps: { workspaceId: 'ws-old' } },
+    );
+    await waitFor(() => expect(result.current.activityHistoryStatus).toBe('loading'));
+    act(() => selectWorkspace('ws-current'));
+    rerender({ workspaceId: 'ws-current' });
+    await waitFor(() => expect(result.current.activityHistoryStatus).toBe('ready'));
+
+    await act(async () => {
+      const page = {
+        activity: [{ id: 'old-checkpoint', turn_id: 'old-turn', event_type: 'checkpoint',
+          status: 'awaiting_input', summary: 'Old workspace', metadata: { checkpoint_id: 'old-checkpoint' } }],
+        turns: [{ id: 'old-turn', outcome_status: 'awaiting_input' }],
+        has_more: false, next_cursor: null,
+      };
+      if (stage === 'error') rejectOldPage(new Error('Old workspace request failed'));
+      else releaseOldPage(stage === 'fetch' ? { ok: true, json: async () => page } : page);
+      await oldPage.catch(() => {});
+    });
+
+    expect(result.current.activity.map((item) => item.id)).toEqual(['current-activity']);
+    expect(result.current.turns.map((turn) => turn.id)).toEqual(['current-turn']);
+    expect(useWorkspaceStore.getState().threads[0]).toMatchObject({
+      activityHistoryWorkspaceId: 'ws-current', activityHistoryStatus: 'ready',
+      activityHistoryHasMore: false, checkpointData: null, analysisStatus: 'concluido',
+    });
+  });
+
   it('continues explicitly with the opaque cursor and merges pages idempotently with live activity', async () => {
     let releaseSecondPage;
     let activityReads = 0;

@@ -964,6 +964,14 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
       return Promise.resolve(false);
     }
 
+    // A workspace switch can recreate 'default' while this request is pending.
+    const stillOwnsHistory = () => {
+      const current = useWorkspaceStore.getState();
+      return current.currentWorkspace?.id === state.currentWorkspace?.id
+        && current.conversationsLoadedForWorkspace === state.conversationsLoadedForWorkspace
+        && current.threads.some((thread) => thread.id === targetThreadId);
+    };
+
     updateThreadState(targetThreadId, {
       activityHistoryWorkspaceId: workspaceId,
       activityHistoryStatus: 'loading',
@@ -973,12 +981,14 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
     return (async () => {
       try {
         const response = await fetch(url);
+        if (!stillOwnsHistory()) return false;
         if (!response?.ok) {
           const error = new Error(`Activity history request failed: HTTP ${response?.status || 'unknown'}`);
           error.status = response?.status;
           throw error;
         }
         const page = await response.json();
+        if (!stillOwnsHistory()) return false;
         if (!page || !Array.isArray(page.activity) || !Array.isArray(page.turns)) {
           throw new Error('Activity history response has an invalid shape.');
         }
@@ -1051,6 +1061,7 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
         });
         return true;
       } catch (error) {
+        if (!stillOwnsHistory()) return false;
         const restartRequired = Boolean(cursor && (error?.status === 400 || error?.cursorInvalid));
         updateThreadState(targetThreadId, {
           activityHistoryWorkspaceId: workspaceId,
