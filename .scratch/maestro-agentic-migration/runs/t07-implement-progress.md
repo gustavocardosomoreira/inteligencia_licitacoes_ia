@@ -4,7 +4,7 @@
 - Worktree: `C:\Users\gusta\.codex\worktrees\maestro-t07-ui\inteligencia_licitacoes_ia`.
 - Branch: `codex/maestro-t07-ui`.
 - Base recebida após cherry-pick X1: `926dd2c9f360ce775997abe44bc0fe2b62817517`.
-- Commit local T07: `1b97bcb6af7a4f2a964fa5d21676b325766bd0c2`.
+- Commit da implementação T07: `f362e0e179029befc95fdf11467d4af8ccba5735`. O registro final de evidências é um commit documental subsequente.
 
 ## Implementação
 
@@ -31,4 +31,5 @@ A fixture do E2E de atividade agora envia `activity_id` público por execução 
 - Fixtures e QA local não são evidência de inspeção de workspace real. A matriz usa servidor E2E local e dados sintéticos.
 - Dispensa documental: os documentos existentes continuam corretos; este slice não cria seam nem altera o contrato de domínio, só passa a respeitar a Promise já exposta pelo runtime. Este registro guarda a implementação e as evidências exigidas.
 - Etapa encerrada após IMPLEMENT. Review, FIX, PR, push, merge e ticket seguinte não foram iniciados.
+
 
