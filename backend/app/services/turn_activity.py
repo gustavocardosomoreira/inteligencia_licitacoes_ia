@@ -332,7 +332,8 @@ def public_agent_event_payload(event: AgentEvent) -> dict[str, Any]:
 
     User-visible response text and supported checkpoint questions remain
     available. SDK thoughts and tool boundaries are reduced to status-only
-    envelopes so clients cannot accidentally render private payloads.
+    envelopes so clients cannot accidentally render private payloads. SDK
+    Step IDs remain internal; clients correlate events through activity IDs.
     """
     payload = dict(event.payload) if isinstance(event.payload, dict) else {}
     attribution = event_trajectory_attribution(event)
@@ -351,10 +352,8 @@ def public_agent_event_payload(event: AgentEvent) -> dict[str, Any]:
             payload.get("tool_name") or payload.get("name") or payload.get("tool"),
             limit=_MAX_TOOL_NAME_LENGTH,
         )
-        label = tool_name or "ferramenta"
         result = {
             "status": "started",
-            "step_id": _safe_step_id(payload, f"tool:{label}"),
         }
         if tool_name:
             result["tool_name"] = tool_name
@@ -367,10 +366,8 @@ def public_agent_event_payload(event: AgentEvent) -> dict[str, Any]:
             limit=_MAX_TOOL_NAME_LENGTH,
         )
         failed = payload.get("status") in {"error", "failed", "erro", "falhou"} or bool(payload.get("error"))
-        label = tool_name or "ferramenta"
         result = {
             "status": "failed" if failed else "completed",
-            "step_id": _safe_step_id(payload, f"tool:{label}"),
         }
         if tool_name:
             result["tool_name"] = tool_name
@@ -806,6 +803,11 @@ class TurnActivityService:
 
 
 def serialize_activity(row: WorkspaceTurnActivity) -> dict[str, Any]:
+    """Serialize safe activity with its application-owned row ID.
+
+    The persisted step_id remains an internal correlation key and is not part
+    of the public activity contract.
+    """
     try:
         metadata = json.loads(row.metadata_json or "{}")
     except (TypeError, json.JSONDecodeError):
@@ -817,7 +819,6 @@ def serialize_activity(row: WorkspaceTurnActivity) -> dict[str, Any]:
         else "message"
     )
     status = _safe_identifier(row.status, limit=40) or "updated"
-    step_id = _safe_identifier(row.step_id, limit=180) or f"{event_type}:activity"
     summary = _safe_activity_summary(event_type, status, metadata, row.summary)
     turn = row.turn
     parent_turn_id = _safe_identifier(
@@ -839,7 +840,6 @@ def serialize_activity(row: WorkspaceTurnActivity) -> dict[str, Any]:
         "conversation_id": row.conversation_id,
         "turn_id": row.turn_id,
         "sequence": row.sequence,
-        "step_id": step_id,
         "event_type": event_type,
         "type": event_type,
         "status": status,

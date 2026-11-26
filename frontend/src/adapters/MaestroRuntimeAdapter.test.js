@@ -778,6 +778,7 @@ describe('MaestroRuntimeAdapter - provider-visible reasoning stream', () => {
       url === 'http://test-api/workspace/ws-reasoning/chat' && options.method === 'PUT'
     ));
     const assistantMessage = useWorkspaceStore.getState().threads[0].messages.at(-1);
+    const threadActivity = useWorkspaceStore.getState().threads[0].activity;
     const runtimeMessage = toAssistantUIMessage(projectAssistantRuntimeMessages(
       result.current.messages, result.current.activity, result.current.turns, showThinking,
     ).at(-1));
@@ -787,6 +788,7 @@ describe('MaestroRuntimeAdapter - provider-visible reasoning stream', () => {
       streamBody: JSON.parse(streamWrite[1].body),
       persistenceBody: JSON.parse(persistenceWrite[1].body),
       assistantMessage,
+      threadActivity,
       runtimeMessage,
     };
   };
@@ -807,13 +809,15 @@ describe('MaestroRuntimeAdapter - provider-visible reasoning stream', () => {
     });
   });
 
-  it('streams A, a provider tool and B as distinct ordered runtime parts', async () => {
+  it('streams A, repeated provider tool calls and B by stable activity identity', async () => {
     const events = [
-      ['thought', { activity_id: 101, step_id: 'step-a', text: 'Texto ', delta: true }],
-      ['thought', { activity_id: 101, step_id: 'step-a', text: 'A', delta: true }],
-      ['tool_call', { activity_id: 102, step_id: 'tool-call:safe', tool_name: 'listar_candidatos' }],
-      ['tool_result', { activity_id: 102, step_id: 'tool-call:safe', tool_name: 'listar_candidatos', status: 'completed' }],
-      ['thought', { activity_id: 103, step_id: 'step-b', text: 'Texto B', delta: false }],
+      ['thought', { activity_id: 101, text: 'Texto ', delta: true }],
+      ['thought', { activity_id: 101, text: 'A', delta: true }],
+      ['tool_call', { activity_id: 102, tool_name: 'listar_candidatos' }],
+      ['tool_result', { activity_id: 102, tool_name: 'listar_candidatos', status: 'completed' }],
+      ['tool_call', { activity_id: 103, tool_name: 'listar_candidatos' }],
+      ['tool_result', { activity_id: 103, tool_name: 'listar_candidatos', status: 'completed' }],
+      ['thought', { activity_id: 104, text: 'Texto B', delta: false }],
       ['message', { text: 'Resposta final', complete: true }],
       ['pipeline_step', { step: 'agent_run', status: 'completed' }],
     ].map(([event, data]) => `event: ${event}\r\ndata: ${JSON.stringify({
@@ -825,11 +829,21 @@ describe('MaestroRuntimeAdapter - provider-visible reasoning stream', () => {
     ))).toEqual([
       ['reasoning', 'Texto A'],
       ['tool-call', 'listar_candidatos'],
+      ['tool-call', 'listar_candidatos'],
       ['reasoning', 'Texto B'],
       ['text', 'Resposta final'],
     ]);
     expect(result.runtimeMessage.content[1]).toMatchObject({ providerExecuted: true, args: {} });
-    expect(result.runtimeMessage.content[0].id).not.toBe(result.runtimeMessage.content[2].id);
+    expect(result.runtimeMessage.content[2]).toMatchObject({ providerExecuted: true, args: {} });
+    expect(result.runtimeMessage.content[0].id).not.toBe(result.runtimeMessage.content[3].id);
+    expect(result.threadActivity
+      .filter((item) => ['reasoning', 'tool'].includes(item.event_type))
+      .map((item) => [item.event_type, item.id])).toEqual([
+      ['reasoning', '101'],
+      ['tool', '102'],
+      ['tool', '103'],
+      ['reasoning', '104'],
+    ]);
     expect(result.persistenceBody.messages.some((message) => message.role === 'assistant')).toBe(false);
   });
 

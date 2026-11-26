@@ -435,7 +435,8 @@ def test_get_workspace_activity_returns_only_safe_ordered_projection(client, db_
     assert payload["turns"][0]["started_at"] is not None
     assert payload["turns"][0]["completed_at"] is not None
     assert [item["sequence"] for item in payload["activity"]] == [0]
-    assert payload["activity"][0]["step_id"] == "tool:buscar_pncp"
+    assert payload["activity"][0]["id"]
+    assert "step_id" not in payload["activity"][0]
     assert payload["activity"][0]["metadata"] == {"tool_name": "buscar_pncp"}
     assert "workspace_id" not in payload
     assert all("workspace_id" not in item for item in payload["turns"])
@@ -1144,7 +1145,8 @@ def test_workspace_chat_stream_preserves_thinking_steps_around_a_tool(client, wi
     assert frames[3]["activity_id"] == frames[4]["activity_id"]
     assert frames[0]["activity_id"] == frames[1]["activity_id"]
     assert frames[0]["activity_id"] != frames[3]["activity_id"]
-    assert frames[0]["step_id"] != frames[3]["step_id"]
+    assert all("step_id" not in frame for frame in frames)
+    assert "agy:sdk-main:" not in response.text
     assert frames[0]["sequence"] < frames[2]["sequence"] < frames[3]["sequence"]
     assert "PRIVATE" not in response.text and "private-call" not in response.text
 
@@ -1154,6 +1156,8 @@ def test_workspace_chat_stream_preserves_thinking_steps_around_a_tool(client, wi
     segments = [item for item in activity if item["event_type"] in {"reasoning", "tool"}]
     assert [item["event_type"] for item in segments] == ["reasoning", "tool", "reasoning"]
     assert [item["id"] for item in segments] == [frames[index]["activity_id"] for index in (0, 2, 3)]
+    assert all("step_id" not in item for item in activity)
+    assert "agy:sdk-main:" not in json.dumps(activity)
     assert "Texto A" not in json.dumps(activity) and "Texto B" not in json.dumps(activity)
     history = client.get(f"/api/workspace/{workspace_id}/conversations/{conversation_id}/chat").json()
     assert history["messages"][-1]["content"] == "Resposta final"

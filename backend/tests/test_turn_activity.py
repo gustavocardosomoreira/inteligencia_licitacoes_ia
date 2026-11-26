@@ -186,6 +186,28 @@ def test_activity_projection_never_persists_hidden_reasoning_or_provider_payload
     assert "provider-signature" not in json.dumps(tool_call)
 
 
+@pytest.mark.parametrize(
+    ("event_type", "payload", "expected_status"),
+    [
+        (
+            AgentEventType.TOOL_CALL,
+            {"tool_name": "buscar_pncp", "step_id": "agy:sdk-main:2"},
+            "started",
+        ),
+        (
+            AgentEventType.TOOL_RESULT,
+            {"tool_name": "buscar_pncp", "step_id": "agy:sdk-main:2", "status": "completed"},
+            "completed",
+        ),
+    ],
+)
+def test_live_tool_projection_keeps_sdk_step_ids_internal(event_type, payload, expected_status):
+    safe = public_agent_event_payload(AgentEvent(event_type, payload))
+
+    assert safe == {"status": expected_status, "tool_name": "buscar_pncp"}
+    assert "agy:sdk-main:2" not in json.dumps(safe)
+
+
 def test_repeated_same_tool_calls_keep_distinct_safe_activity_rows(db_session):
     workspace = Workspace(
         id="repeated-tool-workspace",
@@ -241,6 +263,9 @@ def test_repeated_same_tool_calls_keep_distinct_safe_activity_rows(db_session):
     )
     assert "provider-call-one" not in serialized
     assert "provider-call-two" not in serialized
+    serialized_rows = [serialize_activity(row) for row in tool_rows]
+    assert len({row["id"] for row in serialized_rows}) == 2
+    assert all("step_id" not in row for row in serialized_rows)
 
 
 def test_live_checkpoint_projection_keeps_only_safe_application_handle():

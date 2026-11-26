@@ -2512,7 +2512,6 @@ async def workspace_chat_stream(
                         activity_payload = {
                             "turn_id": turn_id,
                             "activity_id": activity_row.id,
-                            "step_id": activity_row.step_id,
                             "sequence": activity_row.sequence,
                             "created_at": (
                                 activity_row.created_at.isoformat()

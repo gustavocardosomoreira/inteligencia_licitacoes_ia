@@ -800,24 +800,18 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
     const currentActivity = useWorkspaceStore.getState().threads.find(t => t.id === targetThreadId)?.activity || [];
     const nextActivity = typeof updater === 'function' ? updater(currentActivity) : updater;
     const projectedActivity = hydrateWorkspaceTurnActivity(nextActivity).activity;
-    const byStep = new Map();
+    const byActivity = new Map();
     projectedActivity.forEach((item) => {
-      const key = `${item.turn_id || item.id}:${item.trajectory_id || 'main'}:${item.step_id}`;
-      const previous = byStep.get(key);
-      // Completion updates a tool invocation in place; another invocation of
-      // the same tool starts a new row. Reasoning envelopes remain ordered.
-      if (item.event_type === 'tool' && previous
-          && !['started', 'running'].includes(previous.status) && previous.id !== item.id) {
-        byStep.set(`${key}:${previous.id}`, previous);
-        byStep.delete(key);
-      }
-      const current = byStep.get(key);
-      byStep.set(item.event_type === 'reasoning' ? `${key}:${item.id}` : key,
+      const key = `${item.turn_id || item.id}:${item.trajectory_id || 'main'}:${item.id}`;
+      const current = byActivity.get(key);
+      // Live SSE and reloaded history share the application activity ID.
+      // Tool completion updates that activity; separate calls keep separate IDs.
+      byActivity.set(key,
         current && item.event_type === 'tool'
           ? { ...item, created_at: current.created_at, sequence: current.sequence }
           : item);
     });
-    const safeActivity = Array.from(byStep.values()).sort((left, right) => {
+    const safeActivity = Array.from(byActivity.values()).sort((left, right) => {
       const leftTime = left.created_at ? Date.parse(left.created_at) : 0;
       const rightTime = right.created_at ? Date.parse(right.created_at) : 0;
       if (leftTime !== rightTime && Number.isFinite(leftTime) && Number.isFinite(rightTime)) {
