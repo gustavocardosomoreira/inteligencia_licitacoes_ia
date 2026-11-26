@@ -27,47 +27,96 @@ function Harness() {
 }
 
 describe('MaestroThreadSwitcher with remote assistant-ui thread runtime', () => {
-  let createThread;
-  let renameThread;
-  let deleteThread;
-  let switchThread;
+  let catalog;
+  let renameRequest;
+  let deleteRequest;
+
+  const conversation = (id, title) => ({
+    id,
+    title,
+    created_at: null,
+    updated_at: null,
+    sdk_conversation_id: null,
+  });
+
+  const catalogCalls = (method = undefined) => fetch.mock.calls.filter(([url, options = {}]) => (
+    String(url).endsWith('/workspace/ws-thread-list/conversations')
+      && (options.method || undefined) === method
+  ));
+
+  const conversationCalls = (threadId, method) => fetch.mock.calls.filter(([url, options = {}]) => (
+    String(url).endsWith(`/workspace/ws-thread-list/conversations/${threadId}`)
+      && (options.method || undefined) === method
+  ));
 
   beforeEach(() => {
     window.localStorage.clear();
-    createThread = vi.fn(async (title) => {
-      const thread = { id: 'conversation-new', title, messages: [], activity: [], turns: [] };
-      useWorkspaceStore.setState((state) => ({
-        threads: [...state.threads, thread],
-        activeThreadId: thread.id,
-      }));
-      return thread;
-    });
-    renameThread = vi.fn().mockResolvedValue(true);
-    deleteThread = vi.fn().mockResolvedValue(true);
-    switchThread = vi.fn((threadId) => useWorkspaceStore.setState({ activeThreadId: threadId }));
+    catalog = [
+      conversation('default', 'Conversa Principal'),
+      conversation('conversation-2', 'Análise extra'),
+    ];
+    renameRequest = async (threadId, options) => {
+      const title = JSON.parse(options.body).title;
+      const current = catalog.find((item) => item.id === threadId);
+      const updated = { ...current, title };
+      catalog = catalog.map((item) => item.id === threadId ? updated : item);
+      return Response.json(updated);
+    };
+    deleteRequest = async (threadId) => {
+      catalog = catalog.filter((item) => item.id !== threadId);
+      let replacement = catalog[0];
+      if (!replacement) {
+        replacement = conversation('conversation-replacement', 'Conversa substituta');
+        catalog = [replacement];
+      }
+      return Response.json({
+        deleted_conversation_id: threadId,
+        replacement_conversation: replacement,
+      });
+    };
     useWorkspaceStore.setState({
       ...initialState,
       currentWorkspace: { id: 'ws-thread-list', name: 'Workspace' },
       activeThreadId: 'default',
       threads: [
-        { id: 'default', title: 'Conversa Principal', messages: [], activity: [], turns: [] },
-        { id: 'conversation-2', title: 'Análise extra', messages: [], activity: [], turns: [] },
+        { id: 'default', messages: [], activity: [], turns: [], sdkConversationId: null },
       ],
-      createThread,
-      renameThread,
-      deleteThread,
-      switchThread,
+      conversationsLoadedForWorkspace: 'ws-thread-list',
       showThinking: false,
+      error: null,
     }, true);
     vi.stubGlobal('fetch', vi.fn(async (url, options = {}) => {
-      if (String(url).endsWith('/chat/stream') && options.method === 'POST') {
+      const target = String(url);
+      if (target.endsWith('/chat/stream') && options.method === 'POST') {
         return new Response(
           'event: pipeline_step\ndata: {"turn_id":"turn-new","step":"agent_run","status":"completed"}\n\n',
           { headers: { 'Content-Type': 'text/event-stream' } },
         );
       }
-      if (String(url).includes('/chat')) return Response.json({ messages: [] });
-      if (String(url).includes('/activity')) return Response.json({ activity: [], turns: [] });
+      if (target.endsWith('/workspace/ws-thread-list/conversations') && !options.method) {
+        return Response.json(catalog);
+      }
+      if (target.endsWith('/workspace/ws-thread-list/conversations') && options.method === 'POST') {
+        const title = JSON.parse(options.body).title;
+        const created = conversation('conversation-new', title);
+        catalog = [...catalog, created];
+        return Response.json(created, { status: 201 });
+      }
+      const match = target.match(/\/workspace\/ws-thread-list\/conversations\/([^/?]+)$/);
+      if (match && !options.method) {
+        const item = catalog.find((entry) => entry.id === decodeURIComponent(match[1]));
+        return item
+          ? Response.json(item)
+          : Response.json({ detail: 'Conversa não encontrada' }, { status: 404 });
+      }
+      if (match && options.method === 'PATCH') {
+        return renameRequest(decodeURIComponent(match[1]), options);
+      }
+      if (match && options.method === 'DELETE') {
+        return deleteRequest(decodeURIComponent(match[1]), options);
+      }
+      if (target.includes('/chat')) return Response.json({ messages: [] });
+      if (target.includes('/activity')) return Response.json({ activity: [], turns: [] });
       return Response.json({});
     }));
   });
@@ -83,14 +132,55 @@ describe('MaestroThreadSwitcher with remote assistant-ui thread runtime', () => 
     fireEvent.click(screen.getByLabelText('Selecionar ou criar conversa'));
 
     expect(await screen.findByText('Análise extra')).toBeTruthy();
-    expect(createThread).not.toHaveBeenCalled();
+    expect(catalogCalls('POST')).toHaveLength(0);
 
     fireEvent.click(screen.getByText('Análise extra'));
-    await waitFor(() => expect(switchThread).toHaveBeenCalledWith('conversation-2'));
-    expect(useWorkspaceStore.getState().activeThreadId).toBe('conversation-2');
+    await waitFor(() => expect(useWorkspaceStore.getState().activeThreadId).toBe('conversation-2'));
+    expect(useWorkspaceStore.getState().threads.find((thread) => thread.id === 'conversation-2'))
+      .toMatchObject({ id: 'conversation-2', messages: [], activity: [], turns: [] });
+    expect(useWorkspaceStore.getState().threads.find((thread) => thread.id === 'conversation-2'))
+      .not.toHaveProperty('title');
   });
 
-  it('delegates new, rename and confirmed delete to WorkspaceStore actions', async () => {
+  it('restores a saved remote selection through the catalog without mirroring metadata', async () => {
+    useWorkspaceStore.setState({
+      activeThreadId: 'conversation-2',
+      threads: [],
+      conversationsLoadedForWorkspace: null,
+    });
+
+    render(<Harness />);
+
+    await waitFor(() => expect(useWorkspaceStore.getState().conversationsLoadedForWorkspace).toBe('ws-thread-list'));
+    expect(useWorkspaceStore.getState().activeThreadId).toBe('conversation-2');
+    expect(capturedRuntime.threads.mainItem.getState().remoteId).toBe('conversation-2');
+    expect(capturedRuntime.threads.mainItem.getState().title).toBe('Análise extra');
+    expect(useWorkspaceStore.getState().threads).toHaveLength(1);
+    expect(useWorkspaceStore.getState().threads[0]).toMatchObject({
+      id: 'conversation-2', messages: [], activity: [], turns: [], sdkConversationId: null,
+    });
+    expect(useWorkspaceStore.getState().threads[0]).not.toHaveProperty('title');
+  });
+
+  it('surfaces retention failures from the remote catalog without installing a fallback owner', async () => {
+    fetch.mockImplementationOnce(async () => Response.json(
+      { detail: 'Catálogo expirado pela política de retenção.' },
+      { status: 410 },
+    ));
+
+    render(<Harness />);
+
+    await waitFor(() => expect(useWorkspaceStore.getState().error)
+      .toBe('Catálogo expirado pela política de retenção.'));
+    expect(catalogCalls('POST')).toHaveLength(0);
+    expect(useWorkspaceStore.getState().threads).toHaveLength(1);
+    expect(useWorkspaceStore.getState().threads[0]).toMatchObject({
+      id: 'default', messages: [], activity: [], turns: [], sdkConversationId: null,
+    });
+    expect(useWorkspaceStore.getState().threads[0]).not.toHaveProperty('title');
+  });
+
+  it('persists new, rename and confirmed delete directly through the remote catalog', async () => {
     render(<Harness />);
     fireEvent.click(screen.getByLabelText('Selecionar ou criar conversa'));
     await screen.findByText('Análise extra');
@@ -100,7 +190,8 @@ describe('MaestroThreadSwitcher with remote assistant-ui thread runtime', () => 
     await act(async () => {
       await capturedRuntime.thread.append('Mensagem na nova conversa');
     });
-    await waitFor(() => expect(createThread).toHaveBeenCalledWith('Nova Conversa'));
+    await waitFor(() => expect(catalogCalls('POST')).toHaveLength(1));
+    expect(JSON.parse(catalogCalls('POST')[0][1].body)).toEqual({ title: 'Nova Conversa' });
     const streamCall = fetch.mock.calls.find(([url, options]) => (
       String(url).endsWith('/chat/stream') && options?.method === 'POST'
     ));
@@ -112,20 +203,22 @@ describe('MaestroThreadSwitcher with remote assistant-ui thread runtime', () => 
     const input = screen.getByLabelText('Título da conversa');
     fireEvent.change(input, { target: { value: 'Análise revisada' } });
     fireEvent.click(screen.getByLabelText('Salvar título'));
-    await waitFor(() => expect(renameThread).toHaveBeenCalledWith('conversation-2', 'Análise revisada'));
+    await waitFor(() => expect(conversationCalls('conversation-2', 'PATCH')).toHaveLength(1));
+    expect(JSON.parse(conversationCalls('conversation-2', 'PATCH')[0][1].body))
+      .toEqual({ title: 'Análise revisada' });
 
     const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
     fireEvent.click(screen.getByLabelText('Excluir Análise revisada'));
-    await waitFor(() => expect(deleteThread).toHaveBeenCalledWith('conversation-2'));
+    await waitFor(() => expect(conversationCalls('conversation-2', 'DELETE')).toHaveLength(1));
     expect(confirmSpy).toHaveBeenCalledWith(expect.stringContaining('Análise revisada'));
     confirmSpy.mockRestore();
   });
 
   it('keeps rename editable and shows the persistence error when the shared rename operation fails', async () => {
     let rejectRename;
-    renameThread.mockImplementation(() => new Promise((resolve, reject) => {
+    renameRequest = () => new Promise((resolve, reject) => {
       rejectRename = reject;
-    }));
+    });
     render(<Harness />);
     fireEvent.click(screen.getByLabelText('Selecionar ou criar conversa'));
     await screen.findByText('Análise extra');
@@ -136,9 +229,7 @@ describe('MaestroThreadSwitcher with remote assistant-ui thread runtime', () => 
 
     // The editor remains available while persistence is pending.
     expect(screen.getByLabelText('Título da conversa')).toBe(input);
-    expect(useWorkspaceStore.getState().threads.find((thread) => thread.id === 'conversation-2').title)
-      .toBe('Análise extra');
-    await waitFor(() => expect(renameThread).toHaveBeenCalledWith('conversation-2', 'Análise revisada'));
+    await waitFor(() => expect(conversationCalls('conversation-2', 'PATCH')).toHaveLength(1));
 
     await act(async () => {
       rejectRename(new Error('Falha ao salvar o título.'));
@@ -148,15 +239,20 @@ describe('MaestroThreadSwitcher with remote assistant-ui thread runtime', () => 
     expect(screen.getByLabelText('Título da conversa')).toBe(input);
     expect(input.value).toBe('Análise revisada');
     expect(screen.getByRole('alert').textContent).toContain('Falha ao salvar o título.');
-    expect(useWorkspaceStore.getState().threads.find((thread) => thread.id === 'conversation-2').title)
-      .toBe('Análise extra');
+    expect(capturedRuntime.threads.getItemById('conversation-2').getState().title).toBe('Análise extra');
   });
 
   it('closes rename only after the shared operation persists the updated title', async () => {
     let resolveRename;
-    renameThread.mockImplementation(() => new Promise((resolve) => {
-      resolveRename = resolve;
-    }));
+    renameRequest = (threadId, options) => new Promise((resolve) => {
+      resolveRename = () => {
+        const title = JSON.parse(options.body).title;
+        const current = catalog.find((item) => item.id === threadId);
+        const updated = { ...current, title };
+        catalog = catalog.map((item) => item.id === threadId ? updated : item);
+        resolve(Response.json(updated));
+      };
+    });
     render(<Harness />);
     fireEvent.click(screen.getByLabelText('Selecionar ou criar conversa'));
     await screen.findByText('Análise extra');
@@ -165,16 +261,11 @@ describe('MaestroThreadSwitcher with remote assistant-ui thread runtime', () => 
     fireEvent.change(input, { target: { value: 'Análise persistida' } });
     fireEvent.click(screen.getByLabelText('Salvar título'));
 
-    await waitFor(() => expect(renameThread).toHaveBeenCalledWith('conversation-2', 'Análise persistida'));
+    await waitFor(() => expect(conversationCalls('conversation-2', 'PATCH')).toHaveLength(1));
     expect(screen.getByLabelText('Título da conversa')).toBe(input);
 
     await act(async () => {
-      useWorkspaceStore.setState((state) => ({
-        threads: state.threads.map((thread) => thread.id === 'conversation-2'
-          ? { ...thread, title: 'Análise persistida' }
-          : thread),
-      }));
-      resolveRename(true);
+      resolveRename();
     });
 
     expect(await screen.findByText('Análise persistida')).toBeTruthy();
@@ -191,18 +282,18 @@ describe('MaestroThreadSwitcher with remote assistant-ui thread runtime', () => 
     fireEvent.change(input, { target: { value: '   ' } });
     fireEvent.click(screen.getByLabelText('Salvar título'));
     expect(screen.getByRole('alert').textContent).toContain('Digite um título');
-    expect(renameThread).not.toHaveBeenCalled();
+    expect(conversationCalls('conversation-2', 'PATCH')).toHaveLength(0);
 
     fireEvent.change(input, { target: { value: 'x'.repeat(121) } });
     fireEvent.click(screen.getByLabelText('Salvar título'));
     expect(screen.getByRole('alert').textContent).toContain('no máximo 120 caracteres');
-    expect(renameThread).not.toHaveBeenCalled();
+    expect(conversationCalls('conversation-2', 'PATCH')).toHaveLength(0);
 
     fireEvent.keyDown(input, { key: 'Escape' });
     const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false);
     fireEvent.click(screen.getByLabelText('Excluir Análise extra'));
     expect(confirmSpy).toHaveBeenCalled();
-    expect(deleteThread).not.toHaveBeenCalled();
+    expect(conversationCalls('conversation-2', 'DELETE')).toHaveLength(0);
     confirmSpy.mockRestore();
   });
 
@@ -215,19 +306,65 @@ describe('MaestroThreadSwitcher with remote assistant-ui thread runtime', () => 
     await act(async () => {
       await capturedSend({ text: '@candidate-61 compare', candidateIds: [61] });
     });
-    expect(createThread).toHaveBeenCalledTimes(1);
+    expect(catalogCalls('POST')).toHaveLength(1);
     const [, options] = fetch.mock.calls.find(([url, options]) => String(url).endsWith('/chat/stream') && options?.method === 'POST');
     expect(JSON.parse(options.body)).toMatchObject({ conversation_id: 'conversation-new', candidate_ids: [61] });
   });
 
-  it('updates the library list when workspace conversations hydrate after mount', async () => {
+  it('does not mirror operational cache mutations into the native catalog or reload it', async () => {
     render(<Harness />);
     fireEvent.click(screen.getByLabelText('Selecionar ou criar conversa'));
     await screen.findByText('Análise extra');
+    expect(catalogCalls()).toHaveLength(1);
     act(() => useWorkspaceStore.setState((state) => ({ threads: [...state.threads,
-      { id: 'late-conversation', title: 'Carregada depois', messages: [], activity: [], turns: [] },
+      { id: 'late-conversation', messages: [], activity: [], turns: [] },
     ] })));
-    expect(await screen.findByText('Carregada depois')).toBeTruthy();
-    expect(createThread).not.toHaveBeenCalled();
+    expect(screen.queryByText('Carregada depois')).toBeNull();
+    await act(async () => { await Promise.resolve(); });
+    expect(catalogCalls()).toHaveLength(1);
+    expect(catalogCalls('POST')).toHaveLength(0);
+  });
+
+  it('keeps the server replacement visible after deleting the final conversation', async () => {
+    catalog = [conversation('conversation-only', 'Conversa única')];
+    useWorkspaceStore.setState({
+      activeThreadId: 'conversation-only',
+      threads: [
+        { id: 'conversation-only', messages: [], activity: [], turns: [] },
+      ],
+    });
+
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    render(<Harness />);
+    fireEvent.click(screen.getByLabelText('Selecionar ou criar conversa'));
+    await screen.findByLabelText('Excluir Conversa única');
+    fireEvent.click(screen.getByLabelText('Excluir Conversa única'));
+
+    expect(await screen.findByLabelText('Excluir Conversa substituta')).toBeTruthy();
+    expect(fetch.mock.calls.filter(([url, options = {}]) => (
+      String(url).endsWith('/conversations/conversation-only') && options.method === 'DELETE'
+    ))).toHaveLength(1);
+    confirmSpy.mockRestore();
+  });
+
+  it('keeps rename editable when the real persistence action is rejected by the backend', async () => {
+    renameRequest = async () => Response.json(
+      { detail: 'Sem autorização para renomear.' },
+      { status: 403 },
+    );
+
+    render(<Harness />);
+    fireEvent.click(screen.getByLabelText('Selecionar ou criar conversa'));
+    await screen.findByText('Análise extra');
+    fireEvent.click(screen.getByLabelText('Renomear Análise extra'));
+    const input = screen.getByLabelText('Título da conversa');
+    fireEvent.change(input, { target: { value: 'Título sem permissão' } });
+    fireEvent.click(screen.getByLabelText('Salvar título'));
+
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('Sem autorização para renomear.'));
+    expect(screen.getByLabelText('Título da conversa')).toBe(input);
+    expect(input.value).toBe('Título sem permissão');
+    expect(capturedRuntime.threads.getItemById('conversation-2').getState().title).toBe('Análise extra');
+    expect(useWorkspaceStore.getState().error).toBe('Sem autorização para renomear.');
   });
 });

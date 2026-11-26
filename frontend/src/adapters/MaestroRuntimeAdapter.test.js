@@ -1657,12 +1657,26 @@ describe('MaestroRuntimeAdapter - Persistent Thread & Resume Checkpoint', () => 
   });
 
   it('should hydrate sdk_conversation_id from workspace chat GET endpoint', async () => {
-    global.fetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({
-        sdk_conversation_id: 'conv-ws-999',
-        messages: [{ role: 'assistant', content: 'Histórico anterior' }]
-      })
+    global.fetch.mockImplementation(async (url) => {
+      if (String(url).endsWith('/conversations')) {
+        return {
+          ok: true,
+          json: async () => ([{ id: 'default', title: 'Conversa Principal' }]),
+        };
+      }
+      if (String(url).includes('/activity')) {
+        return {
+          ok: true,
+          json: async () => ({ activity: [], turns: [], has_more: false, next_cursor: null }),
+        };
+      }
+      return {
+        ok: true,
+        json: async () => ({
+          sdk_conversation_id: 'conv-ws-999',
+          messages: [{ role: 'assistant', content: 'Histórico anterior' }]
+        })
+      };
     });
 
     const { result } = renderHook(() => useMaestroRuntimeAdapter({ workspaceId: 'ws-999', apiBase: 'http://test-api' }));
@@ -1821,6 +1835,12 @@ describe('MaestroRuntimeAdapter - Persistent Thread & Resume Checkpoint', () => 
     let controller;
     const body = new ReadableStream({ start(value) { controller = value; } });
     global.fetch.mockImplementation(async (url) => {
+      if (String(url).endsWith('/conversations')) {
+        return {
+          ok: true,
+          json: async () => ([{ id: 'conversation-hitl', title: 'HITL' }]),
+        };
+      }
       if (String(url).endsWith('/chat/stream')) return { ok: true, body };
       if (String(url).endsWith('/turns/turn-hitl/input')) {
         return { ok: true, json: async () => ({ status: 'accepted', turn_id: 'turn-hitl' }) };
@@ -1871,19 +1891,27 @@ describe('MaestroRuntimeAdapter - Persistent Thread & Resume Checkpoint', () => 
           checkpointData: null, analysisStatus: 'idle',
         }],
       });
-      global.fetch.mockImplementation(async (url) => ({
-        ok: true,
-        json: async () => String(url).includes('/activity') ? {
-          turns: [{ id: 'turn-reload', outcome_status: outcome }],
-          activity: [{
-            id: 'activity-question', turn_id: 'turn-reload', event_type: 'checkpoint',
-            status: 'awaiting_input', summary: 'Qual prioridade?',
-            metadata: { checkpoint_id: 'input-reload', options: [{ id: '1', label: 'Rapidez' }] },
-          }],
-          has_more: false,
-          next_cursor: null,
-        } : { messages: [{ role: 'assistant', content: 'DECISÃO REGISTRADA', turn_id: 'turn-reload' }] },
-      }));
+      global.fetch.mockImplementation(async (url) => {
+        if (String(url).endsWith('/conversations')) {
+          return {
+            ok: true,
+            json: async () => ([{ id: 'conversation-reload', title: 'Reload' }]),
+          };
+        }
+        return {
+          ok: true,
+          json: async () => String(url).includes('/activity') ? {
+            turns: [{ id: 'turn-reload', outcome_status: outcome }],
+            activity: [{
+              id: 'activity-question', turn_id: 'turn-reload', event_type: 'checkpoint',
+              status: 'awaiting_input', summary: 'Qual prioridade?',
+              metadata: { checkpoint_id: 'input-reload', options: [{ id: '1', label: 'Rapidez' }] },
+            }],
+            has_more: false,
+            next_cursor: null,
+          } : { messages: [{ role: 'assistant', content: 'DECISÃO REGISTRADA', turn_id: 'turn-reload' }] },
+        };
+      });
       const { result, unmount } = renderHook(() => useMaestroRuntimeAdapter({
         workspaceId: 'ws-reload', apiBase: 'http://test-api',
       }));

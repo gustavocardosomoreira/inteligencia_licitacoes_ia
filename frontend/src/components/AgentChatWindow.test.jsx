@@ -113,7 +113,7 @@ describe('AgentChatWindow Component (Ticket 1 / Issue #77 Comprehensive QA Suite
     fireEvent.click(restingBtn);
 
     expect(screen.getByTestId('active-chat-window')).toBeDefined();
-    expect(screen.getByText('Conversa Principal')).toBeDefined();
+    expect(screen.getByText('Agente Maestro')).toBeDefined();
     expect(screen.getByText('Cascavel/PR')).toBeDefined();
     expect(screen.getByText('R$ 685.000')).toBeDefined();
   });

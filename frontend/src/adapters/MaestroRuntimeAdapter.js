@@ -2041,50 +2041,107 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
     });
   }
 
-  const pendingNewThreadRef = useRef(false);
   const prepareNewThread = useCallback(() => {
-    pendingNewThreadRef.current = true;
-    useWorkspaceStore.setState({ activeThreadId: null });
+    useWorkspaceStore.getState().switchThread(null);
   }, []);
 
   const threadListAdapter = useMemo(() => {
-    const toRemoteThread = (thread) => ({
+    const conversationsUrl = `${apiBase}/workspace/${workspaceId}/conversations`;
+    const toRemoteThread = (conversation) => ({
       status: 'regular',
-      remoteId: thread.id,
-      title: thread.title || 'Nova Conversa',
-      ...(thread.updatedAt || thread.createdAt
-        ? { lastMessageAt: new Date(thread.updatedAt || thread.createdAt) }
+      remoteId: conversation.id,
+      title: conversation.title || 'Nova Conversa',
+      ...(conversation.updated_at || conversation.created_at
+        ? { lastMessageAt: new Date(conversation.updated_at || conversation.created_at) }
         : {}),
     });
-    const getThread = (threadId) => useWorkspaceStore.getState().threads.find((thread) => thread.id === threadId);
+    const request = async (url, options, fallbackMessage) => {
+      let response;
+      try {
+        response = await fetch(url, options);
+      } catch (error) {
+        const message = error?.message || fallbackMessage;
+        useWorkspaceStore.setState({ error: message });
+        throw error;
+      }
+      if (!response.ok) {
+        const detail = await response.json().catch(() => ({}));
+        const error = new Error(detail.detail || `${fallbackMessage} (HTTP ${response.status}).`);
+        error.status = response.status;
+        useWorkspaceStore.setState({ error: error.message });
+        throw error;
+      }
+      return response.json();
+    };
     return {
-      storeKey: `maestro-workspace:${workspaceId || 'unbound'}`,
-      list: async () => ({
-        threads: useWorkspaceStore.getState().threads.map(toRemoteThread),
-      }),
+      storeKey: `maestro-workspace:${apiBase}:${workspaceId || 'unbound'}`,
+      list: async () => {
+        if (!workspaceId) return { threads: [] };
+        const conversations = await request(
+          conversationsUrl,
+          undefined,
+          'Não foi possível carregar as conversas',
+        );
+        const catalog = Array.isArray(conversations) ? conversations : [];
+        const state = useWorkspaceStore.getState();
+        if (state.conversationsLoadedForWorkspace !== workspaceId) {
+          const selectedConversation = catalog.find((conversation) => conversation.id === state.activeThreadId)
+            || catalog[0]
+            || null;
+          if (selectedConversation) {
+            state.switchThread(selectedConversation.id, selectedConversation);
+          } else {
+            state.switchThread(null);
+          }
+          useWorkspaceStore.setState({ conversationsLoadedForWorkspace: workspaceId });
+        }
+        return { threads: catalog.map(toRemoteThread) };
+      },
       fetch: async (threadId) => {
-        const thread = getThread(threadId);
-        if (!thread) throw new Error(`Conversa ${threadId} não encontrada.`);
-        return toRemoteThread(thread);
+        const conversation = await request(
+          `${conversationsUrl}/${encodeURIComponent(threadId)}`,
+          undefined,
+          'Não foi possível carregar a conversa',
+        );
+        useWorkspaceStore.getState().ensureConversationRuntime(conversation);
+        return toRemoteThread(conversation);
       },
       initialize: async () => {
-        const state = useWorkspaceStore.getState();
-        if (!pendingNewThreadRef.current) {
-          const existing = state.threads.find((thread) => thread.id === state.activeThreadId);
-          if (existing) return { remoteId: existing.id };
-        }
-        pendingNewThreadRef.current = false;
-        const thread = await useWorkspaceStore.getState().createThread('Nova Conversa');
-        if (!thread) throw new Error('Não foi possível criar a conversa.');
-        return { remoteId: thread.id };
+        const conversation = await request(
+          conversationsUrl,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ title: 'Nova Conversa' }),
+          },
+          'Não foi possível criar a conversa',
+        );
+        useWorkspaceStore.getState().ensureConversationRuntime(conversation);
+        return { remoteId: conversation.id };
       },
       rename: async (threadId, title) => {
-        const renamed = await useWorkspaceStore.getState().renameThread(threadId, title);
-        if (!renamed) throw new Error('Não foi possível renomear a conversa.');
+        await request(
+          `${conversationsUrl}/${encodeURIComponent(threadId)}`,
+          {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ title }),
+          },
+          'Não foi possível renomear a conversa',
+        );
       },
       delete: async (threadId) => {
-        const deleted = await useWorkspaceStore.getState().deleteThread(threadId);
-        if (!deleted) throw new Error('Não foi possível excluir a conversa.');
+        const data = await request(
+          `${conversationsUrl}/${encodeURIComponent(threadId)}`,
+          { method: 'DELETE' },
+          'Não foi possível excluir a conversa',
+        );
+        const store = useWorkspaceStore.getState();
+        store.removeConversationRuntime(threadId);
+        const replacement = data?.replacement_conversation;
+        if (replacement && !useWorkspaceStore.getState().activeThreadId) {
+          useWorkspaceStore.getState().switchThread(replacement.id, replacement);
+        }
       },
       archive: async () => {
         throw new Error('Arquivamento de conversas não é suportado pelo WorkspaceStore.');
@@ -2095,17 +2152,11 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
         },
       }),
     };
-  }, [workspaceId]);
+  }, [apiBase, workspaceId]);
 
   const handleThreadIdChange = useCallback((threadId) => {
-    if (!threadId) {
-      pendingNewThreadRef.current = true;
-      useWorkspaceStore.setState({ activeThreadId: null });
-      return;
-    }
-    pendingNewThreadRef.current = false;
     const state = useWorkspaceStore.getState();
-    if (state.activeThreadId !== threadId && state.threads.some((thread) => thread.id === threadId)) {
+    if (state.activeThreadId !== (threadId || null)) {
       state.switchThread(threadId);
     }
   }, []);
@@ -2116,9 +2167,6 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
     threadId: activeThreadId || undefined,
     onThreadIdChange: handleThreadIdChange,
   });
-
-  const threadListVersion = useWorkspaceStore(state => JSON.stringify(state.threads.map(({ id, title }) => [id, title])));
-  useEffect(() => { void runtime.threads.reload(); }, [runtime, threadListVersion]);
 
   const sendToCurrentThread = async (content) => {
     const target = useWorkspaceStore.getState().activeThreadId;

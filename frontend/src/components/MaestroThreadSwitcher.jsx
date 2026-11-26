@@ -6,7 +6,6 @@ import {
   useAuiState,
 } from '@assistant-ui/react';
 import { Check, Pencil, Trash2 } from 'lucide-react';
-import { useWorkspaceStore } from '../store/workspaceStore';
 
 function MaestroThreadListItem() {
   const aui = useAui();
@@ -125,9 +124,7 @@ function MaestroThreadListItem() {
 const THREAD_LIST_COMPONENTS = { ThreadListItem: MaestroThreadListItem };
 
 export function MaestroThreadSwitcher({ onNewThreadIntent }) {
-  const threads = useWorkspaceStore((state) => state.threads) || [];
-  const activeThreadId = useWorkspaceStore((state) => state.activeThreadId);
-  const activeThread = threads.find((thread) => thread.id === activeThreadId);
+  const activeTitle = useAuiState((state) => state.threadListItem.title);
 
   return (
     <details
@@ -141,7 +138,7 @@ export function MaestroThreadSwitcher({ onNewThreadIntent }) {
       }}
     >
       <summary className="maestro-thread-trigger interactive-btn" aria-label="Selecionar ou criar conversa">
-        <span>{activeThread?.title || 'Agente Maestro'}</span>
+        <span>{activeTitle || 'Agente Maestro'}</span>
         <span className="maestro-thread-caret" aria-hidden="true">▼</span>
       </summary>
       <ThreadListPrimitive.Root className="maestro-thread-listbox" aria-label="Lista de conversas do workspace">

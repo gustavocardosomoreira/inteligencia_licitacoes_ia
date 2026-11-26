@@ -29,9 +29,20 @@ async function patchStore(page, patch) {
 async function openChat(page, { width = 1440, layout = 'floating', long = false, empty = false, variant = 'current' } = {}) {
   await page.setViewportSize({ width, height: 1000 });
   await page.emulateMedia({ reducedMotion: 'reduce' });
+  const remoteCatalog = [
+    { id: conversationId, title: 'Comparação de preços' },
+    { id: 'qa-second-thread', title: 'Segunda conversa de QA' },
+    { id: 'contrast-inactive', title: 'Conversa inativa' },
+  ];
   await page.route('**/api/**', async (route) => {
     const path = new URL(route.request().url()).pathname;
     let payload = [];
+    if (path.endsWith('/conversations')) payload = remoteCatalog;
+    const conversationMatch = path.match(/\/conversations\/([^/]+)$/);
+    if (conversationMatch) {
+      payload = remoteCatalog.find((conversation) => conversation.id === decodeURIComponent(conversationMatch[1]))
+        || { detail: 'Conversa não encontrada' };
+    }
     if (path.endsWith('/activity')) payload = { activity: [], turns: [], has_more: false, next_cursor: null };
     if (path.endsWith('/chat')) payload = { messages: [] };
     if (path.endsWith('/browser')) payload = { rows: [], total: 0 };
@@ -54,7 +65,7 @@ async function openChat(page, { width = 1440, layout = 'floating', long = false,
   await patchStore(page, {
     activeTab: 'workspace', currentWorkspace: { id: workspaceId, nome: 'Pesquisa de preços — equipamentos', modo_operacao: 'pesquisa_precos' },
     activeThreadId: conversationId, conversationsLoadedForWorkspace: workspaceId,
-    threads: [{ id: conversationId, title: 'Comparação de preços', messages, activity: [], turns: [], analysisStatus: 'idle' }],
+    threads: [{ id: conversationId, messages, activity: [], turns: [], analysisStatus: 'idle' }],
     candidates: [], browserRows: [], defaultChatLayout: layout,
   });
   await page.getByTestId('resting-chat-pill').click();
@@ -438,26 +449,6 @@ for (const variant of ['current', 'assistant']) {
     await page.screenshot({ path: testInfo.outputPath(`qa-${variant}-slash.png`) });
     await input.press('Escape');
 
-    await page.evaluate(async () => {
-      const url = performance.getEntriesByType('resource').map((entry) => entry.name)
-        .find((name) => new URL(name).pathname.endsWith('/src/store/workspaceStore.js'));
-      const { useWorkspaceStore } = await import(url);
-      const state = useWorkspaceStore.getState();
-      const current = state.threads.find((thread) => thread.id === state.activeThreadId);
-      useWorkspaceStore.setState({
-        threads: [
-          current,
-          {
-            id: 'qa-second-thread',
-            title: 'Segunda conversa de QA',
-            messages: [{ id: 'qa-second-welcome', role: 'assistant', status: { type: 'complete' }, content: 'Outra conversa.' }],
-            activity: [],
-            turns: [],
-            analysisStatus: 'idle',
-          },
-        ],
-      });
-    });
     await page.locator('summary[aria-label="Selecionar ou criar conversa"]').click();
     await expect(page.getByText('Segunda conversa de QA', { exact: true })).toBeVisible();
     const threadList = page.locator('.maestro-thread-listbox');
@@ -504,7 +495,6 @@ for (const variant of ['current', 'assistant']) {
         threads: [
           {
             id: conversationId,
-            title: 'Conversa ativa',
             messages: [
               { id: 'contrast-question', role: 'user', content: 'Confira o andamento.' },
               {
@@ -529,7 +519,6 @@ for (const variant of ['current', 'assistant']) {
           },
           {
             id: 'contrast-inactive',
-            title: 'Conversa inativa',
             messages: [],
             activity: [],
             turns: [],
