@@ -1149,6 +1149,49 @@ describe('Maestro activity history pagination', () => {
     unmount();
   });
 
+  it('coalesces concurrent explicit continuations into one activity history request', async () => {
+    let activityReads = 0;
+    let releaseSecondPage;
+    global.fetch = vi.fn(async (url) => {
+      if (String(url).includes('/activity')) {
+        activityReads += 1;
+        if (activityReads === 1) return { ok: true, json: async () => firstPage };
+        return new Promise((resolve) => { releaseSecondPage = resolve; });
+      }
+      if (String(url).endsWith('/chat')) {
+        return { ok: true, json: async () => ({ messages: [] }) };
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+
+    const { result, unmount } = renderHook(() => useMaestroRuntimeAdapter({
+      workspaceId,
+      apiBase: 'http://test-api',
+    }));
+
+    await waitFor(() => expect(result.current.activityHistoryStatus).toBe('ready'));
+    let firstContinuation;
+    let secondContinuation;
+    act(() => {
+      firstContinuation = result.current.loadMoreActivity();
+      secondContinuation = result.current.loadMoreActivity();
+    });
+    await waitFor(() => expect(releaseSecondPage).toBeTypeOf('function'));
+
+    expect(activityReads).toBe(2);
+    expect(global.fetch.mock.calls.filter(([url]) => String(url).includes('/activity'))).toHaveLength(2);
+
+    await act(async () => {
+      releaseSecondPage({ ok: true, json: async () => secondPage });
+      await Promise.all([firstContinuation, secondContinuation]);
+    });
+
+    expect(result.current.activity.map((item) => item.id)).toEqual(['1', '2']);
+    expect(result.current.activityHistoryHasMore).toBe(false);
+    expect(result.current.activityHistoryStatus).toBe('ready');
+    unmount();
+  });
+
   it('preserves loaded history and retries the same cursor after a page failure', async () => {
     let activityReads = 0;
     global.fetch = vi.fn(async (url) => {
@@ -1263,6 +1306,109 @@ describe('Maestro activity history pagination', () => {
     await waitFor(() => expect(result.current.activityHistoryStatus).toBe('unsupported'));
     expect(result.current.activityHistoryHasMore).toBeNull();
     expect(result.current.activityHistoryError).toContain('histórico pode estar incompleto');
+    unmount();
+  });
+
+  it.each([
+    ['missing', {}],
+    ['null', { has_more: null }],
+  ])('does not restore a historical HITL checkpoint when legacy pagination metadata is %s', async (_label, pagination) => {
+    global.fetch = vi.fn(async (url) => {
+      if (String(url).includes('/activity')) {
+        return {
+          ok: true,
+          json: async () => ({
+            activity: [{
+              id: 10,
+              turn_id: 'turn-old',
+              sequence: 1,
+              event_type: 'checkpoint',
+              status: 'awaiting_input',
+              summary: 'Pergunta antiga.',
+              metadata: { checkpoint_id: 'old-checkpoint' },
+              created_at: '2026-11-25T10:00:00Z',
+            }],
+            turns: [{
+              id: 'turn-old',
+              conversation_id: conversationId,
+              started_at: '2026-11-25T10:00:00Z',
+              outcome_status: 'waiting_for_input',
+            }],
+            ...pagination,
+          }),
+        };
+      }
+      if (String(url).endsWith('/chat')) {
+        return { ok: true, json: async () => ({ messages: [] }) };
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+
+    const { result, unmount } = renderHook(() => useMaestroRuntimeAdapter({
+      workspaceId,
+      apiBase: 'http://test-api',
+    }));
+
+    await waitFor(() => expect(result.current.activityHistoryStatus).toBe('unsupported'));
+    expect(result.current.activeCheckpoint).toBeNull();
+    expect(useWorkspaceStore.getState().threads[0].checkpointData).toBeUndefined();
+    expect(useWorkspaceStore.getState().threads[0].analysisStatus).not.toBe('checkpoint');
+    unmount();
+  });
+
+  it.each([
+    ['missing', {}],
+    ['null', { has_more: null }],
+  ])('preserves an existing live HITL checkpoint when legacy pagination metadata is %s', async (_label, pagination) => {
+    const liveCheckpoint = {
+      checkpoint_id: 'live-checkpoint',
+      turn_id: 'live-turn',
+      pergunta: 'Pergunta atual ao vivo.',
+      opcoes: ['Continuar'],
+    };
+    useWorkspaceStore.getState().updateThreadState(conversationId, {
+      checkpointData: liveCheckpoint,
+      analysisStatus: 'checkpoint',
+    });
+    global.fetch = vi.fn(async (url) => {
+      if (String(url).includes('/activity')) {
+        return {
+          ok: true,
+          json: async () => ({
+            activity: [{
+              id: 10,
+              turn_id: 'turn-old',
+              sequence: 1,
+              event_type: 'checkpoint',
+              status: 'awaiting_input',
+              summary: 'Pergunta antiga.',
+              metadata: { checkpoint_id: 'old-checkpoint' },
+              created_at: '2026-11-25T10:00:00Z',
+            }],
+            turns: [{
+              id: 'turn-old',
+              conversation_id: conversationId,
+              started_at: '2026-11-25T10:00:00Z',
+              outcome_status: 'waiting_for_input',
+            }],
+            ...pagination,
+          }),
+        };
+      }
+      if (String(url).endsWith('/chat')) {
+        return { ok: true, json: async () => ({ messages: [] }) };
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+
+    const { result, unmount } = renderHook(() => useMaestroRuntimeAdapter({
+      workspaceId,
+      apiBase: 'http://test-api',
+    }));
+
+    await waitFor(() => expect(result.current.activityHistoryStatus).toBe('unsupported'));
+    expect(result.current.activeCheckpoint).toEqual(liveCheckpoint);
+    expect(useWorkspaceStore.getState().threads[0].analysisStatus).toBe('checkpoint');
     unmount();
   });
 
@@ -1680,6 +1826,8 @@ describe('MaestroRuntimeAdapter - Persistent Thread & Resume Checkpoint', () => 
             status: 'awaiting_input', summary: 'Qual prioridade?',
             metadata: { checkpoint_id: 'input-reload', options: [{ id: '1', label: 'Rapidez' }] },
           }],
+          has_more: false,
+          next_cursor: null,
         } : { messages: [{ role: 'assistant', content: 'DECISÃO REGISTRADA', turn_id: 'turn-reload' }] },
       }));
       const { result, unmount } = renderHook(() => useMaestroRuntimeAdapter({

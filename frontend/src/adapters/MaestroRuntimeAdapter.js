@@ -851,7 +851,6 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
   const regularStreamsRef = useRef(new Map());
   const activeStreamThreadIdRef = useRef(null);
   const activeStreamTurnIdRef = useRef(null);
-  const activityHistoryRequestsRef = useRef(new Map());
   const activityHistoryLoadsRef = useRef(new Map());
 
   useEffect(() => {
@@ -953,9 +952,6 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
 
   const fetchActivityHistoryPage = useCallback((targetThreadId, cursor = null) => {
     if (!workspaceId || !targetThreadId) return Promise.resolve(false);
-    const requestKey = `${workspaceId}:${targetThreadId}`;
-    const pending = activityHistoryRequestsRef.current.get(requestKey);
-    if (pending) return pending;
 
     const query = [];
     if (targetThreadId !== 'default') query.push(`conversation_id=${encodeURIComponent(targetThreadId)}`);
@@ -974,8 +970,7 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
       activityHistoryError: null,
     });
 
-    let request;
-    request = (async () => {
+    return (async () => {
       try {
         const response = await fetch(url);
         if (!response?.ok) {
@@ -1023,7 +1018,7 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
               opcoes: latestCheckpoint.metadata.options || [],
             }
           : null;
-        const canRestoreCheckpoint = Boolean(checkpointData) && hasMore !== true;
+        const canRestoreCheckpoint = Boolean(checkpointData) && hasMore === false;
         const latestTurn = mergedTurns.filter(isRootTrajectory).at(-1);
         const hydratedAnalysisStatus = latestTurn?.outcome_status === 'completed'
           ? 'concluido'
@@ -1073,14 +1068,8 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
         });
         console.warn('Aviso ao carregar histórico de atividade do workspace:', error);
         return false;
-      } finally {
-        if (activityHistoryRequestsRef.current.get(requestKey) === request) {
-          activityHistoryRequestsRef.current.delete(requestKey);
-        }
       }
     })();
-    activityHistoryRequestsRef.current.set(requestKey, request);
-    return request;
   }, [apiBase, updateThreadActivity, updateThreadState, workspaceId]);
 
   const loadActivityHistory = useCallback((targetThreadId, initialCursor = null) => {
