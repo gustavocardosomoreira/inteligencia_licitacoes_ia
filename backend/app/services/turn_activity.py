@@ -1034,6 +1034,23 @@ class TurnActivityService:
             query = query.filter_by(conversation_id=conversation_id)
         return query.order_by(WorkspaceTurn.started_at.asc(), WorkspaceTurn.id.asc()).limit(safe_limit).all()
 
+    def latest_root_turn(
+        self,
+        workspace_id: str,
+        conversation_id: str,
+    ) -> Optional[WorkspaceTurn]:
+        """Return the latest durable root turn for a conversation."""
+        return (
+            self.db.query(WorkspaceTurn)
+            .filter_by(
+                workspace_id=workspace_id,
+                conversation_id=conversation_id,
+                parent_turn_id=None,
+            )
+            .order_by(WorkspaceTurn.started_at.desc(), WorkspaceTurn.id.desc())
+            .first()
+        )
+
 
 def serialize_activity(row: WorkspaceTurnActivity) -> dict[str, Any]:
     """Serialize safe activity with its application-owned row ID.

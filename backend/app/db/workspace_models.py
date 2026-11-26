@@ -466,7 +466,7 @@ class WorkspaceTurn(Base):
 
 
 class WorkspaceTurnSteering(Base):
-    """Durable ordered guidance addressed to one root Maestro turn."""
+    """Historical steering ledger and durable browser-queue admission."""
 
     __tablename__ = "workspace_turn_steering"
     __table_args__ = (
@@ -505,6 +505,7 @@ class WorkspaceTurnSteering(Base):
     requested_delivery_policy = Column(String(32), nullable=False, default="auto")
     delivery_mode = Column(String(32), nullable=True)
     status = Column(String(32), nullable=False, default="pending")
+    envelope_json = Column(Text, nullable=True)
     requested_at = Column(DateTime(timezone=True), nullable=False, default=_utcnow)
     applied_at = Column(DateTime(timezone=True), nullable=True)
     promoted_at = Column(DateTime(timezone=True), nullable=True)
