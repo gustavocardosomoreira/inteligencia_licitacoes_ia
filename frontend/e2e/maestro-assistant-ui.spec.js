@@ -251,13 +251,13 @@ test('Assistant UI: two streamed runs keep distinct ordered activity, grouped to
     await page.evaluate((turn) => {
       const emit = (event, data) => window.__emit(event, { ...data, turn_id: turn });
       emit('thought', { summary: 'O agente atualizou o raciocínio.', private_payload: 'PRIVATE_SENTINEL' });
-      emit('tool_call', { tool_name: 'buscar_pncp', step_id: 'search', args: { token: 'PRIVATE_SENTINEL' } });
-      emit('tool_result', { tool_name: 'buscar_pncp', step_id: 'search', result: 'PRIVATE_SENTINEL' });
+      emit('tool_call', { tool_name: 'buscar_pncp', step_id: 'search', activity_id: 'search-1', args: { token: 'PRIVATE_SENTINEL' } });
+      emit('tool_result', { tool_name: 'buscar_pncp', step_id: 'search', activity_id: 'search-1', result: 'PRIVATE_SENTINEL' });
       emit('thought', { summary: 'O agente atualizou o raciocínio.' });
-      emit('tool_call', { tool_name: 'ferramenta_nova', step_id: 'unknown' });
-      emit('tool_result', { tool_name: 'ferramenta_nova', step_id: 'unknown', status: 'error', error: 'PRIVATE_SENTINEL' });
-      emit('tool_call', { tool_name: 'buscar_pncp', step_id: 'search' });
-      emit('tool_result', { tool_name: 'buscar_pncp', step_id: 'search' });
+      emit('tool_call', { tool_name: 'ferramenta_nova', step_id: 'unknown', activity_id: 'unknown-1' });
+      emit('tool_result', { tool_name: 'ferramenta_nova', step_id: 'unknown', activity_id: 'unknown-1', status: 'error', error: 'PRIVATE_SENTINEL' });
+      emit('tool_call', { tool_name: 'buscar_pncp', step_id: 'search', activity_id: 'search-2' });
+      emit('tool_result', { tool_name: 'buscar_pncp', step_id: 'search', activity_id: 'search-2' });
       emit('message', { text: `Final ${turn}`, delta: false });
       emit('pipeline_step', { step: 'agent_run', status: 'completed' });
       window.__controller.close();

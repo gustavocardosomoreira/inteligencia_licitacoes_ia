@@ -15,6 +15,7 @@ function MaestroThreadListItem() {
   const [editing, setEditing] = useState(false);
   const [draftTitle, setDraftTitle] = useState('');
   const [titleError, setTitleError] = useState('');
+  const [saving, setSaving] = useState(false);
 
   const beginRename = () => {
     setDraftTitle(title);
@@ -22,7 +23,8 @@ function MaestroThreadListItem() {
     setEditing(true);
   };
 
-  const commitRename = () => {
+  const commitRename = async () => {
+    if (saving) return;
     const normalized = draftTitle.trim().replace(/\s+/g, ' ');
     if (!normalized) {
       setTitleError('Digite um título para a conversa.');
@@ -32,9 +34,16 @@ function MaestroThreadListItem() {
       setTitleError('O título deve ter no máximo 120 caracteres.');
       return;
     }
-    aui.threadListItem.rename(normalized);
-    setEditing(false);
+    setSaving(true);
     setTitleError('');
+    try {
+      await aui.threadListItem.rename(normalized);
+      setEditing(false);
+    } catch (error) {
+      setTitleError(error?.message || 'Não foi possível renomear a conversa.');
+    } finally {
+      setSaving(false);
+    }
   };
 
   const confirmDelete = (event) => {
@@ -57,6 +66,7 @@ function MaestroThreadListItem() {
             aria-label="Título da conversa"
             value={draftTitle}
             maxLength={120}
+            disabled={saving}
             onChange={(event) => {
               setDraftTitle(event.target.value);
               setTitleError('');
@@ -85,6 +95,7 @@ function MaestroThreadListItem() {
           type="button"
           aria-label="Salvar título"
           className="maestro-thread-action interactive-btn"
+          disabled={saving}
           onClick={commitRename}
         >
           <Check size={13} />

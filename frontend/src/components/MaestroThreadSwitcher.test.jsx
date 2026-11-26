@@ -121,6 +121,66 @@ describe('MaestroThreadSwitcher with remote assistant-ui thread runtime', () => 
     confirmSpy.mockRestore();
   });
 
+  it('keeps rename editable and shows the persistence error when the shared rename operation fails', async () => {
+    let rejectRename;
+    renameThread.mockImplementation(() => new Promise((resolve, reject) => {
+      rejectRename = reject;
+    }));
+    render(<Harness />);
+    fireEvent.click(screen.getByLabelText('Selecionar ou criar conversa'));
+    await screen.findByText('Análise extra');
+    fireEvent.click(screen.getByLabelText('Renomear Análise extra'));
+    const input = screen.getByLabelText('Título da conversa');
+    fireEvent.change(input, { target: { value: 'Análise revisada' } });
+    fireEvent.click(screen.getByLabelText('Salvar título'));
+
+    // The editor remains available while persistence is pending.
+    expect(screen.getByLabelText('Título da conversa')).toBe(input);
+    expect(useWorkspaceStore.getState().threads.find((thread) => thread.id === 'conversation-2').title)
+      .toBe('Análise extra');
+    await waitFor(() => expect(renameThread).toHaveBeenCalledWith('conversation-2', 'Análise revisada'));
+
+    await act(async () => {
+      rejectRename(new Error('Falha ao salvar o título.'));
+      await Promise.resolve();
+    });
+
+    expect(screen.getByLabelText('Título da conversa')).toBe(input);
+    expect(input.value).toBe('Análise revisada');
+    expect(screen.getByRole('alert').textContent).toContain('Falha ao salvar o título.');
+    expect(useWorkspaceStore.getState().threads.find((thread) => thread.id === 'conversation-2').title)
+      .toBe('Análise extra');
+  });
+
+  it('closes rename only after the shared operation persists the updated title', async () => {
+    let resolveRename;
+    renameThread.mockImplementation(() => new Promise((resolve) => {
+      resolveRename = resolve;
+    }));
+    render(<Harness />);
+    fireEvent.click(screen.getByLabelText('Selecionar ou criar conversa'));
+    await screen.findByText('Análise extra');
+    fireEvent.click(screen.getByLabelText('Renomear Análise extra'));
+    const input = screen.getByLabelText('Título da conversa');
+    fireEvent.change(input, { target: { value: 'Análise persistida' } });
+    fireEvent.click(screen.getByLabelText('Salvar título'));
+
+    await waitFor(() => expect(renameThread).toHaveBeenCalledWith('conversation-2', 'Análise persistida'));
+    expect(screen.getByLabelText('Título da conversa')).toBe(input);
+
+    await act(async () => {
+      useWorkspaceStore.setState((state) => ({
+        threads: state.threads.map((thread) => thread.id === 'conversation-2'
+          ? { ...thread, title: 'Análise persistida' }
+          : thread),
+      }));
+      resolveRename(true);
+    });
+
+    expect(await screen.findByText('Análise persistida')).toBeTruthy();
+    expect(screen.queryByLabelText('Título da conversa')).toBeNull();
+  });
+
   it('validates rename locally and cancels deletion before store mutation', async () => {
     render(<Harness />);
     fireEvent.click(screen.getByLabelText('Selecionar ou criar conversa'));
