@@ -1,11 +1,28 @@
-"""Lease lifecycle at its caller interface; DB failures here are local doubles."""
+"""Lease lifecycle coverage with local doubles and persisted SQLite state."""
 
 import asyncio
+from datetime import datetime, timedelta, timezone
 
 import pytest
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
 
+from app.db.models import Base
+from app.db.workspace_models import (
+    Workspace,
+    WorkspaceConversation,
+    WorkspaceConversationLease,
+    WorkspaceTurn,
+)
 from app.services.conversation_lease import ConversationLease, leased_event_stream
-from app.workspace_core import ExecutionContext
+from app.services.turn_activity import TurnActivityService
+from app.workspace_core import (
+    ConversationCases,
+    ExecutionContext,
+    PermitAllAuthorizationPolicy,
+)
+from app.workspace_core.service import WorkspaceCoreService
+from tests.conversation_fakes import AllowConversationDeletionRetention
 
 
 class _Session:
@@ -199,3 +216,110 @@ async def test_close_does_not_confirm_readiness_when_lease_release_fails():
     assert readiness["consumer_cleanup_succeeded"] is True
     assert readiness["ready_for_next_run"] is False
     assert readiness["reason"] == "lease_release_failed"
+
+
+@pytest.mark.asyncio
+async def test_cleanup_failure_keeps_persisted_lease_and_blocks_successor(tmp_path):
+    engine = create_engine(f"sqlite:///{tmp_path / 'lease-recovery.db'}")
+    Base.metadata.create_all(bind=engine)
+    sessions = sessionmaker(bind=engine, expire_on_commit=False)
+    workspace = Workspace(
+        id="cleanup-failure-workspace",
+        descricao_necessidade="Teste de lease após falha de cleanup",
+        criterios_json="{}",
+    )
+    conversation = WorkspaceConversation(
+        id="cleanup-failure-conversation",
+        workspace_id=workspace.id,
+        title="Conversa de teste",
+    )
+    with sessions() as db:
+        db.add_all([workspace, conversation])
+        db.commit()
+
+    core = WorkspaceCoreService()
+    cases = ConversationCases(
+        core,
+        PermitAllAuthorizationPolicy(),
+        AllowConversationDeletionRetention(),
+    )
+    context = ExecutionContext.system(workspace.id, subject="cleanup-failure-test")
+    lease = ConversationLease(cases, sessions, context, workspace.id, conversation.id)
+    assert lease.acquire()
+
+    with sessions() as db:
+        activity = TurnActivityService(db)
+        activity.start_turn(
+            workspace.id,
+            conversation_id=conversation.id,
+            turn_id=lease.token,
+        )
+        activity.finish_turn(
+            workspace.id,
+            lease.token,
+            status="failed",
+            conversation_id=conversation.id,
+        )
+
+    lease._consumer_cleanup_succeeded = False
+    lease.mark_consumer_finalized("failed")
+    readiness = await lease.close()
+
+    assert readiness["ready_for_next_run"] is False
+    assert readiness["reason"] == "consumer_cleanup_failed"
+    with sessions() as observer:
+        persisted_lease = observer.query(WorkspaceConversationLease).filter_by(
+            workspace_id=workspace.id,
+            conversation_id=conversation.id,
+        ).one_or_none()
+        persisted_token = persisted_lease.lease_token if persisted_lease else None
+        persisted_turn = observer.query(WorkspaceTurn).filter_by(id=lease.token).one()
+        assert persisted_turn.execution_ready_at is None
+
+    with sessions() as successor:
+        successor_acquired = core.acquire_conversation_lease(
+            successor,
+            workspace.id,
+            "successor-owner",
+            conversation.id,
+        )
+    assert (persisted_token, successor_acquired) == (lease.token, False)
+
+    with sessions() as recovery:
+        persisted_lease = recovery.query(WorkspaceConversationLease).filter_by(
+            workspace_id=workspace.id,
+            conversation_id=conversation.id,
+        ).one()
+        persisted_lease.expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+        recovery.commit()
+        assert core.acquire_conversation_lease(
+            recovery,
+            workspace.id,
+            "recovered-owner",
+            conversation.id,
+        )
+        assert not core.renew_conversation_lease(
+            recovery,
+            workspace.id,
+            lease.token,
+            conversation_id=conversation.id,
+        )
+        assert not core.release_conversation_lease(
+            recovery,
+            workspace.id,
+            lease.token,
+            conversation.id,
+            confirm_readiness=True,
+        )
+        assert recovery.query(WorkspaceConversationLease).filter_by(
+            workspace_id=workspace.id,
+            conversation_id=conversation.id,
+        ).one().lease_token == "recovered-owner"
+        successor_turn = TurnActivityService(recovery).start_turn(
+            workspace.id,
+            conversation_id=conversation.id,
+            turn_id="recovered-owner",
+        )
+        assert successor_turn == "recovered-owner"
+
+    engine.dispose()

@@ -181,6 +181,17 @@ def test_release_readiness_is_scoped_to_the_finalized_root_turn(db_session):
         confirm_readiness=True,
     )
     assert db_session.query(WorkspaceTurn).filter_by(id=child.id).one().execution_ready_at is None
+    assert db_session.query(WorkspaceConversationLease).filter_by(
+        workspace_id=workspace.id,
+        conversation_id=conversation.id,
+        lease_token=child.id,
+    ).one_or_none() is not None
+    assert not core.acquire_conversation_lease(
+        db_session,
+        workspace.id,
+        "successor-owner",
+        conversation.id,
+    )
 
 
 @pytest.mark.parametrize("lease_live", [True, False])

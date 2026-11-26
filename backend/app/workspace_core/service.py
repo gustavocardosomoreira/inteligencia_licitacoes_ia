@@ -1374,36 +1374,47 @@ class WorkspaceCoreService:
         *,
         confirm_readiness: bool = False,
     ) -> bool:
+        if not confirm_readiness:
+            return False
+
         query = db.query(WorkspaceConversationLease).filter_by(
             workspace_id=workspace_id,
             lease_token=lease_token,
         )
         if conversation_id is not None:
             query = query.filter_by(conversation_id=conversation_id)
-        released_count = query.delete(synchronize_session=False)
-        ready = False
-        if released_count == 1 and confirm_readiness:
-            turn_query = db.query(WorkspaceTurn).filter_by(
+        lease = query.with_for_update().one_or_none()
+        if lease is None:
+            db.rollback()
+            return False
+
+        turn = (
+            db.query(WorkspaceTurn)
+            .filter_by(
                 id=lease_token,
                 workspace_id=workspace_id,
+                conversation_id=lease.conversation_id,
             )
-            if conversation_id is not None:
-                turn_query = turn_query.filter_by(conversation_id=conversation_id)
-            turn = turn_query.with_for_update().one_or_none()
-            if (
-                turn is not None
-                and turn.parent_turn_id is None
-                and turn.trajectory_kind == "main"
-                and turn.trajectory_id == turn.id
-                and turn.completed_at is not None
-                and turn.outcome_status in {"completed", "failed", "stopped", "cancelled"}
-            ):
-                # Persist readiness atomically with lease release. A terminal
-                # status by itself is deliberately insufficient.
-                turn.execution_ready_at = datetime.now(timezone.utc)
-                ready = True
+            .with_for_update()
+            .one_or_none()
+        )
+        if not (
+            turn is not None
+            and turn.parent_turn_id is None
+            and turn.trajectory_kind == "main"
+            and turn.trajectory_id == turn.id
+            and turn.completed_at is not None
+            and turn.outcome_status in {"completed", "failed", "stopped", "cancelled"}
+        ):
+            db.rollback()
+            return False
+
+        # Persist readiness atomically with lease release. A terminal status
+        # or an unconfirmed cleanup is deliberately insufficient.
+        turn.execution_ready_at = datetime.now(timezone.utc)
+        db.delete(lease)
         db.commit()
-        return ready
+        return True
 
     def renew_conversation_lease(
         self,
