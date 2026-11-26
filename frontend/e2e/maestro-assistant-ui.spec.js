@@ -32,7 +32,7 @@ async function openChat(page, { width = 1440, layout = 'floating', long = false,
   await page.route('**/api/**', async (route) => {
     const path = new URL(route.request().url()).pathname;
     let payload = [];
-    if (path.endsWith('/activity')) payload = { activity: [], turns: [] };
+    if (path.endsWith('/activity')) payload = { activity: [], turns: [], has_more: false, next_cursor: null };
     if (path.endsWith('/chat')) payload = { messages: [] };
     if (path.endsWith('/browser')) payload = { rows: [], total: 0 };
     if (path.endsWith('/references')) {

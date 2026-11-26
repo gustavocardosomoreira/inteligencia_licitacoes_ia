@@ -30,6 +30,14 @@ A fixture do E2E de atividade agora envia `activity_id` público por execução 
 - Referências, @, slash, HITL, investigação, trajetórias, inspector e fallback Tool UI foram cobertos pela caracterização/E2E existentes; IME e integrações externas reais não foram testados nesta execução.
 - Fixtures e QA local não são evidência de inspeção de workspace real. A matriz usa servidor E2E local e dados sintéticos.
 - Dispensa documental: os documentos existentes continuam corretos; este slice não cria seam nem altera o contrato de domínio, só passa a respeitar a Promise já exposta pelo runtime. Este registro guarda a implementação e as evidências exigidas.
-- Etapa encerrada após IMPLEMENT. Review, FIX, PR, push, merge e ticket seguinte não foram iniciados.
+- A implementação original foi encerrada antes do review; o FIX visual autorizado após a revisão está registrado abaixo. PR, push, merge e ticket seguinte não foram iniciados.
 
+## FIX visual pós-review
 
+- Alteração mínima na fixture de `frontend/e2e/maestro-assistant-ui.spec.js`: a resposta de `/activity` agora declara explicitamente `has_more: false` e `next_cursor: null` junto de `activity`/`turns`, representando uma página completa. Nenhum código de produção, layout ou política de paginação foi alterado.
+- Evidência pré-fix: `npx playwright test e2e/maestro-assistant-ui.spec.js -g "visual QA matrix"` passou 2/2, e a captura `qa-current-activity.png` exibiu o aviso amarelo de histórico potencialmente incompleto. A matriz já existente não falhava por esse texto, por isso a captura foi usada como caracterização visual.
+- Evidência pós-fix: o mesmo comando passou 2/2; as capturas `qa-current-activity.png` e `qa-assistant-activity.png`, em `frontend/test-results/e2e-artifacts/`, não exibem mais o aviso. As capturas são artefatos locais ignorados pelo Git.
+- Regressão do spec completo: `npx playwright test e2e/maestro-assistant-ui.spec.js` passou 21/21.
+- `git diff --check`: passou no estado final do FIX.
+- Limites mantidos: nenhum teste artificial foi criado; nenhum agente/review automático, T06/T09, integração/merge, push, deploy, Railway, banco do usuário ou provider pago foi usado. `t07-review-sol56.md` não foi editado.
+- FIX encerrado para retorno à conversa principal; o próximo passo fica a cargo dela.
