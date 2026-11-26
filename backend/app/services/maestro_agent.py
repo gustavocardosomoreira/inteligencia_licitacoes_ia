@@ -12,7 +12,7 @@ from dataclasses import asdict
 from importlib.metadata import PackageNotFoundError, version as package_version
 from pathlib import Path
 from datetime import datetime, timezone
-from typing import List, Dict, Any, Optional, AsyncGenerator, Awaitable, Callable, Protocol
+from typing import List, Dict, Any, Optional, AsyncGenerator, Callable, Protocol
 from sqlalchemy.orm import Session, sessionmaker
 
 from google.antigravity import Agent, LocalOpenAIAgentConfig, CapabilitiesConfig
@@ -430,82 +430,6 @@ def _detach_stale_step_read(task: asyncio.Task, step_stream: Any) -> None:
 
     task.add_done_callback(cleanup)
     task.cancel()
-
-
-class _LocalToolCompletionStrategy:
-    """Observe terminal local tool results without widening the public agent contract."""
-
-    def __init__(
-        self,
-        strategy: Any,
-        callback: Callable[[str, str, str], Awaitable[None]],
-    ) -> None:
-        self._strategy = strategy
-        self._callback = callback
-
-    async def __aenter__(self):
-        await self._strategy.__aenter__()
-        connection = self._strategy.connect()
-        processor = getattr(connection, "_processor", None)
-        send_tool_results = getattr(processor, "_send_tool_results", None)
-        if processor is None or send_tool_results is None:
-            return self
-
-        async def send_tool_results_with_completion(results):
-            await send_tool_results(results)
-            for result in results:
-                tool_name = getattr(
-                    getattr(result, "name", None),
-                    "value",
-                    getattr(result, "name", None),
-                )
-                call_id = getattr(result, "id", None)
-                if not isinstance(tool_name, str) or not tool_name:
-                    continue
-                if not isinstance(call_id, str) or not call_id:
-                    continue
-                status = (
-                    "error"
-                    if getattr(result, "error", None) is not None
-                    or getattr(result, "exception", None) is not None
-                    else "completed"
-                )
-                try:
-                    await self._callback(tool_name, call_id, status)
-                except Exception:
-                    logger.exception("Failed to capture local tool completion")
-
-        processor._send_tool_results = send_tool_results_with_completion
-        return self
-
-    async def __aexit__(self, exc_type, exc_val, exc_tb):
-        return await self._strategy.__aexit__(exc_type, exc_val, exc_tb)
-
-    def connect(self):
-        return self._strategy.connect()
-
-
-class PersistentLocalOpenAIAgentConfig(LocalOpenAIAgentConfig):
-    """Native AGY configuration with safe local tool-completion observation.
-
-    SDK 0.1.23 forwards continuation and compaction configuration itself.
-    Delegate strategy construction so new SDK fields are never silently lost.
-    """
-
-    local_tool_completion_callback: Optional[
-        Callable[[str, str, str], Awaitable[None]]
-    ] = None
-
-    def create_strategy(self, *, tool_runner, hook_runner):
-        strategy = super().create_strategy(
-            tool_runner=tool_runner, hook_runner=hook_runner,
-        )
-        if self.local_tool_completion_callback is None:
-            return strategy
-        return _LocalToolCompletionStrategy(
-            strategy,
-            self.local_tool_completion_callback,
-        )
 
 
 class InvalidSavedAgentConversationError(ValueError):
@@ -1249,6 +1173,34 @@ class WorkspaceAgentRuntime:
                 return
             pending_local_tool_results[call_id] = result
 
+        async def capture_local_tool_result(result: agy_types.ToolResult) -> None:
+            """Project the SDK's public tool result without its private payload."""
+            tool_name = getattr(result.name, "value", result.name)
+            call_id = result.id
+            if not isinstance(tool_name, str) or not isinstance(call_id, str):
+                return
+            status = (
+                "error"
+                if result.error is not None or result.exception is not None
+                else "completed"
+            )
+            try:
+                await capture_local_tool_completion(tool_name, call_id, status)
+            except Exception:
+                logger.exception("Failed to capture local tool completion")
+
+        async def capture_local_tool_error(error: Exception) -> None:
+            """Observe failed tools while preserving AGY's default error message."""
+            tool_name = getattr(error, "tool_name", None)
+            tool_name = getattr(tool_name, "value", tool_name)
+            call_id = getattr(error, "call_id", None)
+            if not isinstance(tool_name, str) or not isinstance(call_id, str):
+                return
+            try:
+                await capture_local_tool_completion(tool_name, call_id, "error")
+            except Exception:
+                logger.exception("Failed to capture local tool completion")
+
         def attach_local_tool_start_attribution(
             result: AgentEvent, start_payload: dict[str, Any]
         ) -> AgentEvent:
@@ -1519,8 +1471,8 @@ class WorkspaceAgentRuntime:
                     conversation_id: Optional[str],
                     continuation_mode: agy_types.SessionContinuationMode,
                     save_dir: Optional[str] = storage_path,
-                ) -> PersistentLocalOpenAIAgentConfig:
-                    return PersistentLocalOpenAIAgentConfig(
+                ) -> LocalOpenAIAgentConfig:
+                    return LocalOpenAIAgentConfig(
                         model=bridge.model,
                         # AGY's Go harness appends /v1 to GemmaEndpoint URLs.
                         # Passing the conventional OpenAI URL here would produce
@@ -1549,7 +1501,6 @@ class WorkspaceAgentRuntime:
                         ),
                         compaction_config=agy_types.CompactionConfig(token_threshold=100000),
                         tools=tools,
-                        local_tool_completion_callback=capture_local_tool_completion,
                         subagents=(
                             [
                                 self._deep_analysis_subagent(
@@ -1570,6 +1521,8 @@ class WorkspaceAgentRuntime:
                         skills_paths=[default_agent_skills_path()],
                         hooks=[
                             agy_hooks.pre_tool_call_decide(guard_turn_tool_calls),
+                            agy_hooks.post_tool_call(capture_local_tool_result),
+                            agy_hooks.on_tool_error(capture_local_tool_error),
                             *(
                                 [agy_hooks.on_interaction(handle_turn_interaction)]
                                 if turn_control is not None
