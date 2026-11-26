@@ -65,6 +65,8 @@ async def test_leased_event_stream_fences_slow_source_when_renewal_loses_ownersh
         assert source_started.is_set()
         await asyncio.wait_for(source_closed.wait(), timeout=1)
         assert cases.released == 1
+        assert lease._readiness_result["ready_for_next_run"] is False
+        assert lease._readiness_result["reason"] == "lease_lost"
     finally:
         await stream.aclose()
 
@@ -80,6 +82,9 @@ async def test_leased_event_stream_releases_lease_when_source_cleanup_fails():
     )
 
     class FailingCleanupSource:
+        def __init__(self):
+            self.close_calls = 0
+
         def __aiter__(self):
             return self
 
@@ -87,13 +92,110 @@ async def test_leased_event_stream_releases_lease_when_source_cleanup_fails():
             raise StopAsyncIteration
 
         async def aclose(self):
-            raise RuntimeError("source cleanup failed")
+            self.close_calls += 1
+            if self.close_calls == 1:
+                raise RuntimeError("source cleanup failed")
 
-    stream = leased_event_stream(lease, FailingCleanupSource())
+    source = FailingCleanupSource()
+    stream = leased_event_stream(lease, source)
     try:
         with pytest.raises(RuntimeError, match="source cleanup failed"):
             await asyncio.wait_for(anext(stream), timeout=1)
+        # The non-SSE endpoint also calls aclose from its outer finally. A
+        # successful second close must not erase the first cleanup failure.
+        await source.aclose()
+        assert source.close_calls == 2
         assert cases.released == 1
+        assert lease._consumer_cleanup_succeeded is False
+        assert lease._readiness_result["ready_for_next_run"] is False
+        assert lease._readiness_result["reason"] == "consumer_cleanup_failed"
     finally:
         await stream.aclose()
         await lease.close()
+
+
+@pytest.mark.asyncio
+async def test_close_does_not_confirm_readiness_without_consumer_finalization():
+    cases = _Cases(True)
+    lease = ConversationLease(
+        cases,
+        _Session,
+        ExecutionContext.system("ws-unfinalized", subject="test"),
+        "ws-unfinalized",
+    )
+
+    readiness = await lease.close()
+
+    assert cases.released == 1
+    assert readiness["consumer_finalized"] is False
+    assert readiness["ready_for_next_run"] is False
+    assert readiness["reason"] == "consumer_not_finalized"
+
+
+@pytest.mark.asyncio
+async def test_close_does_not_confirm_readiness_for_nonterminal_consumer_outcome():
+    cases = _Cases(True)
+    lease = ConversationLease(
+        cases,
+        _Session,
+        ExecutionContext.system("ws-awaiting-input", subject="test"),
+        "ws-awaiting-input",
+    )
+    lease._consumer_cleanup_succeeded = True
+    lease.mark_consumer_finalized("awaiting_input")
+
+    readiness = await lease.close()
+
+    assert cases.released == 1
+    assert readiness["consumer_finalized"] is True
+    assert readiness["ready_for_next_run"] is False
+    assert readiness["reason"] == "turn_not_terminal"
+
+
+@pytest.mark.asyncio
+async def test_close_does_not_confirm_readiness_when_cleanup_failed_after_finalization():
+    cases = _Cases(True)
+    lease = ConversationLease(
+        cases,
+        _Session,
+        ExecutionContext.system("ws-cleanup-failed", subject="test"),
+        "ws-cleanup-failed",
+    )
+    lease._consumer_cleanup_succeeded = False
+    lease.mark_consumer_finalized("completed")
+
+    readiness = await lease.close()
+
+    assert cases.released == 1
+    assert readiness["consumer_finalized"] is True
+    assert readiness["consumer_cleanup_succeeded"] is False
+    assert readiness["ready_for_next_run"] is False
+    assert readiness["reason"] == "consumer_cleanup_failed"
+
+
+@pytest.mark.asyncio
+async def test_close_does_not_confirm_readiness_when_lease_release_fails():
+    class ReleaseFailureCases(_Cases):
+        def release_lease(self, *_args, **_kwargs):
+            self.released += 1
+            raise RuntimeError("lease release failed")
+
+    cases = ReleaseFailureCases(True)
+    lease = ConversationLease(
+        cases,
+        _Session,
+        ExecutionContext.system("ws-release-failed", subject="test"),
+        "ws-release-failed",
+    )
+    lease._consumer_cleanup_succeeded = True
+    lease.mark_consumer_finalized("completed")
+
+    readiness = await lease.close()
+    repeated_readiness = await lease.close()
+
+    assert cases.released == 1
+    assert repeated_readiness == readiness
+    assert readiness["consumer_finalized"] is True
+    assert readiness["consumer_cleanup_succeeded"] is True
+    assert readiness["ready_for_next_run"] is False
+    assert readiness["reason"] == "lease_release_failed"

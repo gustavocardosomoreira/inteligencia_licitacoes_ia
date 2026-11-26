@@ -619,6 +619,10 @@ describe('workspace chat persistence', () => {
       trajectory_id: 'child-public-1',
       trajectory_attribution: 'verified',
     });
+    expect(projectLiveTurnActivity('execution_readiness', {
+      turn_id: 'turn-root',
+      ready_for_next_run: true,
+    })).toBeNull();
   });
 
   it('keeps an SDK trajectory unverified unless the backend sends explicit attribution', () => {
@@ -748,6 +752,25 @@ describe('workspace chat persistence', () => {
         outcome_status: 'failed',
       },
     ]);
+  });
+
+  it('hydrates readiness only from the server-owned turn confirmation', () => {
+    expect(hydrateWorkspaceTurns([{
+      id: 'turn-ready',
+      outcome_status: 'stopped',
+      execution_ready_at: '2026-11-25T20:00:00Z',
+      ready_for_next_run: true,
+      provider_payload: 'must not reach the UI',
+    }])).toEqual([{
+      id: 'turn-ready',
+      workspace_id: undefined,
+      conversation_id: undefined,
+      outcome_status: 'stopped',
+      started_at: null,
+      completed_at: null,
+      execution_ready_at: '2026-11-25T20:00:00Z',
+      ready_for_next_run: true,
+    }]);
   });
 
   it('Test 4 (Stopped durável): hydrates a stopped turn with its activity correctly', () => {
@@ -1795,6 +1818,8 @@ describe('MaestroRuntimeAdapter - cancellation race', () => {
               outcome_status: stopped ? 'stopped' : 'running',
               started_at: '2026-09-05T10:00:00Z',
               completed_at: stopped ? '2026-09-05T10:00:02Z' : null,
+              execution_ready_at: stopped ? '2026-09-05T10:00:02Z' : null,
+              ready_for_next_run: stopped,
             }],
           }),
         };
@@ -2292,16 +2317,40 @@ describe('MaestroRuntimeAdapter - response ownership', () => {
     expect(useWorkspaceStore.getState().threads.find((thread) => thread.id === 'conversation-owner')?.chatNeedsReconciliation).toBe(false);
   });
 
-  it('marks partial output complete after the server confirms cancellation', async () => {
+  it.each([
+    [true, 'stopped', 'main', true, 'complete', 'parado'],
+    [false, 'running', 'main', false, 'in_progress', 'analisando'],
+    [true, 'stopped', 'child', false, 'in_progress', 'analisando'],
+  ])('uses server readiness before completing partial output (ready=%s)', async (
+    ready, outcome, trajectoryKind, expectedCancelled, messageStatus, analysisStatus,
+  ) => {
     let rejectPendingRead;
-    let readCount = 0;
+    let activityReads = 0;
+    let streamReads = 0;
     global.fetch = vi.fn(async (url, options = {}) => {
-      if (url.includes('/activity')) return { ok: true, json: async () => ({ activity: [], turns: [] }) };
+      if (url.includes('/activity')) {
+        activityReads += 1;
+        return {
+          ok: true,
+          json: async () => ({
+            activity: [],
+            turns: activityReads > 1 ? [{
+              id: 'turn-owner',
+              trajectory_kind: trajectoryKind,
+              ...(trajectoryKind === 'child' ? { parent_turn_id: 'turn-parent' } : {}),
+              outcome_status: outcome,
+              completed_at: ready ? '2026-11-25T20:00:00Z' : null,
+              execution_ready_at: ready ? '2026-11-25T20:00:00Z' : null,
+              ready_for_next_run: ready,
+            }] : [],
+          }),
+        };
+      }
       if (url.endsWith('/chat/stream')) {
         return { ok: true, body: { getReader: () => ({
           read: vi.fn(() => {
-            readCount += 1;
-            if (readCount === 1) {
+            streamReads += 1;
+            if (streamReads === 1) {
               return Promise.resolve({
                 done: false,
                 value: new TextEncoder().encode(
@@ -2317,7 +2366,7 @@ describe('MaestroRuntimeAdapter - response ownership', () => {
         }) } };
       }
       if (url.endsWith('/turns/turn-owner/cancel') && options.method === 'POST') {
-        return { ok: true, status: 200, json: async () => ({ status: 'stopped' }) };
+        return { ok: true, status: 202, json: async () => ({ status: 'cancel_requested', ready_for_next_run: false }) };
       }
       if (options.method === 'PUT') return { ok: true };
       throw new Error(`Unexpected request ${url}`);
@@ -2333,15 +2382,15 @@ describe('MaestroRuntimeAdapter - response ownership', () => {
     await act(async () => { cancelled = await result.current.cancelTurn(); });
     await act(async () => { await send; });
 
-    expect(cancelled).toBe(true);
+    expect(cancelled).toBe(expectedCancelled);
     expect(rejectPendingRead).toBeTypeOf('function');
     expect(result.current.messages.at(-1)).toMatchObject({
       role: 'assistant',
       content: [{ type: 'text', text: 'Resultado parcial' }],
-      status: { type: 'complete' },
+      status: { type: messageStatus },
     });
     const thread = useWorkspaceStore.getState().threads.find((item) => item.id === 'conversation-owner');
-    expect(thread?.analysisStatus).toBe('parado');
+    expect(thread?.analysisStatus).toBe(analysisStatus);
     expect(thread?.chatNeedsReconciliation).toBe(true);
   });
 
@@ -2359,7 +2408,13 @@ describe('MaestroRuntimeAdapter - response ownership', () => {
       if (url.includes('/activity')) {
         activityReads += 1;
         return { ok: true, json: async () => ({ activity: [], turns: activityReads === 1 ? [] : [
-          { id: 'turn-owner', trajectory_kind: 'main', outcome_status: outcome },
+          {
+            id: 'turn-owner',
+            trajectory_kind: 'main',
+            outcome_status: outcome,
+            ready_for_next_run: ['stopped', 'cancelled'].includes(outcome),
+            execution_ready_at: ['stopped', 'cancelled'].includes(outcome) ? '2026-11-25T20:00:00Z' : null,
+          },
         ] }) };
       }
       if (url.endsWith('/chat/stream')) return { ok: true, body: { getReader: () => ({
@@ -2395,7 +2450,7 @@ describe('MaestroRuntimeAdapter - response ownership', () => {
       content: [{ type: 'text', text: 'Resultado parcial' }], status: { type: confirmed ? 'complete' : 'in_progress' },
     });
     expect(result.current.activeTurn.outcome_status).toBe(outcome);
-    expect(useWorkspaceStore.getState().threads[0].analysisStatus).toBe(confirmed ? 'parado' : outcome === 'failed' ? 'erro' : 'analisando');
+    expect(useWorkspaceStore.getState().threads[0].analysisStatus).toBe(confirmed ? 'parado' : 'analisando');
     const writes = global.fetch.mock.calls.filter(([, options = {}]) => options.method === 'PUT');
     expect(writes).toHaveLength(1);
     expect(JSON.parse(writes[0][1].body).messages.some((message) => message.role === 'assistant' && message.turn_id === 'turn-owner')).toBe(false);

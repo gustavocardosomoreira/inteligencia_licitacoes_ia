@@ -1645,16 +1645,12 @@ async def _cancel_workspace_turn(
     control = turn_execution_registry.get(turn_id)
     if control is None:
         raise HTTPException(status_code=409, detail=_restart_limited_detail())
-    activity_sessions = _short_session_factory(db)
     await control.cancel()
-    with activity_sessions() as activity_db:
-        TurnActivityService(activity_db).finish_turn(
-            workspace_id,
-            turn_id,
-            status="stopped",
-            conversation_id=turn["conversation_id"],
-        )
-    return {"turn_id": turn_id, "status": "stopped"}
+    return {
+        "turn_id": turn_id,
+        "status": "cancel_requested",
+        "ready_for_next_run": False,
+    }
 
 
 async def _answer_workspace_turn(
@@ -1688,7 +1684,11 @@ async def _answer_workspace_turn(
     return {"turn_id": turn_id, "status": "accepted"}
 
 
-@router.post("/{workspace_id}/turns/{turn_id}/cancel", summary="Cancelar um turno ativo")
+@router.post(
+    "/{workspace_id}/turns/{turn_id}/cancel",
+    summary="Solicitar cancelamento de um turno ativo",
+    status_code=202,
+)
 async def cancel_workspace_turn(
     workspace_id: str,
     turn_id: str,
@@ -1914,6 +1914,9 @@ async def run_agent_task(
     response_text: list[str] = []
     turn_status = "completed"
     runtime_stream = None
+    guarded_events = None
+    runtime_cleanup_succeeded = False
+    finalization_succeeded = False
 
     def append_compat_event(agent_event, activity_row) -> None:
         nonlocal turn_status
@@ -1968,7 +1971,8 @@ async def run_agent_task(
             db=None,
             execution_context=execution_context,
         )
-        async for agent_event in lease_guarded_events(lease, runtime_stream):
+        guarded_events = lease_guarded_events(lease, runtime_stream)
+        async for agent_event in guarded_events:
             with activity_sessions() as activity_db:
                 activity_row = TurnActivityService(activity_db).record_event(
                     workspace_id,
@@ -1984,10 +1988,21 @@ async def run_agent_task(
                 "result": "".join(response_text),
             })
         return {"events": events}
+    except asyncio.CancelledError:
+        turn_status = "stopped"
+        raise
+    except Exception:
+        turn_status = "failed"
+        raise
     finally:
         try:
-            if runtime_stream is not None:
+            if guarded_events is not None:
+                await guarded_events.aclose()
+            elif runtime_stream is not None:
                 await runtime_stream.aclose()
+            else:
+                lease._consumer_cleanup_succeeded = True
+            runtime_cleanup_succeeded = True
         finally:
             try:
                 control = turn_execution_registry.get(turn_id)
@@ -2006,9 +2021,16 @@ async def run_agent_task(
                         turn_id,
                         conversation_id,
                     )
+                finalization_succeeded = True
             finally:
-                turn_execution_registry.unregister(turn_id)
-                await lease.close()
+                try:
+                    turn_execution_registry.unregister(turn_id)
+                finally:
+                    try:
+                        if runtime_cleanup_succeeded and finalization_succeeded:
+                            lease.mark_consumer_finalized(turn_status)
+                    finally:
+                        await lease.close()
 
 def _workspace_turn_context(
     ws,
@@ -2254,6 +2276,9 @@ async def workspace_chat(
     turn_status = "completed"
     assistant_text = ""
     runtime_stream = None
+    guarded_events = None
+    runtime_cleanup_succeeded = False
+    finalization_succeeded = False
     try:
         agent_service = MaestroAgentService(
             session_factory=activity_sessions,
@@ -2264,7 +2289,8 @@ async def workspace_chat(
             db=None,
             execution_context=execution_context,
         )
-        async for event in lease_guarded_events(lease, runtime_stream):
+        guarded_events = lease_guarded_events(lease, runtime_stream)
+        async for event in guarded_events:
             with activity_sessions() as activity_db:
                 activity = TurnActivityService(activity_db)
                 activity_row = activity.record_event(workspace_id, turn_id, event)
@@ -2305,8 +2331,13 @@ async def workspace_chat(
         raise
     finally:
         try:
-            if runtime_stream is not None:
+            if guarded_events is not None:
+                await guarded_events.aclose()
+            elif runtime_stream is not None:
                 await runtime_stream.aclose()
+            else:
+                lease._consumer_cleanup_succeeded = True
+            runtime_cleanup_succeeded = True
         finally:
             try:
                 control = turn_execution_registry.get(turn_id)
@@ -2323,9 +2354,16 @@ async def workspace_chat(
                         turn_status,
                         assistant_text,
                     )
+                finalization_succeeded = True
             finally:
-                turn_execution_registry.unregister(turn_id)
-                await lease.close()
+                try:
+                    turn_execution_registry.unregister(turn_id)
+                finally:
+                    try:
+                        if runtime_cleanup_succeeded and finalization_succeeded:
+                            lease.mark_consumer_finalized(turn_status)
+                    finally:
+                        await lease.close()
 
 @router.post("/{workspace_id}/chat/stream", summary="Chat streaming via SSE")
 async def workspace_chat_stream(
@@ -2431,6 +2469,8 @@ async def workspace_chat_stream(
         assistant_text = ""
         stream_exhausted = False
         runtime_stream = None
+        runtime_cleanup_succeeded = False
+        finalization_succeeded = False
         reasoning_activity_cache: dict[
             tuple[Optional[str], Optional[str], Optional[str], Optional[str]],
             dict[str, Any],
@@ -2553,24 +2593,30 @@ async def workspace_chat_stream(
             try:
                 if runtime_stream is not None:
                     await runtime_stream.aclose()
+                runtime_cleanup_succeeded = True
             finally:
-                if not stream_exhausted and turn_status == "completed":
-                    turn_status = "stopped"
-                control = turn_execution_registry.get(turn_id)
-                if control is not None and control.cancel_requested:
-                    turn_status = "stopped"
-                with activity_sessions() as activity_db:
-                    _finalize_workspace_chat_turn(
-                        activity_db,
-                        conversation_cases,
-                        execution_context,
-                        workspace_id,
-                        conversation_id,
-                        turn_id,
-                        turn_status,
-                        assistant_text,
-                    )
-                turn_execution_registry.unregister(turn_id)
+                try:
+                    if not stream_exhausted and turn_status == "completed":
+                        turn_status = "stopped"
+                    control = turn_execution_registry.get(turn_id)
+                    if control is not None and control.cancel_requested:
+                        turn_status = "stopped"
+                    with activity_sessions() as activity_db:
+                        _finalize_workspace_chat_turn(
+                            activity_db,
+                            conversation_cases,
+                            execution_context,
+                            workspace_id,
+                            conversation_id,
+                            turn_id,
+                            turn_status,
+                            assistant_text,
+                        )
+                    finalization_succeeded = True
+                finally:
+                    turn_execution_registry.unregister(turn_id)
+                if runtime_cleanup_succeeded and finalization_succeeded:
+                    lease.mark_consumer_finalized(turn_status)
 
     return EventSourceResponse(
         leased_event_stream(lease, chat_event_generator()),

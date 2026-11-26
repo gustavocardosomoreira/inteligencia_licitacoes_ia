@@ -546,6 +546,12 @@ export function hydrateWorkspaceTurns(items) {
         started_at: item.started_at || null,
         completed_at: item.completed_at || null,
       };
+      if (typeof item.execution_ready_at === 'string') {
+        turn.execution_ready_at = item.execution_ready_at;
+      }
+      if (typeof item.ready_for_next_run === 'boolean') {
+        turn.ready_for_next_run = item.ready_for_next_run;
+      }
       const trajectoryId = safeActivityIdentifier(
         item.trajectory_id || (item.trajectory_kind === 'child' ? item.subagent_id : null),
       );
@@ -611,6 +617,7 @@ export function hydrateWorkspaceTurnActivity(items) {
 
 /** Project an incoming SSE event through the same client-side allow-list. */
 export function projectLiveTurnActivity(eventType, data = {}, index = 0) {
+  if (eventType === 'execution_readiness') return null;
   if (!data || typeof data !== 'object' || Array.isArray(data)) data = {};
   const typeMap = {
     thought: 'reasoning',
@@ -1302,7 +1309,14 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
       }
     }
     if (!turnId) {
-      stopStream();
+      stopStream({ preserveTurnContext: true });
+      if (targetThreadId) {
+        updateThreadState(targetThreadId, {
+          analysisStatus: 'analisando',
+          analysisMessage: 'Aguardando confirmação do encerramento no servidor.',
+          chatNeedsReconciliation: true,
+        });
+      }
       return false;
     }
 
@@ -1327,61 +1341,47 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
       return false;
     }
 
-    if (cancelResponse?.status === 409) {
-      try {
-        const conversationQuery = targetThreadId && targetThreadId !== 'default'
-          ? `?conversation_id=${encodeURIComponent(targetThreadId)}`
-          : '';
-        const activityResponse = await fetch(
-          `${apiBase}/workspace/${workspaceId}/activity${conversationQuery}`
-        );
-        if (!activityResponse.ok) {
-          console.warn(`Aviso ao reconciliar cancelamento do workspace: HTTP ${activityResponse.status}`);
-          return false;
-        }
-        const activityData = await activityResponse.json();
-        const hydrated = hydrateWorkspaceTurnActivity(activityData?.activity);
-        const hydratedTurns = hydrateWorkspaceTurns(activityData?.turns);
-        const reconciledTurn = hydratedTurns.find((turn) => turn.id === turnId);
-        if (!reconciledTurn) return false;
+    let activityData = null;
+    try {
+      const conversationQuery = targetThreadId && targetThreadId !== 'default'
+        ? `?conversation_id=${encodeURIComponent(targetThreadId)}`
+        : '';
+      const activityResponse = await fetch(
+        `${apiBase}/workspace/${workspaceId}/activity${conversationQuery}`
+      );
+      if (activityResponse.ok) activityData = await activityResponse.json();
+    } catch (error) {
+      console.warn('Aviso ao verificar prontidão após cancelamento:', error);
+    }
 
-        const reconciledStatus = reconciledTurn.outcome_status;
-        const analysisStatus = ['stopped', 'cancelled'].includes(reconciledStatus)
-          ? 'parado'
-          : reconciledStatus === 'completed'
-            ? 'concluido'
-            : reconciledStatus === 'failed'
-              ? 'erro'
-              : ['awaiting_input', 'waiting_for_input'].includes(reconciledStatus)
-                ? 'checkpoint'
-                : 'analisando';
+    const hydrated = hydrateWorkspaceTurnActivity(activityData?.activity);
+    const hydratedTurns = hydrateWorkspaceTurns(activityData?.turns);
+    const reconciledTurn = hydratedTurns.find((turn) => turn.id === turnId && isRootTrajectory(turn));
+    const reconciledStatus = reconciledTurn?.outcome_status;
+    const terminalStatuses = ['stopped', 'cancelled', 'completed', 'failed'];
+    const ready = reconciledTurn?.ready_for_next_run === true
+      && terminalStatuses.includes(reconciledStatus);
+
+    if (!ready) {
+      if (targetThreadId) {
         updateThreadState(targetThreadId, {
           ...hydrated,
           turns: hydratedTurns,
-          analysisStatus,
-          ...(['stopped', 'cancelled', 'completed', 'failed'].includes(reconciledStatus)
-            ? { checkpointData: null }
-            : {}),
+          analysisStatus: 'analisando',
+          analysisMessage: cancelResponse?.status === 409
+            ? 'O servidor ainda não confirmou o encerramento deste turno.'
+            : 'Cancelamento solicitado. Aguardando confirmação do servidor.',
+          chatNeedsReconciliation: true,
         });
-
-        if (!['stopped', 'cancelled'].includes(reconciledStatus)) {
-          return false;
-        }
-      } catch (error) {
-        console.warn('Aviso ao reconciliar cancelamento do workspace:', error);
-        return false;
       }
+      return false;
     }
 
-    if (cancelResponse?.status !== 409) {
-      appendLiveActivity(targetThreadId, 'pipeline_step', {
-        turn_id: turnId,
-        step_id: 'turn',
-        status: 'stopped',
-        step: 'turn',
-        created_at: new Date().toISOString(),
-      });
-    }
+    const analysisStatus = ['stopped', 'cancelled'].includes(reconciledStatus)
+      ? 'parado'
+      : reconciledStatus === 'completed'
+        ? 'concluido'
+        : 'erro';
     if (targetThreadId) {
       updateThreadMessages(targetThreadId, (prev) => prev.map((message) => (
         message.role === 'assistant' && (message.turn_id || message.metadata?.custom?.turn_id) === turnId
@@ -1390,15 +1390,17 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
           : message
       )));
       updateThreadState(targetThreadId, {
-        analysisStatus: 'parado',
+        ...hydrated,
+        turns: hydratedTurns,
+        analysisStatus,
         checkpointData: null,
         chatNeedsReconciliation: true,
       });
     }
     activeStreamThreadIdRef.current = null;
     setActiveStreamTurn(null);
-    return true;
-  }, [workspaceId, apiBase, appendLiveActivity, setActiveStreamTurn, stopStream, updateThreadMessages, updateThreadState]);
+    return ['stopped', 'cancelled'].includes(reconciledStatus);
+  }, [workspaceId, apiBase, setActiveStreamTurn, stopStream, updateThreadMessages, updateThreadState]);
 
   // A regular chat stream belongs to its workspace. Navigating to another
   // workspace detaches the local UI ownership but does not cancel the remote

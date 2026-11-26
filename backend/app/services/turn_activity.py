@@ -1114,6 +1114,8 @@ def serialize_turn(turn: WorkspaceTurn) -> dict[str, Any]:
         "conversation_id": turn.conversation_id,
         "started_at": turn.started_at,
         "completed_at": turn.completed_at,
+        "execution_ready_at": turn.execution_ready_at,
+        "ready_for_next_run": turn.execution_ready_at is not None,
         "outcome_status": outcome_status,
         "parent_turn_id": _safe_identifier(turn.parent_turn_id, limit=180),
         "trajectory_kind": turn.trajectory_kind if turn.trajectory_kind in {"main", "child"} else None,
