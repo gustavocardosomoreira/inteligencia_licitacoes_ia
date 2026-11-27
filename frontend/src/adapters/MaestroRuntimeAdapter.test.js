@@ -29,6 +29,23 @@ import { useWorkspaceStore } from '../store/workspaceStore';
 
 afterEach(cleanup);
 
+const remoteThreadFixtureResponse = (url, options = {}, workspaceId, threadId = 'default', title = 'Conversa Principal') => {
+  if (options.method) return null;
+  const conversationsUrl = `http://test-api/workspace/${workspaceId}/conversations`;
+  const conversation = {
+    id: threadId,
+    title,
+    created_at: null,
+    updated_at: null,
+    sdk_conversation_id: null,
+  };
+  if (url === conversationsUrl) return { ok: true, json: async () => [conversation] };
+  if (url === `${conversationsUrl}/${encodeURIComponent(threadId)}`) {
+    return { ok: true, json: async () => conversation };
+  }
+  return null;
+};
+
 describe('RemoteThreadListAdapter workspace ownership', () => {
   const apiBase = 'http://test-api';
   const initialWorkspaceState = useWorkspaceStore.getState();
@@ -2039,7 +2056,11 @@ describe('MaestroRuntimeAdapter - Persistent Thread & Resume Checkpoint', () => 
     });
     let controller;
     const body = new ReadableStream({ start(value) { controller = value; } });
-    global.fetch.mockImplementation(async (url) => {
+    global.fetch.mockImplementation(async (url, options = {}) => {
+      const remoteThread = remoteThreadFixtureResponse(
+        url, options, 'ws-hitl', 'conversation-hitl', 'HITL',
+      );
+      if (remoteThread) return remoteThread;
       if (String(url).endsWith('/conversations')) {
         return {
           ok: true,
@@ -2736,6 +2757,8 @@ describe('MaestroRuntimeAdapter - terminal persistence ordering (E2E-02)', () =>
     );
 
     global.fetch = vi.fn(async (url, options = {}) => {
+      const remoteThread = remoteThreadFixtureResponse(url, options, 'ws-persist');
+      if (remoteThread) return remoteThread;
       if (url === 'http://test-api/workspace/ws-persist/chat' && !options.method) {
         return { ok: true, json: async () => ({ messages: [] }) };
       }
@@ -2829,6 +2852,8 @@ describe('MaestroRuntimeAdapter - concurrent turn rejection (E2E-14)', () => {
     });
 
     global.fetch = vi.fn(async (url, options = {}) => {
+      const remoteThread = remoteThreadFixtureResponse(url, options, 'ws-conflict');
+      if (remoteThread) return remoteThread;
       if (url === 'http://test-api/workspace/ws-conflict/activity') {
         return {
           ok: true,
@@ -2883,6 +2908,8 @@ describe('MaestroRuntimeAdapter - concurrent turn rejection (E2E-14)', () => {
     vi.spyOn(Date, 'now').mockImplementation(() => now++);
 
     global.fetch = vi.fn(async (url, options = {}) => {
+      const remoteThread = remoteThreadFixtureResponse(url, options, 'ws-conflict');
+      if (remoteThread) return remoteThread;
       if (url === 'http://test-api/workspace/ws-conflict/activity') {
         return {
           ok: true,
@@ -2951,6 +2978,8 @@ describe('MaestroRuntimeAdapter - concurrent turn rejection (E2E-14)', () => {
   it('accepts a new message normally after the conflicting turn has finished', async () => {
     let streamAttempts = 0;
     global.fetch = vi.fn(async (url, options = {}) => {
+      const remoteThread = remoteThreadFixtureResponse(url, options, 'ws-conflict');
+      if (remoteThread) return remoteThread;
       if (url === 'http://test-api/workspace/ws-conflict/activity') {
         return {
           ok: true,
