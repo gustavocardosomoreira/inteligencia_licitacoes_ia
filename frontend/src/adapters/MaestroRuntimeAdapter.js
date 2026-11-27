@@ -2143,7 +2143,12 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
       // while regular threads resolve their existing identity here without
       // creating anything. Await the runtime-owned seam so the Maestro
       // transport always receives the durable Workspace conversation id.
+      const sendWorkspaceId = workspaceId;
       const { remoteId: targetThreadId } = await aui.threadListItem.initialize();
+      if (
+        sendWorkspaceId == null
+        || String(useWorkspaceStore.getState().currentWorkspace?.id) !== String(sendWorkspaceId)
+      ) return;
       return onNewMessage(message, targetThreadId);
     };
 

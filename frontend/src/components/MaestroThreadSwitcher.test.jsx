@@ -311,6 +311,102 @@ describe('MaestroThreadSwitcher with remote assistant-ui thread runtime', () => 
     expect(JSON.parse(options.body)).toMatchObject({ conversation_id: 'conversation-new', candidate_ids: [61] });
   });
 
+  it('drops a pending draft when its initialization crosses into another workspace', async () => {
+    let releaseCreation;
+    const creationGate = new Promise((resolve) => { releaseCreation = resolve; });
+    const calls = [];
+
+    fetch.mockImplementation(async (url, options = {}) => {
+      const target = String(url);
+      const body = options.body ? JSON.parse(options.body) : null;
+      calls.push({ target, method: options.method || 'GET', body });
+
+      if (target === 'http://test-api/workspace/A/conversations' && options.method === 'POST') {
+        await creationGate;
+        return Response.json({ id: 'conv-A', workspace_id: 'A', title: 'A' }, { status: 201 });
+      }
+      if (target === 'http://test-api/workspace/B/conversations' && options.method === 'POST') {
+        return Response.json({ id: 'conv-B', workspace_id: 'B', title: 'B' }, { status: 201 });
+      }
+      if (target.endsWith('/chat/stream') && options.method === 'POST') {
+        return new Response(
+          'event: pipeline_step\ndata: {"turn_id":"turn-stale","step":"agent_run","status":"completed"}\n\n',
+          { headers: { 'Content-Type': 'text/event-stream' } },
+        );
+      }
+      if (target.endsWith('/chat') && options.method === 'PUT') return Response.json({});
+      if (target.includes('/activity')) return Response.json({ activity: [], turns: [], has_more: false });
+      if (target.endsWith('/conversations')) return Response.json([]);
+      if (target.endsWith('/chat')) return Response.json({ messages: [] });
+      return Response.json({});
+    });
+
+    function WorkspaceHarness() {
+      const workspaceId = useWorkspaceStore((state) => state.currentWorkspace?.id);
+      const { runtime } = useMaestroRuntimeAdapter({ workspaceId, apiBase: 'http://test-api' });
+      capturedRuntime = runtime;
+      return (
+        <AssistantRuntimeProvider runtime={runtime}>
+          <ComposerPrimitive.Root aria-label="Composer ownership">
+            <ComposerPrimitive.Input aria-label="Mensagem ownership" />
+            <ComposerPrimitive.Send aria-label="Enviar ownership">Enviar</ComposerPrimitive.Send>
+          </ComposerPrimitive.Root>
+        </AssistantRuntimeProvider>
+      );
+    }
+
+    useWorkspaceStore.setState({
+      currentWorkspace: { id: 'A', name: 'A' },
+      conversationsLoadedForWorkspace: 'A',
+      threads: [],
+      activeThreadId: null,
+    });
+    render(<WorkspaceHarness />);
+
+    fireEvent.change(screen.getByLabelText('Mensagem ownership'), {
+      target: { value: 'intenção de A' },
+    });
+    fireEvent.click(screen.getByLabelText('Enviar ownership'));
+    await waitFor(() => expect(calls.some((call) => (
+      call.target.endsWith('/workspace/A/conversations') && call.method === 'POST'
+    ))).toBe(true));
+
+    act(() => useWorkspaceStore.setState({
+      currentWorkspace: { id: 'B', name: 'B' },
+      conversationsLoadedForWorkspace: 'B',
+      threads: [],
+      activeThreadId: null,
+    }));
+    await act(async () => {
+      releaseCreation();
+      await creationGate;
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(calls.filter((call) => (
+      call.target === 'http://test-api/workspace/A/conversations' && call.method === 'POST'
+    ))).toHaveLength(1);
+    expect(calls.filter((call) => (
+      call.target === 'http://test-api/workspace/B/conversations' && call.method === 'POST'
+    ))).toHaveLength(0);
+    expect(calls.filter((call) => (
+      call.target.endsWith('/chat/stream') && call.method === 'POST'
+    ))).toHaveLength(0);
+    expect(useWorkspaceStore.getState().currentWorkspace?.id).toBe('B');
+    expect(useWorkspaceStore.getState().conversationsLoadedForWorkspace).toBe('B');
+    fireEvent.change(screen.getByLabelText('Mensagem ownership'), {
+      target: { value: 'intenção de B' },
+    });
+    fireEvent.click(screen.getByLabelText('Enviar ownership'));
+    await waitFor(() => expect(calls.filter((call) => (
+      call.target.endsWith('/chat/stream') && call.method === 'POST'
+    ))).toHaveLength(1));
+    expect(calls.find((call) => (
+      call.target.endsWith('/chat/stream') && call.method === 'POST'
+    ))?.body).toMatchObject({ conversation_id: 'conv-B' });
+  });
+
   it('does not mirror operational cache mutations into the native catalog or reload it', async () => {
     render(<Harness />);
     fireEvent.click(screen.getByLabelText('Selecionar ou criar conversa'));
