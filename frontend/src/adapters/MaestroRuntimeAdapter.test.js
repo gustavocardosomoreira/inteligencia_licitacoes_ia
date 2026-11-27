@@ -3209,6 +3209,21 @@ describe('MaestroRuntimeAdapter - native NORMAL queue (T09/X3)', () => {
 
   const queuePath = `http://test-api/workspace/ws-steering/conversations/${conversationId}/queue`;
 
+  const remoteThreadFixtureResponse = (url, options = {}) => {
+    if (options.method) return null;
+    const conversationsUrl = 'http://test-api/workspace/ws-steering/conversations';
+    const conversation = {
+      id: 'default',
+      title: 'Conversa Principal',
+      created_at: null,
+      updated_at: null,
+      sdk_conversation_id: null,
+    };
+    if (url === conversationsUrl) return { ok: true, json: async () => [conversation] };
+    if (url === `${conversationsUrl}/default`) return { ok: true, json: async () => conversation };
+    return null;
+  };
+
   const queuedAdmission = (id, message, candidateIds = [], status = 'pending') => ({
     id: `admission-${id}`,
     turn_id: runningTurn.id,
@@ -3284,6 +3299,8 @@ describe('MaestroRuntimeAdapter - native NORMAL queue (T09/X3)', () => {
 
   it('admits active NORMAL durably with the full envelope and queues it without /steering or a second root', async () => {
     global.fetch = vi.fn(async (url, options = {}) => {
+      const remoteThread = remoteThreadFixtureResponse(url, options);
+      if (remoteThread) return remoteThread;
       if (url === 'http://test-api/workspace/ws-steering/activity' && !options.method) {
         return { ok: true, json: async () => ({ activity: [], turns: [runningTurn] }) };
       }
@@ -3332,6 +3349,8 @@ describe('MaestroRuntimeAdapter - native NORMAL queue (T09/X3)', () => {
     let queuePostCount = 0;
     let serverReady = false;
     global.fetch = vi.fn(async (url, options = {}) => {
+      const remoteThread = remoteThreadFixtureResponse(url, options);
+      if (remoteThread) return remoteThread;
       if (url === 'http://test-api/workspace/ws-steering/activity' && !options.method) {
         return {
           ok: true,
@@ -3395,6 +3414,8 @@ describe('MaestroRuntimeAdapter - native NORMAL queue (T09/X3)', () => {
   it('preserves B/C/D FIFO and client_message_id plus refs into eventual root dispatch', async () => {
     const rootBodies = [];
     global.fetch = vi.fn(async (url, options = {}) => {
+      const remoteThread = remoteThreadFixtureResponse(url, options);
+      if (remoteThread) return remoteThread;
       if (url === 'http://test-api/workspace/ws-steering/activity' && !options.method) {
         return { ok: true, json: async () => ({ activity: [], turns: [runningTurn] }) };
       }
@@ -3441,6 +3462,8 @@ describe('MaestroRuntimeAdapter - native NORMAL queue (T09/X3)', () => {
     const rootBodies = [];
     let recoveryReads = 0;
     global.fetch = vi.fn(async (url, options = {}) => {
+      const remoteThread = remoteThreadFixtureResponse(url, options);
+      if (remoteThread) return remoteThread;
       if (url === 'http://test-api/workspace/ws-steering/activity' && !options.method) {
         return { ok: true, json: async () => ({ activity: [], turns: [terminalTurn] }) };
       }
@@ -3492,6 +3515,8 @@ describe('MaestroRuntimeAdapter - native NORMAL queue (T09/X3)', () => {
       requested_at: '2026-11-26T10:01:00Z',
     };
     global.fetch = vi.fn(async (url, options = {}) => {
+      const remoteThread = remoteThreadFixtureResponse(url, options);
+      if (remoteThread) return remoteThread;
       if (url === 'http://test-api/workspace/ws-steering/activity' && !options.method) {
         return { ok: true, json: async () => ({ activity: [], turns: [runningTurn] }) };
       }
@@ -3514,6 +3539,8 @@ describe('MaestroRuntimeAdapter - native NORMAL queue (T09/X3)', () => {
     const checkpointTurn = { ...runningTurn, outcome_status: 'waiting_for_input' };
     const pausedB = queuedAdmission('client-b-hitl', 'B pausada', [], 'paused');
     global.fetch = vi.fn(async (url, options = {}) => {
+      const remoteThread = remoteThreadFixtureResponse(url, options);
+      if (remoteThread) return remoteThread;
       if (url === 'http://test-api/workspace/ws-steering/activity' && !options.method) {
         return { ok: true, json: async () => ({ activity: [], turns: [checkpointTurn] }) };
       }
