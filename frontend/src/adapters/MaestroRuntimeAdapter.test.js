@@ -2046,6 +2046,8 @@ describe('MaestroRuntimeAdapter - Persistent Thread & Resume Checkpoint', () => 
 
   it('keeps an accepted checkpoint closed when the original stream delivers the answer', async () => {
     useWorkspaceStore.setState({
+      currentWorkspace: { id: 'ws-hitl' },
+      conversationsLoadedForWorkspace: 'ws-hitl',
       activeThreadId: 'conversation-hitl',
       checkpointData: null,
       analysisStatus: 'idle',
@@ -2105,6 +2107,7 @@ describe('MaestroRuntimeAdapter - Persistent Thread & Resume Checkpoint', () => 
     } finally {
       await act(async () => { controller.close(); await streamRun; });
       unmount();
+      useWorkspaceStore.setState({ currentWorkspace: null, conversationsLoadedForWorkspace: null });
     }
   });
 
@@ -2728,6 +2731,8 @@ describe('MaestroRuntimeAdapter - response ownership', () => {
 describe('MaestroRuntimeAdapter - terminal persistence ordering (E2E-02)', () => {
   beforeEach(() => {
     useWorkspaceStore.setState({
+      currentWorkspace: { id: 'ws-persist' },
+      conversationsLoadedForWorkspace: 'ws-persist',
       threads: [{
         id: 'default',
         title: 'Conversa Principal',
@@ -2838,6 +2843,8 @@ describe('MaestroRuntimeAdapter - concurrent turn rejection (E2E-14)', () => {
 
   beforeEach(() => {
     useWorkspaceStore.setState({
+      currentWorkspace: { id: 'ws-conflict' },
+      conversationsLoadedForWorkspace: 'ws-conflict',
       threads: [{
         id: 'default',
         title: 'Conversa Principal',
