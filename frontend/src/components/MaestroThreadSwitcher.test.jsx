@@ -407,6 +407,84 @@ describe('MaestroThreadSwitcher with remote assistant-ui thread runtime', () => 
     ))?.body).toMatchObject({ conversation_id: 'conv-B' });
   });
 
+  it('drops a pending custom Maestro send when initialization crosses a keyed workspace remount', async () => {
+    let releaseCreation;
+    const creationGate = new Promise((resolve) => { releaseCreation = resolve; });
+    const calls = [];
+
+    fetch.mockImplementation(async (url, options = {}) => {
+      const target = String(url);
+      const body = options.body ? JSON.parse(options.body) : null;
+      calls.push({ target, method: options.method || 'GET', body });
+
+      if (target === 'http://test-api/workspace/A/conversations' && options.method === 'POST') {
+        await creationGate;
+        return Response.json({ id: 'conv-A', workspace_id: 'A', title: 'A' }, { status: 201 });
+      }
+      if (target === 'http://test-api/workspace/B/conversations' && options.method === 'POST') {
+        return Response.json({ id: 'conv-B', workspace_id: 'B', title: 'B' }, { status: 201 });
+      }
+      if (target.endsWith('/chat/stream') && options.method === 'POST') {
+        return new Response(
+          'event: pipeline_step\ndata: {"turn_id":"turn-stale","step":"agent_run","status":"completed"}\n\n',
+          { headers: { 'Content-Type': 'text/event-stream' } },
+        );
+      }
+      if (target.endsWith('/chat') && options.method === 'PUT') return Response.json({});
+      if (target.includes('/activity')) return Response.json({ activity: [], turns: [], has_more: false });
+      if (target.endsWith('/conversations')) return Response.json([]);
+      if (target.endsWith('/chat')) return Response.json({ messages: [] });
+      return Response.json({});
+    });
+
+    function WorkspaceHarness({ workspaceId }) {
+      const { runtime, onNewMessage } = useMaestroRuntimeAdapter({ workspaceId, apiBase: 'http://test-api' });
+      capturedRuntime = runtime;
+      capturedSend = onNewMessage;
+      return <AssistantRuntimeProvider runtime={runtime}><div>workspace-{workspaceId}</div></AssistantRuntimeProvider>;
+    }
+
+    function KeyedWorkspaceRoot() {
+      const workspaceId = useWorkspaceStore((state) => state.currentWorkspace?.id);
+      return workspaceId ? <WorkspaceHarness key={workspaceId} workspaceId={workspaceId} /> : null;
+    }
+
+    useWorkspaceStore.setState({
+      currentWorkspace: { id: 'A', name: 'A' },
+      conversationsLoadedForWorkspace: 'A',
+      threads: [],
+      activeThreadId: null,
+    });
+    render(<KeyedWorkspaceRoot />);
+    const staleSend = capturedSend;
+    let pendingSend;
+    await act(async () => {
+      pendingSend = staleSend({ text: '@candidate-61 intenção de A', candidateIds: [61] });
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(calls.some((call) => (
+      call.target === 'http://test-api/workspace/A/conversations' && call.method === 'POST'
+    ))).toBe(true));
+
+    act(() => useWorkspaceStore.setState({
+      currentWorkspace: { id: 'B', name: 'B' },
+      conversationsLoadedForWorkspace: 'B',
+      threads: [],
+      activeThreadId: null,
+    }));
+    expect(screen.getByText('workspace-B')).toBeTruthy();
+
+    await act(async () => {
+      releaseCreation();
+      await creationGate;
+      await pendingSend;
+    });
+
+    expect(calls.filter((call) => (
+      call.target.includes('/workspace/A/') && call.target.endsWith('/chat/stream') && call.method === 'POST'
+    ))).toEqual([]);
+  });
+
   it('does not mirror operational cache mutations into the native catalog or reload it', async () => {
     render(<Harness />);
     fireEvent.click(screen.getByLabelText('Selecionar ou criar conversa'));

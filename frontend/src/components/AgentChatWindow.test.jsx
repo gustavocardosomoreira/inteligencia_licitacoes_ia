@@ -313,6 +313,31 @@ describe('AgentChatWindow Component (Ticket 1 / Issue #77 Comprehensive QA Suite
     });
   });
 
+  it('does not carry a selected candidate reference into another thread in the same workspace', async () => {
+    useWorkspaceStore.setState({
+      activeThreadId: 'thread-A',
+      threads: [
+        { id: 'thread-A', messages: [], activity: [], turns: [] },
+        { id: 'thread-B', messages: [], activity: [], turns: [] },
+      ],
+      searchBrowserReferences: vi.fn().mockResolvedValue([
+        { candidate_id: 37, reference: '@candidate-37', title: 'Equipamento de A' },
+      ]),
+    });
+    render(<AgentChatWindow isOpen />);
+    fireEvent.click(screen.getByTestId('resting-chat-pill'));
+    const input = screen.getByTestId('chat-composer-input');
+    fireEvent.change(input, { target: { value: '@equipa' } });
+    fireEvent.click(await screen.findByRole('option', { name: /Equipamento de A/ }));
+
+    act(() => useWorkspaceStore.getState().switchThread('thread-B'));
+    expect(useWorkspaceStore.getState().activeThreadId).toBe('thread-B');
+    fireEvent.change(input, { target: { value: 'Mensagem exclusiva de B' } });
+    fireEvent.submit(input.closest('form'));
+
+    await waitFor(() => expect(mockOnNewMessage).toHaveBeenCalledWith('Mensagem exclusiva de B'));
+  });
+
   it('uses immediate scrolling for reduced motion when following new output', async () => {
     const originalMessages = mockAdapterData.messages;
     const originalMatchMedia = window.matchMedia;

@@ -2186,8 +2186,13 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
   });
 
   const sendToCurrentThread = async (content) => {
+    const sendWorkspaceId = workspaceId;
     const target = useWorkspaceStore.getState().activeThreadId;
     const threadId = target || (await runtime.threads.mainItem.initialize()).remoteId;
+    if (
+      sendWorkspaceId == null
+      || String(useWorkspaceStore.getState().currentWorkspace?.id) !== String(sendWorkspaceId)
+    ) return;
     return onNewMessage(content, threadId);
   };
 
