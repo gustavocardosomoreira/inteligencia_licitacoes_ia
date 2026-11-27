@@ -11,7 +11,7 @@ from dataclasses import asdict
 from importlib.metadata import PackageNotFoundError, version as package_version
 from pathlib import Path
 from datetime import datetime, timezone
-from typing import List, Dict, Any, Optional, AsyncGenerator, Callable, Protocol
+from typing import List, Dict, Any, Optional, AsyncGenerator, Awaitable, Callable, Protocol
 from sqlalchemy.orm import Session, sessionmaker
 
 from google.antigravity import Agent, LocalOpenAIAgentConfig, CapabilitiesConfig
@@ -169,6 +169,7 @@ _EXPLICIT_TOOL_COUNT_WORDS = {
     "dois": 2,
 }
 _TOOL_CARDINALITY_DENIAL_PREFIX = "Tool cardinality guard:"
+_STEERING_DECISION_BOUNDARY_PREFIX = "Active-turn steering boundary:"
 _PRICE_RESEARCH_TERMINAL_SYNTHESIS_OBLIGATION = (
     "call registrar_sintese_pesquisa_precos once before the terminal synthesis"
 )
@@ -436,6 +437,82 @@ def _detach_stale_step_read(task: asyncio.Task, step_stream: Any) -> None:
 
     task.add_done_callback(cleanup)
     task.cancel()
+
+
+class _LocalToolCompletionStrategy:
+    """Observe terminal local tool results without widening the public agent contract."""
+
+    def __init__(
+        self,
+        strategy: Any,
+        callback: Callable[[str, str, str], Awaitable[None]],
+    ) -> None:
+        self._strategy = strategy
+        self._callback = callback
+
+    async def __aenter__(self):
+        await self._strategy.__aenter__()
+        connection = self._strategy.connect()
+        processor = getattr(connection, "_processor", None)
+        send_tool_results = getattr(processor, "_send_tool_results", None)
+        if processor is None or send_tool_results is None:
+            return self
+
+        async def send_tool_results_with_completion(results):
+            await send_tool_results(results)
+            for result in results:
+                tool_name = getattr(
+                    getattr(result, "name", None),
+                    "value",
+                    getattr(result, "name", None),
+                )
+                call_id = getattr(result, "id", None)
+                if not isinstance(tool_name, str) or not tool_name:
+                    continue
+                if not isinstance(call_id, str) or not call_id:
+                    continue
+                status = (
+                    "error"
+                    if getattr(result, "error", None) is not None
+                    or getattr(result, "exception", None) is not None
+                    else "completed"
+                )
+                try:
+                    await self._callback(tool_name, call_id, status)
+                except Exception:
+                    logger.exception("Failed to capture local tool completion")
+
+        processor._send_tool_results = send_tool_results_with_completion
+        return self
+
+    async def __aexit__(self, exc_type, exc_val, exc_tb):
+        return await self._strategy.__aexit__(exc_type, exc_val, exc_tb)
+
+    def connect(self):
+        return self._strategy.connect()
+
+
+class PersistentLocalOpenAIAgentConfig(LocalOpenAIAgentConfig):
+    """Native AGY configuration with safe local tool-completion observation.
+
+    SDK 0.1.23 forwards continuation and compaction configuration itself.
+    Delegate strategy construction so new SDK fields are never silently lost.
+    """
+
+    local_tool_completion_callback: Optional[
+        Callable[[str, str, str], Awaitable[None]]
+    ] = None
+
+    def create_strategy(self, *, tool_runner, hook_runner):
+        strategy = super().create_strategy(
+            tool_runner=tool_runner, hook_runner=hook_runner,
+        )
+        if self.local_tool_completion_callback is None:
+            return strategy
+        return _LocalToolCompletionStrategy(
+            strategy,
+            self.local_tool_completion_callback,
+        )
 
 
 class InvalidSavedAgentConversationError(ValueError):
@@ -843,6 +920,48 @@ class WorkspaceAgentRuntime:
         validate_saved_agent_conversation_id(saved_id)
         if turn_control is None:
             turn_control = turn_execution_registry.get(context.metadata.get("turn_id"))
+        steering_session_factory = context.metadata.get("steering_session_factory")
+
+        def steering_prompt(items: list[Any]) -> str:
+            ordered = "\n".join(
+                f"- {item.content}"
+                for item in sorted(items, key=lambda candidate: candidate.sequence)
+            )
+            return (
+                "Continue the same user turn and preserve all useful work already completed. "
+                "The user sent the following additional guidance while this turn was active. "
+                "Apply it before making the next decision or finalizing the answer, in the order "
+                "received. Do not start a new root task and do not repeat completed tool work.\n"
+                f"{ordered}"
+            )
+
+        def mark_steering_applied(items: list[Any]) -> None:
+            if not items or not callable(steering_session_factory):
+                return
+            from app.services.turn_activity import TurnActivityService
+            from app.services.turn_steering import TurnSteeringService
+
+            with steering_session_factory() as steering_db:
+                rows = TurnSteeringService(steering_db).mark_applied(
+                    [item.id for item in items]
+                )
+                activity = TurnActivityService(steering_db)
+                for row in rows:
+                    activity.record_steering(
+                        context.workspace_id,
+                        row.turn_id,
+                        row.id,
+                        status="applied",
+                        conversation_id=row.conversation_id,
+                    )
+
+        async def pending_steering_for_boundary(
+            *,
+            close_if_empty: bool = False,
+        ) -> list[Any]:
+            if turn_control is None or turn_control.cancel_requested:
+                return []
+            return await turn_control.drain_steering(close_if_empty=close_if_empty)
         response = None
         response_consumer = None
         main_trajectory_id: Optional[str] = None
@@ -1044,6 +1163,20 @@ class WorkspaceAgentRuntime:
             # boundary until every already accepted THOUGHT is observable.
             await flush_bridge_reasoning_publications()
 
+            steering_items = await pending_steering_for_boundary()
+            if steering_items:
+                # A provider may already have proposed the next tool before the
+                # application receives new guidance. Reject only that stale
+                # decision and feed the durable steering back through AGY's
+                # normal hook result so the same root turn can reconsider it.
+                # No tool reservation or subagent launch is consumed here.
+                message = (
+                    f"{_STEERING_DECISION_BOUNDARY_PREFIX} "
+                    f"{steering_prompt(steering_items)}"
+                )
+                mark_steering_applied(steering_items)
+                return agy_types.HookResult(allow=False, message=message)
+
             tool_name = getattr(
                 getattr(tool_call, "name", None),
                 "value",
@@ -1103,34 +1236,6 @@ class WorkspaceAgentRuntime:
                 )
                 return
             pending_local_tool_results[call_id] = result
-
-        async def capture_local_tool_result(result: agy_types.ToolResult) -> None:
-            """Project the SDK's public tool result without its private payload."""
-            tool_name = getattr(result.name, "value", result.name)
-            call_id = result.id
-            if not isinstance(tool_name, str) or not isinstance(call_id, str):
-                return
-            status = (
-                "error"
-                if result.error is not None or result.exception is not None
-                else "completed"
-            )
-            try:
-                await capture_local_tool_completion(tool_name, call_id, status)
-            except Exception:
-                logger.exception("Failed to capture local tool completion")
-
-        async def capture_local_tool_error(error: Exception) -> None:
-            """Observe failed tools while preserving AGY's default error message."""
-            tool_name = getattr(error, "tool_name", None)
-            tool_name = getattr(tool_name, "value", tool_name)
-            call_id = getattr(error, "call_id", None)
-            if not isinstance(tool_name, str) or not isinstance(call_id, str):
-                return
-            try:
-                await capture_local_tool_completion(tool_name, call_id, "error")
-            except Exception:
-                logger.exception("Failed to capture local tool completion")
 
         def attach_local_tool_start_attribution(
             result: AgentEvent, start_payload: dict[str, Any]
@@ -1279,6 +1384,7 @@ class WorkspaceAgentRuntime:
                         prefix in str(event.payload.get("text", ""))
                         for prefix in (
                             _TOOL_CARDINALITY_DENIAL_PREFIX,
+                            _STEERING_DECISION_BOUNDARY_PREFIX,
                         )
                     )
                 ):
@@ -1402,8 +1508,8 @@ class WorkspaceAgentRuntime:
                     conversation_id: Optional[str],
                     continuation_mode: agy_types.SessionContinuationMode,
                     save_dir: Optional[str] = storage_path,
-                ) -> LocalOpenAIAgentConfig:
-                    return LocalOpenAIAgentConfig(
+                ) -> PersistentLocalOpenAIAgentConfig:
+                    return PersistentLocalOpenAIAgentConfig(
                         model=bridge.model,
                         # AGY's Go harness appends /v1 to GemmaEndpoint URLs.
                         # Passing the conventional OpenAI URL here would produce
@@ -1432,6 +1538,7 @@ class WorkspaceAgentRuntime:
                         ),
                         compaction_config=agy_types.CompactionConfig(token_threshold=100000),
                         tools=tools,
+                        local_tool_completion_callback=capture_local_tool_completion,
                         subagents=(
                             [
                                 self._deep_analysis_subagent(
@@ -1452,8 +1559,6 @@ class WorkspaceAgentRuntime:
                         skills_paths=[default_agent_skills_path()],
                         hooks=[
                             agy_hooks.pre_tool_call_decide(guard_turn_tool_calls),
-                            agy_hooks.post_tool_call(capture_local_tool_result),
-                            agy_hooks.on_tool_error(capture_local_tool_error),
                             *(
                                 [agy_hooks.on_interaction(handle_turn_interaction)]
                                 if turn_control is not None
@@ -1486,16 +1591,23 @@ class WorkspaceAgentRuntime:
                     # versions allocate it when entering the context, while
                     # others expose it with the first trajectory step.
                     persist_active_identity()
+                    initial_steering_items = await pending_steering_for_boundary()
+                    initial_prompt = context.user_message
+                    if initial_steering_items:
+                        initial_prompt = (
+                            f"{context.user_message}\n\n"
+                            f"{steering_prompt(initial_steering_items)}"
+                        )
                     try:
                         if turn_control is None:
-                            response = await agent.chat(context.user_message)
+                            response = await agent.chat(initial_prompt)
                         else:
                             # ASK_QUESTION may invoke the interaction hook
                             # before chat() returns. Drain those application
                             # events concurrently so the browser can answer
                             # the question that chat() is waiting on.
                             chat_task = asyncio.create_task(
-                                agent.chat(context.user_message)
+                                agent.chat(initial_prompt)
                             )
                             while not chat_task.done():
                                 control_event_task = asyncio.create_task(
@@ -1521,6 +1633,8 @@ class WorkspaceAgentRuntime:
                                         await control_event_task
                             response = await chat_task
                             await turn_control.attach_response(response)
+                        if initial_steering_items:
+                            mark_steering_applied(initial_steering_items)
                     except BaseException:
                         persist_active_identity()
                         raise
@@ -1599,6 +1713,8 @@ class WorkspaceAgentRuntime:
                                             recovery_prompt = None
                                             requires_agent_resume = False
                                             explicit_obligation_continuation = False
+                                            steering_continuation = False
+                                            steering_items: list[Any] = []
                                             stale_step_read = None
                                             sdk_turn_exhausted = False
                                             main_response_observed = False
@@ -1643,13 +1759,23 @@ class WorkspaceAgentRuntime:
                                                     sdk_turn_exhausted = True
                                                     should_recover = pending_system_error
                                                     if not should_recover:
-                                                        unmet = unmet_explicit_turn_obligations()
-                                                        if unmet:
-                                                            should_recover = True
-                                                            explicit_obligation_continuation = True
-                                                            recovery_prompt = (
-                                                                explicit_turn_continuation_prompt(unmet)
+                                                        steering_items.extend(
+                                                            await pending_steering_for_boundary(
+                                                                close_if_empty=not steering_items
                                                             )
+                                                        )
+                                                        if steering_items:
+                                                            should_recover = True
+                                                            steering_continuation = True
+                                                            recovery_prompt = steering_prompt(steering_items)
+                                                        else:
+                                                            unmet = unmet_explicit_turn_obligations()
+                                                            if unmet:
+                                                                should_recover = True
+                                                                explicit_obligation_continuation = True
+                                                                recovery_prompt = (
+                                                                    explicit_turn_continuation_prompt(unmet)
+                                                                )
                                                     break
                                                 except asyncio.TimeoutError:
                                                     should_recover = pending_system_error
@@ -1727,6 +1853,35 @@ class WorkspaceAgentRuntime:
                                                     trajectory_id in {None, main_trajectory_id}
                                                     and step_type_value == "FINISH"
                                                 )
+                                                safe_steering_boundary = (
+                                                    (
+                                                        step_type_value == "TOOL_CALL"
+                                                        and step_status_value in {"DONE", "ERROR", "CANCELED"}
+                                                    )
+                                                    or (
+                                                        trajectory_id is not None
+                                                        and main_trajectory_id is not None
+                                                        and trajectory_id != main_trajectory_id
+                                                        and step_status_value in {"DONE", "ERROR", "CANCELED"}
+                                                    )
+                                                    or is_main_terminal_candidate
+                                                )
+                                                if safe_steering_boundary:
+                                                    steering_items.extend(
+                                                        await pending_steering_for_boundary()
+                                                    )
+
+                                                if steering_items and is_main_terminal_candidate:
+                                                    # The generated terminal text predates steering.
+                                                    # Keep it out of the public final answer and continue
+                                                    # the same durable AGY conversation with the guidance.
+                                                    projected_events = [
+                                                        event
+                                                        for event in projected_events
+                                                        if event.event_type
+                                                        not in {AgentEventType.MESSAGE, AgentEventType.PIPELINE_STEP}
+                                                    ]
+
                                                 for event in projected_events:
                                                     if (
                                                         trajectory_id in {None, main_trajectory_id}
@@ -1760,6 +1915,16 @@ class WorkspaceAgentRuntime:
                                                             withheld_main_text = ""
                                                     await turn_control.publish_event(event)
 
+                                                if (
+                                                    steering_items
+                                                    and safe_steering_boundary
+                                                    and not is_main_terminal_candidate
+                                                ):
+                                                    should_recover = True
+                                                    steering_continuation = True
+                                                    recovery_prompt = steering_prompt(steering_items)
+                                                    break
+
                                             if not should_recover:
                                                 if not sdk_turn_exhausted or not main_response_observed:
                                                     raise RuntimeError(
@@ -1769,7 +1934,9 @@ class WorkspaceAgentRuntime:
                                                 break
                                             if recovery_prompt is None and hitl_recovery_prompt is not None:
                                                 recovery_prompt = hitl_recovery_prompt
-                                            if explicit_obligation_continuation:
+                                            if steering_continuation:
+                                                pass
+                                            elif explicit_obligation_continuation:
                                                 current_unmet = tuple(
                                                     unmet_explicit_turn_obligations()
                                                 )
@@ -1872,6 +2039,8 @@ class WorkspaceAgentRuntime:
                                             release_unrealized_local_tool_reservations()
                                             response = await agent.chat(recovery_prompt)
                                             await turn_control.attach_response(response)
+                                            if steering_continuation:
+                                                mark_steering_applied(steering_items)
                                             persist_active_identity()
 
                                         for event in flush_pending_local_tool_results():
@@ -2461,6 +2630,7 @@ class MaestroAgentService:
                 runtime_context.metadata = dict(context.metadata)
                 runtime_context.metadata["system_prompt"] = system_prompt
                 runtime_context.metadata["deep_analysis_enabled"] = settings.DEEP_ANALYSIS_ENABLED
+                runtime_context.metadata["steering_session_factory"] = session_factory
                 runtime_context.tools = domain_tools
                 return self.runtime.stream_run(
                     runtime_context,

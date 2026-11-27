@@ -71,7 +71,7 @@ async def test_leased_event_stream_cancels_source_when_renewal_loses_ownership(r
 
 
 @pytest.mark.asyncio
-async def test_lease_guarded_events_leaves_release_to_consumer_finalizer():
+async def test_lease_guarded_events_closes_source_when_caller_stops():
     cases = _Cases(True)
     lease = ConversationLease(
         cases,
@@ -93,10 +93,4 @@ async def test_lease_guarded_events_leaves_release_to_consumer_finalizer():
     await stream.aclose()
 
     await asyncio.wait_for(source_closed.wait(), timeout=1)
-    # The endpoint must persist the final turn outcome before releasing its lease.
-    assert cases.released == 0
-    lease._consumer_cleanup_succeeded = True
-    lease.mark_consumer_finalized("completed")
-    readiness = await lease.close()
     assert cases.released == 1
-    assert readiness["ready_for_next_run"] is True

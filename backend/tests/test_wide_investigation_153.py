@@ -43,7 +43,6 @@ from app.services.maestro_agent import (
 )
 from app.services.turn_control import turn_execution_registry
 from app.workspace_core import ExecutionContext, PermitAllAuthorizationPolicy
-from tests.maestro_hook_support import dispatch_native_tool_completion
 
 
 def test_domain_tools_cold_import_is_order_independent():
@@ -912,8 +911,7 @@ async def test_lazy_price_research_investigation_requires_terminal_synthesis(dat
                 self.prepared = tools["preparar_cobertura_investigacao"](
                     "Pesquisar preços homologados comparáveis"
                 )
-                await dispatch_native_tool_completion(
-                    self.config,
+                await self.config.local_tool_completion_callback(
                     "preparar_cobertura_investigacao",
                     "preparar_cobertura_investigacao-1",
                     "completed",
@@ -923,8 +921,7 @@ async def test_lazy_price_research_investigation_requires_terminal_synthesis(dat
                     [],
                     self.prepared["scope_snapshot_id"],
                 )
-                await dispatch_native_tool_completion(
-                    self.config,
+                await self.config.local_tool_completion_callback(
                     "registrar_sintese_pesquisa_precos",
                     "registrar_sintese_pesquisa_precos-2",
                     "completed",

@@ -149,80 +149,9 @@ def test_restart_reconciliation_preserves_children_of_a_live_root_owner(db_sessi
     assert reconciled == (0 if lease_live else 2)
     assert turns[root_id].outcome_status == ("running" if lease_live else "failed")
     assert turns[child.id].outcome_status == ("running" if lease_live else "failed")
-    assert turns[root_id].execution_ready_at is None
-    assert turns[child.id].execution_ready_at is None
     if lease_live:
         service.finish_turn(workspace.id, root_id, status="completed")
         assert {turn.outcome_status for turn in service.list_turns(workspace.id)} == {"completed"}
-
-
-def test_release_readiness_is_scoped_to_the_finalized_root_turn(db_session):
-    workspace = Workspace(id="readiness-ws", descricao_necessidade="objeto", criterios_json="{}")
-    conversation = WorkspaceConversation(id="readiness-chat", workspace=workspace)
-    db_session.add_all([workspace, conversation])
-    db_session.commit()
-
-    core = WorkspaceCoreService()
-    activity = TurnActivityService(db_session)
-    assert core.acquire_conversation_lease(
-        db_session, workspace.id, "root-owner", conversation.id
-    )
-    root_id = activity.start_turn(
-        workspace.id, conversation_id=conversation.id, turn_id="root-owner"
-    )
-    activity.finish_turn(workspace.id, root_id, status="completed")
-
-    assert core.release_conversation_lease(
-        db_session,
-        workspace.id,
-        root_id,
-        conversation.id,
-        confirm_readiness=True,
-    )
-    root = db_session.query(WorkspaceTurn).filter_by(id=root_id).one()
-    assert root.execution_ready_at is not None
-
-    now = datetime.now(timezone.utc)
-    child = WorkspaceTurn(
-        id="child-turn",
-        workspace_id=workspace.id,
-        conversation_id=conversation.id,
-        trajectory_id="sdk-child-turn",
-        trajectory_kind="child",
-        parent_turn_id=root_id,
-        started_at=now,
-        completed_at=now,
-        outcome_status="completed",
-    )
-    child_lease = WorkspaceConversationLease(
-        workspace_id=workspace.id,
-        conversation_id=conversation.id,
-        lease_token=child.id,
-        acquired_at=now,
-        expires_at=now + timedelta(minutes=5),
-    )
-    db_session.add_all([child, child_lease])
-    db_session.commit()
-
-    assert not core.release_conversation_lease(
-        db_session,
-        workspace.id,
-        child.id,
-        conversation.id,
-        confirm_readiness=True,
-    )
-    assert db_session.query(WorkspaceTurn).filter_by(id=child.id).one().execution_ready_at is None
-    assert db_session.query(WorkspaceConversationLease).filter_by(
-        workspace_id=workspace.id,
-        conversation_id=conversation.id,
-        lease_token=child.id,
-    ).one_or_none() is not None
-    assert not core.acquire_conversation_lease(
-        db_session,
-        workspace.id,
-        "successor-owner",
-        conversation.id,
-    )
 
 
 def test_activity_projection_never_persists_hidden_reasoning_or_provider_payload():

@@ -1,6 +1,5 @@
 """Turn completion through the real SDK and a deterministic local provider."""
 
-import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -62,20 +61,25 @@ def accumulated_message_text(events) -> str:
 
 
 @pytest.mark.asyncio
-async def test_cancel_observed_at_normal_exhaustion_does_not_start_synthesis_continuation(
+async def test_guidance_during_last_model_response_is_applied_after_sdk_finishes(
     isolated_agy_storage,
 ):
     context = price_context([])
-    control = TurnControl(context.workspace_id, "cancel-before-continuation")
+    context.workspace_type = "benchmarking"
+    context.metadata["investigation_primary_capability"] = "benchmarking"
+    control = TurnControl(context.workspace_id, "guided-turn")
 
     class Router(_PriceResearchTerminalBoundaryRouter):
         async def astream_raw(self, messages, **kwargs):
             self.calls.append(messages)
+            assert len(self.calls) <= 2
+            chunk = final_chunk()
             if len(self.calls) == 1:
-                await control.cancel()
-                yield final_chunk()
+                await control.queue_steering("latest-guidance", 1, "Considere manutenção com peças.")
+                chunk["choices"][0]["delta"]["content"] = "Resposta anterior à orientação."
             else:
-                pytest.fail("CANCEL observado iniciou uma nova chamada de continuação")
+                chunk["choices"][0]["delta"]["content"] = "Resposta com a orientação."
+            yield chunk
 
     router = Router()
     events = [
@@ -83,64 +87,8 @@ async def test_cancel_observed_at_normal_exhaustion_does_not_start_synthesis_con
             context, turn_control=control
         )
     ]
-    assert len(router.calls) == 1
-    assert not any(event.event_type is AgentEventType.TOOL_CALL for event in events)
-
-
-@pytest.mark.asyncio
-async def test_cancelled_reader_does_not_start_another_chat_or_tool(monkeypatch):
-    class Conversation:
-        async def receive_steps(self):
-            raise asyncio.CancelledError()
-            yield  # pragma: no cover - keeps this an async generator
-
-    class Response:
-        async def cancel(self):
-            return None
-
-    class Agent:
-        conversation_id = "c" * 32
-        chat_calls = 0
-
-        def __init__(self, _config):
-            self.conversation = Conversation()
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *_):
-            return None
-
-        async def chat(self, _prompt):
-            type(self).chat_calls += 1
-            if type(self).chat_calls > 1:
-                pytest.fail("CancelledError iniciou uma nova chamada de chat")
-            return Response()
-
-    class Bridge:
-        model = "local"
-        base_url = "http://127.0.0.1:1234/v1"
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_):
-            return None
-
-    def registrar_sintese_pesquisa_precos():
-        pytest.fail("CancelledError iniciou ferramenta de síntese")
-
-    context = price_context([registrar_sintese_pesquisa_precos])
-    control = TurnControl(context.workspace_id, "cancelled-reader")
-    await control.cancel()
-    events = [
-        event async for event in WorkspaceAgentRuntime(
-            MagicMock(), bridge_factory=lambda **_: Bridge(), agent_factory=Agent,
-        ).stream_run(context, turn_control=control)
-    ]
-
-    assert Agent.chat_calls == 1
-    assert not any(event.event_type is AgentEventType.TOOL_CALL for event in events)
+    assert len(router.calls) == 2
+    assert accumulated_message_text(events) == "Resposta com a orientação."
 
 
 @pytest.mark.asyncio

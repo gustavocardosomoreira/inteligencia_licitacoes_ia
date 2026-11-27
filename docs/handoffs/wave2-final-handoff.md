@@ -2,20 +2,6 @@
 
 Updated: 2026-11-22. Canonical integration target: `main`.
 
-## Maestro X3 integration status — 2026-11-27
-
-- X3 is being reconciled on an isolated branch based on `origin/main` (`5474ced`);
-  the primary checkout contains unrelated local edits and is being preserved.
-- The merge retains the deployed Alembic ancestry (`f180a7b8c9d0` → `f181b8c9d0e1`)
-  and joins it with the Maestro queue/readiness revisions at `f182c3d4e5f6`.
-- A disposable SQLite upgrade test covers the deployed runtime revision through the
-  merged head. The Railway DEV database revision still needs an in-environment check
-  before applying migrations or deploying X3; no Railway data has been changed.
-- Integration gates: 101 focused backend tests passed (5 skipped), all 514 frontend
-  tests passed, and the production frontend build passed. Oxlint completed with existing
-  warnings. A disposable local PostgreSQL 16 database upgraded from an empty schema to
-  the merged Alembic head, and a two-process lease race produced exactly one owner.
-
 ## Railway DEV idle-resource remediation
 
 - DEV was observed at about 667 MiB RSS, 51 threads, and roughly 28–34% CPU while

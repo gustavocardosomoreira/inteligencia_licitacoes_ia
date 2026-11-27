@@ -2,7 +2,6 @@ import logging
 import json
 import asyncio
 import re
-from uuid import uuid4
 from typing import (
     Any,
     AsyncGenerator,
@@ -27,7 +26,7 @@ from app.candidate_dossier.errors import (
     ReferentialRevisionConflict,
 )
 from app.db.session import get_db
-from app.domain.agent_contract import AgentEvent, AgentEventType
+from app.domain.agent_contract import AgentEventType
 from app.investigation.contracts import InvestigationLifecycleStatus
 from app.services.candidate_decision_service import CandidateDecisionService
 from app.services.turn_activity import (
@@ -38,10 +37,7 @@ from app.services.turn_activity import (
     serialize_turn,
 )
 from app.services.turn_control import turn_execution_registry
-from app.services.turn_steering import (
-    TurnSteeringService,
-    serialize_queue_admission,
-)
+from app.services.turn_steering import TurnSteeringService, serialize_steering
 from app.services.workspace_trajectory import (
     event_sdk_trajectory_id,
     event_trajectory_relation,
@@ -1703,17 +1699,14 @@ class TurnInputRequest(BaseModel):
         return self.resposta if self.resposta is not None else self.freeform_response
 
 
-class TurnQueueRequest(BaseModel):
-    """Durable NORMAL admission for the browser-owned assistant-ui queue."""
+class TurnSteeringRequest(BaseModel):
+    """Durable user guidance addressed to an already active root turn."""
 
     message: str = Field(..., min_length=1, max_length=20_000)
     client_message_id: str = Field(..., min_length=1, max_length=160)
     idempotency_key: Optional[str] = Field(default=None, min_length=1, max_length=160)
-    candidate_id: Optional[int] = None
-    candidate_ids: List[int] = Field(default_factory=list, max_length=20)
-    autonomous_candidate_id: Optional[int] = None
     investigation_id: Optional[str] = Field(default=None, max_length=160)
-    show_reasoning: bool = False
+    checkpoint_id: Optional[str] = Field(default=None, min_length=1, max_length=200)
 
 
 def _workspace_turn_or_404(
@@ -1727,6 +1720,28 @@ def _workspace_turn_or_404(
     if turn is None:
         raise HTTPException(status_code=404, detail="Turn não encontrado")
     return turn
+
+
+def _promote_unapplied_steering(
+    db: Session,
+    workspace_id: str,
+    turn_id: str,
+    conversation_id: str | None,
+) -> list:
+    """Move any guidance that missed the last safe boundary to successor state."""
+    rows = TurnSteeringService(db).promote_pending(turn_id)
+    if not rows:
+        return []
+    activity = TurnActivityService(db)
+    for row in rows:
+        activity.record_steering(
+            workspace_id,
+            turn_id,
+            row.id,
+            status="successor",
+            conversation_id=conversation_id,
+        )
+    return rows
 
 
 def _restart_limited_detail() -> str:
@@ -1749,15 +1764,16 @@ async def _cancel_workspace_turn(
     control = turn_execution_registry.get(turn_id)
     if control is None:
         raise HTTPException(status_code=409, detail=_restart_limited_detail())
-    conversation_id = turn.get("conversation_id")
-    if conversation_id:
-        TurnSteeringService(db).pause_pending(conversation_id)
+    activity_sessions = _short_session_factory(db)
     await control.cancel()
-    return {
-        "turn_id": turn_id,
-        "status": "cancel_requested",
-        "ready_for_next_run": False,
-    }
+    with activity_sessions() as activity_db:
+        TurnActivityService(activity_db).finish_turn(
+            workspace_id,
+            turn_id,
+            status="stopped",
+            conversation_id=turn["conversation_id"],
+        )
+    return {"turn_id": turn_id, "status": "stopped"}
 
 
 async def _answer_workspace_turn(
@@ -1791,11 +1807,7 @@ async def _answer_workspace_turn(
     return {"turn_id": turn_id, "status": "accepted"}
 
 
-@router.post(
-    "/{workspace_id}/turns/{turn_id}/cancel",
-    summary="Solicitar cancelamento de um turno ativo",
-    status_code=202,
-)
+@router.post("/{workspace_id}/turns/{turn_id}/cancel", summary="Cancelar um turno ativo")
 async def cancel_workspace_turn(
     workspace_id: str,
     turn_id: str,
@@ -1824,120 +1836,125 @@ async def answer_workspace_turn(
         raise HTTPException(status_code=403, detail=str(exc) or "Acesso negado") from exc
 
 
-@router.post(
-    "/{workspace_id}/conversations/{conversation_id}/queue",
-    summary="Persistir mensagem NORMAL na fila da conversa",
-)
-def enqueue_workspace_conversation_message(
+@router.post("/{workspace_id}/turns/{turn_id}/steering", summary="Orientar um turno ativo")
+async def steer_workspace_turn(
     workspace_id: str,
-    conversation_id: str,
-    req: TurnQueueRequest,
+    turn_id: str,
+    req: TurnSteeringRequest,
     db: Session = Depends(get_db),
     context: ExecutionContext = Depends(get_execution_context),
-    conversation_cases: ConversationCases = Depends(get_conversation_cases),
+    cases: AgentTurnCases = Depends(get_agent_turn_cases),
+    investigations: InvestigationCases = Depends(get_investigation_cases),
 ):
     try:
-        conversation = conversation_cases.get(
-            db,
-            context,
-            workspace_id,
-            conversation_id,
-            create_default=False,
-        )
+        turn = _workspace_turn_or_404(cases, db, context, workspace_id, turn_id)
     except AuthorizationDenied as exc:
         raise HTTPException(status_code=403, detail=str(exc) or "Acesso negado") from exc
-    if conversation is None:
-        raise HTTPException(status_code=404, detail="Conversa não encontrada")
 
-    blocking_turn = TurnActivityService(db).latest_root_turn(workspace_id, conversation_id)
-    if blocking_turn is None:
-        raise HTTPException(status_code=409, detail="A conversa ainda não possui turno para enfileirar.")
+    conversation_id = turn.get("conversation_id")
+    if not conversation_id:
+        raise HTTPException(status_code=409, detail="O turno não possui conversa durável associada.")
 
-    envelope = {
-        "message": req.message.strip(),
-        "candidate_ids": list(req.candidate_ids),
-    }
-    if req.candidate_id is not None:
-        envelope["candidate_id"] = req.candidate_id
-    if req.autonomous_candidate_id is not None:
-        envelope["autonomous_candidate_id"] = req.autonomous_candidate_id
     if req.investigation_id:
-        envelope["investigation_id"] = req.investigation_id
-    if req.show_reasoning:
-        envelope["show_reasoning"] = True
+        try:
+            investigation = investigations.get(
+                db,
+                context,
+                workspace_id,
+                req.investigation_id,
+            )
+        except AuthorizationDenied as exc:
+            raise HTTPException(status_code=403, detail=str(exc) or "Acesso negado") from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        if investigation is None:
+            raise HTTPException(status_code=404, detail="Investigation não encontrada")
 
+    if req.checkpoint_id:
+        accepted = await _answer_workspace_turn(
+            workspace_id,
+            turn_id,
+            TurnInputRequest(
+                checkpoint_id=req.checkpoint_id,
+                freeform_response=req.message.strip(),
+            ),
+            db,
+            context,
+            cases,
+        )
+        return {
+            **accepted,
+            "delivery_mode": "hitl",
+            "checkpoint_id": req.checkpoint_id,
+        }
+
+    service = TurnSteeringService(db)
     try:
-        admission = TurnSteeringService(db).enqueue(
+        steering = service.enqueue(
             workspace_id,
             conversation_id,
-            blocking_turn.id,
+            turn_id,
             content=req.message.strip(),
             client_message_id=req.client_message_id,
             idempotency_key=req.idempotency_key or req.client_message_id,
             investigation_id=req.investigation_id,
-            envelope=envelope,
         )
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    return serialize_queue_admission(admission)
 
-
-@router.get(
-    "/{workspace_id}/conversations/{conversation_id}/queue",
-    summary="Recuperar fila NORMAL durável da conversa",
-)
-def get_workspace_conversation_queue(
-    workspace_id: str,
-    conversation_id: str,
-    db: Session = Depends(get_db),
-    context: ExecutionContext = Depends(get_execution_context),
-    conversation_cases: ConversationCases = Depends(get_conversation_cases),
-):
-    try:
-        conversation = conversation_cases.get(
-            db,
-            context,
+    activity = TurnActivityService(db)
+    if steering.status == "promoted":
+        activity.record_steering(
             workspace_id,
-            conversation_id,
-            create_default=False,
+            turn_id,
+            steering.id,
+            status="successor",
+            conversation_id=conversation_id,
         )
-    except AuthorizationDenied as exc:
-        raise HTTPException(status_code=403, detail=str(exc) or "Acesso negado") from exc
-    if conversation is None:
-        raise HTTPException(status_code=404, detail="Conversa não encontrada")
+        return serialize_steering(steering)
+    if steering.status == "applied":
+        return serialize_steering(steering)
 
-    rows = TurnSteeringService(db).list_pending_for_conversation(conversation_id)
-    blocking_turn = TurnActivityService(db).latest_root_turn(workspace_id, conversation_id)
-    return {
-        "paused": any(row.status == "paused" for row in rows),
-        "blocking_turn": serialize_turn(blocking_turn) if blocking_turn is not None else None,
-        "items": [serialize_queue_admission(row) for row in rows],
-    }
-
-
-@router.post(
-    "/{workspace_id}/turns/{turn_id}/steering",
-    summary="Endpoint legado de steering (aposentado)",
-    include_in_schema=False,
-)
-async def steer_workspace_turn(
-    workspace_id: str,
-    turn_id: str,
-    db: Session = Depends(get_db),
-    context: ExecutionContext = Depends(get_execution_context),
-    cases: AgentTurnCases = Depends(get_agent_turn_cases),
-):
-    try:
-        _workspace_turn_or_404(cases, db, context, workspace_id, turn_id)
-    except AuthorizationDenied as exc:
-        raise HTTPException(status_code=403, detail=str(exc) or "Acesso negado") from exc
-    raise HTTPException(
-        status_code=410,
-        detail=(
-            "Steering de turno ativo foi aposentado. "
-            "Mensagens NORMAL usam a fila da conversa e respostas HITL usam /input."
-        ),
+    activity.record_steering(
+        workspace_id,
+        turn_id,
+        steering.id,
+        status="received",
+        conversation_id=conversation_id,
     )
+    control = turn_execution_registry.get(turn_id)
+    if control is None:
+        service.promote_pending(turn_id)
+        steering = next(
+            row for row in service.list_for_turn(turn_id) if row.id == steering.id
+        )
+        activity.record_steering(
+            workspace_id,
+            turn_id,
+            steering.id,
+            status="successor",
+            conversation_id=conversation_id,
+        )
+        return serialize_steering(steering)
+
+    queued = await control.queue_steering(
+        steering.id,
+        steering.sequence,
+        req.message.strip(),
+    )
+    if not queued and control.steering_closed:
+        service.promote_pending(turn_id, steering_ids=[steering.id])
+        steering = next(
+            row for row in service.list_for_turn(turn_id) if row.id == steering.id
+        )
+        activity.record_steering(
+            workspace_id,
+            turn_id,
+            steering.id,
+            status="successor",
+            conversation_id=conversation_id,
+        )
+    return serialize_steering(steering)
 
 
 # Short aliases keep the generic turn controls usable by older clients.
@@ -2016,9 +2033,6 @@ async def run_agent_task(
     response_text: list[str] = []
     turn_status = "completed"
     runtime_stream = None
-    guarded_events = None
-    runtime_cleanup_succeeded = False
-    finalization_succeeded = False
 
     def append_compat_event(agent_event, activity_row) -> None:
         nonlocal turn_status
@@ -2073,8 +2087,7 @@ async def run_agent_task(
             db=None,
             execution_context=execution_context,
         )
-        guarded_events = lease_guarded_events(lease, runtime_stream)
-        async for agent_event in guarded_events:
+        async for agent_event in lease_guarded_events(lease, runtime_stream):
             with activity_sessions() as activity_db:
                 activity_row = TurnActivityService(activity_db).record_event(
                     workspace_id,
@@ -2090,43 +2103,29 @@ async def run_agent_task(
                 "result": "".join(response_text),
             })
         return {"events": events}
-    except asyncio.CancelledError:
-        turn_status = "stopped"
-        raise
-    except Exception:
-        turn_status = "failed"
-        raise
     finally:
         try:
-            if guarded_events is not None:
-                await guarded_events.aclose()
-            elif runtime_stream is not None:
+            if runtime_stream is not None:
                 await runtime_stream.aclose()
-            else:
-                lease._consumer_cleanup_succeeded = True
-            runtime_cleanup_succeeded = True
         finally:
-            try:
-                control = turn_execution_registry.get(turn_id)
-                if control is not None and control.cancel_requested:
-                    turn_status = "stopped"
-                with activity_sessions() as activity_db:
-                    TurnActivityService(activity_db).finish_turn(
-                        workspace_id,
-                        turn_id,
-                        status=turn_status,
-                        conversation_id=conversation_id,
-                    )
-                finalization_succeeded = True
-            finally:
-                try:
-                    turn_execution_registry.unregister(turn_id)
-                finally:
-                    try:
-                        if runtime_cleanup_succeeded and finalization_succeeded:
-                            lease.mark_consumer_finalized(turn_status)
-                    finally:
-                        await lease.close()
+            control = turn_execution_registry.get(turn_id)
+            if control is not None and control.cancel_requested:
+                turn_status = "stopped"
+            with activity_sessions() as activity_db:
+                TurnActivityService(activity_db).finish_turn(
+                    workspace_id,
+                    turn_id,
+                    status=turn_status,
+                    conversation_id=conversation_id,
+                )
+                _promote_unapplied_steering(
+                    activity_db,
+                    workspace_id,
+                    turn_id,
+                    conversation_id,
+                )
+            turn_execution_registry.unregister(turn_id)
+            await lease.close()
 
 def _workspace_turn_context(
     ws,
@@ -2274,6 +2273,12 @@ def _finalize_workspace_chat_turn(
         status=turn_status,
         conversation_id=conversation_id,
     )
+    _promote_unapplied_steering(
+        activity_db,
+        workspace_id,
+        turn_id,
+        conversation_id,
+    )
 
 
 @router.post("/{workspace_id}/chat", summary="Chat com o agente do workspace")
@@ -2366,9 +2371,6 @@ async def workspace_chat(
     turn_status = "completed"
     assistant_text = ""
     runtime_stream = None
-    guarded_events = None
-    runtime_cleanup_succeeded = False
-    finalization_succeeded = False
     try:
         agent_service = MaestroAgentService(
             session_factory=activity_sessions,
@@ -2379,8 +2381,7 @@ async def workspace_chat(
             db=None,
             execution_context=execution_context,
         )
-        guarded_events = lease_guarded_events(lease, runtime_stream)
-        async for event in guarded_events:
+        async for event in lease_guarded_events(lease, runtime_stream):
             with activity_sessions() as activity_db:
                 activity = TurnActivityService(activity_db)
                 activity_row = activity.record_event(workspace_id, turn_id, event)
@@ -2421,39 +2422,25 @@ async def workspace_chat(
         raise
     finally:
         try:
-            if guarded_events is not None:
-                await guarded_events.aclose()
-            elif runtime_stream is not None:
+            if runtime_stream is not None:
                 await runtime_stream.aclose()
-            else:
-                lease._consumer_cleanup_succeeded = True
-            runtime_cleanup_succeeded = True
         finally:
-            try:
-                control = turn_execution_registry.get(turn_id)
-                if control is not None and control.cancel_requested:
-                    turn_status = "stopped"
-                with activity_sessions() as activity_db:
-                    _finalize_workspace_chat_turn(
-                        activity_db,
-                        conversation_cases,
-                        execution_context,
-                        workspace_id,
-                        conversation_id,
-                        turn_id,
-                        turn_status,
-                        assistant_text,
-                    )
-                finalization_succeeded = True
-            finally:
-                try:
-                    turn_execution_registry.unregister(turn_id)
-                finally:
-                    try:
-                        if runtime_cleanup_succeeded and finalization_succeeded:
-                            lease.mark_consumer_finalized(turn_status)
-                    finally:
-                        await lease.close()
+            control = turn_execution_registry.get(turn_id)
+            if control is not None and control.cancel_requested:
+                turn_status = "stopped"
+            with activity_sessions() as activity_db:
+                _finalize_workspace_chat_turn(
+                    activity_db,
+                    conversation_cases,
+                    execution_context,
+                    workspace_id,
+                    conversation_id,
+                    turn_id,
+                    turn_status,
+                    assistant_text,
+                )
+            turn_execution_registry.unregister(turn_id)
+            await lease.close()
 
 @router.post("/{workspace_id}/chat/stream", summary="Chat streaming via SSE")
 async def workspace_chat_stream(
@@ -2470,11 +2457,6 @@ async def workspace_chat_stream(
     """
     SSE streaming version of the chat endpoint.
     Streams thought, tool_call, tool_result, pipeline_step, message, and error events.
-
-    Reasoning deltas share activity identity within a Step; subsequent Steps
-    or real tool boundaries retain separate ordered envelopes per trajectory.
-    Text and delta/snapshot mode are live opt-in only. Durable activity stores
-    safe summaries, so reload cannot reconstruct unsaved reasoning text.
     """
     try:
         ws = workspace_cases.get(db, execution_context, workspace_id)
@@ -2559,10 +2541,8 @@ async def workspace_chat_stream(
         assistant_text = ""
         stream_exhausted = False
         runtime_stream = None
-        runtime_cleanup_succeeded = False
-        finalization_succeeded = False
         reasoning_activity_cache: dict[
-            tuple[Optional[str], Optional[str], Optional[str], Optional[str]],
+            tuple[Optional[str], Optional[str], Optional[str]],
             dict[str, Any],
         ] = {}
         try:
@@ -2578,37 +2558,16 @@ async def workspace_chat_stream(
             async for event in runtime_stream:
                 reasoning_cache_key = None
                 activity_payload = None
-                if event.event_type in {
-                    AgentEventType.THOUGHT, AgentEventType.TOOL_CALL, AgentEventType.TOOL_RESULT,
-                }:
+                if event.event_type is AgentEventType.THOUGHT:
                     relation, parent_sdk_trajectory_id = event_trajectory_relation(event)
-                    trajectory_key = (
+                    reasoning_cache_key = (
                         event_sdk_trajectory_id(event),
                         relation,
                         parent_sdk_trajectory_id,
                     )
-                    if event.event_type in {AgentEventType.TOOL_CALL, AgentEventType.TOOL_RESULT}:
-                        # A real tool boundary ends only this trajectory's
-                        # segment, including streams without Step identities.
-                        for key in list(reasoning_activity_cache):
-                            if key[:3] == trajectory_key:
-                                del reasoning_activity_cache[key]
-                    else:
-                        reasoning_cache_key = (
-                            *trajectory_key,
-                            # Deltas of one Step share an envelope; a later Step
-                            # must keep its own identity and position after tools.
-                            event.payload.get("step_id"),
-                        )
-                        activity_payload = reasoning_activity_cache.get(reasoning_cache_key)
+                    activity_payload = reasoning_activity_cache.get(reasoning_cache_key)
 
                 if activity_payload is None:
-                    if event.event_type is AgentEventType.THOUGHT and not event.payload.get("step_id"):
-                        event = AgentEvent(
-                            event.event_type,
-                            {**event.payload, "step_id": f"reasoning:{uuid4().hex}"},
-                            timestamp=event.timestamp,
-                        )
                     with activity_sessions() as activity_db:
                         activity = TurnActivityService(activity_db)
                         activity_row = activity.record_event(
@@ -2642,6 +2601,7 @@ async def workspace_chat_stream(
                         activity_payload = {
                             "turn_id": turn_id,
                             "activity_id": activity_row.id,
+                            "step_id": activity_row.step_id,
                             "sequence": activity_row.sequence,
                             "created_at": (
                                 activity_row.created_at.isoformat()
@@ -2667,8 +2627,6 @@ async def workspace_chat_stream(
                     reasoning_text = event.payload.get("text")
                     if isinstance(reasoning_text, str) and reasoning_text.strip():
                         payload["text"] = reasoning_text[:8_000]
-                        if isinstance(event.payload.get("delta"), bool):
-                            payload["delta"] = event.payload["delta"]
                 payload.update(activity_payload)
                 yield {"event": event.event_type.value,
                        "data": json.dumps(payload, ensure_ascii=False)}
@@ -2683,30 +2641,24 @@ async def workspace_chat_stream(
             try:
                 if runtime_stream is not None:
                     await runtime_stream.aclose()
-                runtime_cleanup_succeeded = True
             finally:
-                try:
-                    if not stream_exhausted and turn_status == "completed":
-                        turn_status = "stopped"
-                    control = turn_execution_registry.get(turn_id)
-                    if control is not None and control.cancel_requested:
-                        turn_status = "stopped"
-                    with activity_sessions() as activity_db:
-                        _finalize_workspace_chat_turn(
-                            activity_db,
-                            conversation_cases,
-                            execution_context,
-                            workspace_id,
-                            conversation_id,
-                            turn_id,
-                            turn_status,
-                            assistant_text,
-                        )
-                    finalization_succeeded = True
-                finally:
-                    turn_execution_registry.unregister(turn_id)
-                if runtime_cleanup_succeeded and finalization_succeeded:
-                    lease.mark_consumer_finalized(turn_status)
+                if not stream_exhausted and turn_status == "completed":
+                    turn_status = "stopped"
+                control = turn_execution_registry.get(turn_id)
+                if control is not None and control.cancel_requested:
+                    turn_status = "stopped"
+                with activity_sessions() as activity_db:
+                    _finalize_workspace_chat_turn(
+                        activity_db,
+                        conversation_cases,
+                        execution_context,
+                        workspace_id,
+                        conversation_id,
+                        turn_id,
+                        turn_status,
+                        assistant_text,
+                    )
+                turn_execution_registry.unregister(turn_id)
 
     from sse_starlette.sse import EventSourceResponse
 
@@ -2725,7 +2677,6 @@ def get_workspace_activity(
     turn_id: Optional[str] = Query(default=None),
     conversation_id: Optional[str] = Query(default=None),
     limit: int = Query(default=500, ge=1, le=1000),
-    cursor: Optional[str] = Query(default=None, max_length=4096),
     db: Session = Depends(get_db),
     context: ExecutionContext = Depends(get_execution_context),
     workspace_cases: WorkspaceLifecycleCases = Depends(get_workspace_cases),
@@ -2751,23 +2702,23 @@ def get_workspace_activity(
         raise HTTPException(status_code=404, detail="Conversa não encontrada")
     resolved_conversation_id = conversation.id if conversation is not None else conversation_id
     activity_service = TurnActivityService(db)
-    try:
-        page = activity_service.list_history_page(
-            workspace_id,
-            turn_id=turn_id,
-            conversation_id=resolved_conversation_id,
-            limit=limit,
-            cursor=cursor,
-        )
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail="Cursor de histórico inválido") from exc
+    rows = activity_service.list_activity(
+        workspace_id,
+        turn_id=turn_id,
+        conversation_id=resolved_conversation_id,
+        limit=limit,
+    )
+    turns = activity_service.list_turns(
+        workspace_id,
+        turn_id=turn_id,
+        conversation_id=resolved_conversation_id,
+        limit=limit,
+    )
     return {
         "conversation_id": resolved_conversation_id or ws.sdk_conversation_id,
         "turn_id": turn_id,
-        "turns": [serialize_turn(turn) for turn in page["turns"]],
-        "activity": [serialize_activity(row) for row in page["activity"]],
-        "has_more": page["has_more"],
-        "next_cursor": page["next_cursor"],
+        "turns": [serialize_turn(turn) for turn in turns],
+        "activity": [serialize_activity(row) for row in rows],
     }
 
 @router.get("/{workspace_id}/chat", summary="Obter histórico de mensagens e sdk_conversation_id do chat do workspace")

@@ -1,8 +1,7 @@
 from __future__ import annotations
 
-import json
 from datetime import datetime, timezone
-from typing import Any, Iterable
+from typing import Iterable
 
 from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
@@ -11,44 +10,14 @@ from sqlalchemy.orm import Session
 from app.db.workspace_models import WorkspaceChat, WorkspaceTurn, WorkspaceTurnSteering
 
 
-_QUEUE_STATUSES = ("pending", "paused")
-
-
-def _canonical_envelope(envelope: dict[str, Any] | None) -> str | None:
-    if envelope is None:
-        return None
-    return json.dumps(envelope, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+ACTIVE_TURN_STATUSES = {"running", "awaiting_input", "waiting_for_input"}
 
 
 class TurnSteeringService:
-    """Persist the historical ledger and durable NORMAL queue admissions.
-
-    This service deliberately never schedules or drains work. The browser's
-    assistant-ui Message Queue owns dispatch after T09; these rows only retain
-    accepted envelopes, order and pause/consumption state across reloads.
-    """
+    """Persist and transition ordered guidance for one durable root turn."""
 
     def __init__(self, db: Session) -> None:
         self.db = db
-
-    @staticmethod
-    def _assert_idempotent_replay_matches(
-        existing: WorkspaceTurnSteering,
-        *,
-        workspace_id: str,
-        content: str,
-        client_message_id: str,
-        investigation_id: str | None,
-        envelope_json: str | None,
-    ) -> None:
-        if (
-            existing.workspace_id != workspace_id
-            or existing.client_message_id != client_message_id
-            or existing.message.content != content
-            or existing.investigation_id != investigation_id
-            or existing.envelope_json != envelope_json
-        ):
-            raise ValueError("A chave idempotente já foi usada por outra mensagem.")
 
     def bind_root_message(
         self,
@@ -59,7 +28,7 @@ class TurnSteeringService:
         content: str,
         client_message_id: str,
     ) -> WorkspaceChat:
-        """Bind one idempotent user message to the root turn that consumes it."""
+        """Bind one idempotent user message to the durable root turn that consumes it."""
         turn = (
             self.db.query(WorkspaceTurn)
             .filter_by(id=turn_id, workspace_id=workspace_id, conversation_id=conversation_id)
@@ -87,29 +56,10 @@ class TurnSteeringService:
                 client_message_id=client_message_id,
             )
             self.db.add(message)
-            self.db.flush()
         else:
             if message.role != "user" or message.content != content:
                 raise ValueError("A identidade da mensagem já existe com conteúdo diferente.")
             message.turn_id = turn_id
-
-        queued_rows = (
-            self.db.query(WorkspaceTurnSteering)
-            .filter_by(
-                conversation_id=conversation_id,
-                client_message_id=client_message_id,
-                status="pending",
-            )
-            .order_by(WorkspaceTurnSteering.sequence.asc())
-            .all()
-        )
-        now = datetime.now(timezone.utc)
-        for row in queued_rows:
-            row.status = "applied"
-            row.delivery_mode = "queued"
-            row.applied_at = now
-        if queued_rows:
-            message.delivery_state = "applied"
         self.db.commit()
         self.db.refresh(message)
         return message
@@ -124,23 +74,19 @@ class TurnSteeringService:
         client_message_id: str,
         idempotency_key: str,
         investigation_id: str | None = None,
-        envelope: dict[str, Any] | None = None,
     ) -> WorkspaceTurnSteering:
-        envelope_json = _canonical_envelope(envelope)
         existing = (
             self.db.query(WorkspaceTurnSteering)
             .filter_by(conversation_id=conversation_id, idempotency_key=idempotency_key)
             .one_or_none()
         )
         if existing is not None:
-            self._assert_idempotent_replay_matches(
-                existing,
-                workspace_id=workspace_id,
-                content=content,
-                client_message_id=client_message_id,
-                investigation_id=investigation_id,
-                envelope_json=envelope_json,
-            )
+            if (
+                existing.turn_id != turn_id
+                or existing.client_message_id != client_message_id
+                or existing.message.content != content
+            ):
+                raise ValueError("A chave idempotente já foi usada por outra orientação.")
             return existing
 
         turn = (
@@ -152,11 +98,6 @@ class TurnSteeringService:
         if turn is None:
             raise ValueError("Turn não encontrado")
 
-        # A genuinely new NORMAL is the only operation that reactivates a
-        # queue paused by CANCEL. Idempotent retries return above and cannot
-        # accidentally release it.
-        self._reactivate_paused(conversation_id)
-
         message = (
             self.db.query(WorkspaceChat)
             .filter_by(
@@ -166,6 +107,7 @@ class TurnSteeringService:
             )
             .one_or_none()
         )
+        active = turn.outcome_status in ACTIVE_TURN_STATUSES
         if message is None:
             message = WorkspaceChat(
                 workspace_id=workspace_id,
@@ -174,11 +116,11 @@ class TurnSteeringService:
                 role="user",
                 content=content,
                 client_message_id=client_message_id,
-                delivery_state="pending",
+                delivery_state="pending" if active else "successor",
             )
             self.db.add(message)
             self.db.flush()
-        elif message.role != "user" or message.content != content:
+        elif message.content != content:
             raise ValueError("A identidade da mensagem já existe com conteúdo diferente.")
 
         next_sequence = int(
@@ -186,7 +128,8 @@ class TurnSteeringService:
             .filter(WorkspaceTurnSteering.turn_id == turn_id)
             .scalar()
         ) + 1
-        admission = WorkspaceTurnSteering(
+        now = datetime.now(timezone.utc)
+        steering = WorkspaceTurnSteering(
             workspace_id=workspace_id,
             conversation_id=conversation_id,
             turn_id=turn_id,
@@ -195,12 +138,12 @@ class TurnSteeringService:
             client_message_id=client_message_id,
             sequence=next_sequence,
             idempotency_key=idempotency_key,
-            requested_delivery_policy="normal_fifo",
-            delivery_mode="queued",
-            status="pending",
-            envelope_json=envelope_json,
+            requested_delivery_policy="auto",
+            delivery_mode="queued" if active else "successor",
+            status="pending" if active else "promoted",
+            promoted_at=None if active else now,
         )
-        self.db.add(admission)
+        self.db.add(steering)
         try:
             self.db.commit()
         except IntegrityError:
@@ -211,57 +154,10 @@ class TurnSteeringService:
                 .one_or_none()
             )
             if existing is not None:
-                self._assert_idempotent_replay_matches(
-                    existing,
-                    workspace_id=workspace_id,
-                    content=content,
-                    client_message_id=client_message_id,
-                    investigation_id=investigation_id,
-                    envelope_json=envelope_json,
-                )
                 return existing
             raise
-        self.db.refresh(admission)
-        return admission
-
-    def _reactivate_paused(self, conversation_id: str) -> list[WorkspaceTurnSteering]:
-        rows = (
-            self.db.query(WorkspaceTurnSteering)
-            .filter_by(conversation_id=conversation_id, status="paused")
-            .order_by(WorkspaceTurnSteering.requested_at.asc(), WorkspaceTurnSteering.sequence.asc())
-            .all()
-        )
-        for row in rows:
-            row.status = "pending"
-            row.delivery_mode = "queued"
-            row.message.delivery_state = "pending"
-        return rows
-
-    def pause_pending(self, conversation_id: str) -> list[WorkspaceTurnSteering]:
-        rows = (
-            self.db.query(WorkspaceTurnSteering)
-            .filter_by(conversation_id=conversation_id, status="pending")
-            .order_by(WorkspaceTurnSteering.requested_at.asc(), WorkspaceTurnSteering.sequence.asc())
-            .all()
-        )
-        for row in rows:
-            row.status = "paused"
-            row.delivery_mode = "queued"
-            row.message.delivery_state = "paused"
-        if rows:
-            self.db.commit()
-        return rows
-
-    def list_pending_for_conversation(self, conversation_id: str) -> list[WorkspaceTurnSteering]:
-        return (
-            self.db.query(WorkspaceTurnSteering)
-            .filter(
-                WorkspaceTurnSteering.conversation_id == conversation_id,
-                WorkspaceTurnSteering.status.in_(_QUEUE_STATUSES),
-            )
-            .order_by(WorkspaceTurnSteering.requested_at.asc(), WorkspaceTurnSteering.sequence.asc())
-            .all()
-        )
+        self.db.refresh(steering)
+        return steering
 
     def list_for_turn(
         self,
@@ -274,14 +170,14 @@ class TurnSteeringService:
             query = query.filter(WorkspaceTurnSteering.status.in_(tuple(statuses)))
         return query.order_by(WorkspaceTurnSteering.sequence.asc()).all()
 
-    def mark_applied(self, admission_ids: Iterable[str]) -> list[WorkspaceTurnSteering]:
-        ids = [item for item in admission_ids if item]
+    def mark_applied(self, steering_ids: Iterable[str]) -> list[WorkspaceTurnSteering]:
+        ids = [item for item in steering_ids if item]
         if not ids:
             return []
         rows = (
             self.db.query(WorkspaceTurnSteering)
             .filter(WorkspaceTurnSteering.id.in_(ids))
-            .order_by(WorkspaceTurnSteering.requested_at.asc(), WorkspaceTurnSteering.sequence.asc())
+            .order_by(WorkspaceTurnSteering.sequence.asc())
             .all()
         )
         now = datetime.now(timezone.utc)
@@ -295,15 +191,34 @@ class TurnSteeringService:
         self.db.commit()
         return rows
 
+    def promote_pending(
+        self,
+        turn_id: str,
+        *,
+        steering_ids: Iterable[str] | None = None,
+    ) -> list[WorkspaceTurnSteering]:
+        query = self.db.query(WorkspaceTurnSteering).filter_by(
+            turn_id=turn_id,
+            status="pending",
+        )
+        if steering_ids is not None:
+            ids = [item for item in steering_ids if item]
+            if not ids:
+                return []
+            query = query.filter(WorkspaceTurnSteering.id.in_(ids))
+        rows = query.order_by(WorkspaceTurnSteering.sequence.asc()).all()
+        now = datetime.now(timezone.utc)
+        for row in rows:
+            row.status = "promoted"
+            row.delivery_mode = "successor"
+            row.promoted_at = now
+            row.message.delivery_state = "successor"
+        if rows:
+            self.db.commit()
+        return rows
 
-def serialize_queue_admission(row: WorkspaceTurnSteering) -> dict[str, Any]:
-    envelope = None
-    if row.envelope_json:
-        try:
-            decoded = json.loads(row.envelope_json)
-            envelope = decoded if isinstance(decoded, dict) else None
-        except (TypeError, ValueError):
-            envelope = None
+
+def serialize_steering(row: WorkspaceTurnSteering) -> dict:
     return {
         "id": row.id,
         "turn_id": row.turn_id,
@@ -311,13 +226,7 @@ def serialize_queue_admission(row: WorkspaceTurnSteering) -> dict[str, Any]:
         "sequence": row.sequence,
         "status": row.status,
         "delivery_mode": row.delivery_mode,
-        "envelope": envelope,
         "requested_at": row.requested_at.isoformat() if row.requested_at else None,
         "applied_at": row.applied_at.isoformat() if row.applied_at else None,
         "promoted_at": row.promoted_at.isoformat() if row.promoted_at else None,
     }
-
-
-# Historical readers may still use the legacy name. It is read-only
-# compatibility; there is no same-root scheduler behind it after T09.
-serialize_steering = serialize_queue_admission

@@ -35,11 +35,11 @@ from app.db.workspace_models import (
     WorkspaceConversation,
     WorkspaceConversationLease,
     WorkspaceTurn,
-    WorkspaceTurnActivity,
+    WorkspaceTurnSteering,
 )
+from app.investigation.persistence import WorkspaceInvestigation
 from app.services.turn_activity import TurnActivityService
 from app.services.conversation_lease import ConversationLeaseLostError
-from app.services.conversation_lease import acquire_workspace_lease, leased_event_stream
 from app.services.turn_control import turn_execution_registry
 from app.workspace_core import (
     ConversationCases,
@@ -436,8 +436,7 @@ def test_get_workspace_activity_returns_only_safe_ordered_projection(client, db_
     assert payload["turns"][0]["started_at"] is not None
     assert payload["turns"][0]["completed_at"] is not None
     assert [item["sequence"] for item in payload["activity"]] == [0]
-    assert payload["activity"][0]["id"]
-    assert "step_id" not in payload["activity"][0]
+    assert payload["activity"][0]["step_id"] == "tool:buscar_pncp"
     assert payload["activity"][0]["metadata"] == {"tool_name": "buscar_pncp"}
     assert "workspace_id" not in payload
     assert all("workspace_id" not in item for item in payload["turns"])
@@ -446,266 +445,6 @@ def test_get_workspace_activity_returns_only_safe_ordered_projection(client, db_
     assert all("trajectory_id" not in item for item in payload["activity"])
     assert "secret" not in response.text
     assert "arguments" not in response.text
-
-
-def test_workspace_activity_cursor_pages_turns_and_activity_without_duplicates(client, db_session):
-    workspace_id = client.post("/api/workspace", json={
-        "descricao_necessidade": "Histórico longo",
-        "criterios": {"objeto": "histórico"},
-        "max_pncp_results": 10,
-    }).json()["id"]
-    conversation_id = client.post(
-        f"/api/workspace/{workspace_id}/conversations",
-        json={"title": "Histórico longo"},
-    ).json()["id"]
-    service = TurnActivityService(db_session)
-
-    for index in range(5):
-        turn_id = service.start_turn(workspace_id, conversation_id=conversation_id)
-        service.record_event(
-            workspace_id,
-            turn_id,
-            AgentEvent(AgentEventType.TOOL_CALL, {"tool_name": f"tool_{index}"}),
-            conversation_id=conversation_id,
-        )
-        service.finish_turn(workspace_id, turn_id, conversation_id=conversation_id)
-
-    expected_turn_ids = [row.id for row in db_session.query(WorkspaceTurn)
-        .filter_by(workspace_id=workspace_id, conversation_id=conversation_id)
-        .order_by(WorkspaceTurn.started_at.asc(), WorkspaceTurn.id.asc()).all()]
-    expected_activity_ids = [row.id for row in db_session.query(WorkspaceTurnActivity)
-        .filter_by(workspace_id=workspace_id, conversation_id=conversation_id)
-        .order_by(
-            WorkspaceTurnActivity.created_at.asc(),
-            WorkspaceTurnActivity.sequence.asc(),
-            WorkspaceTurnActivity.id.asc(),
-        ).all()]
-
-    turns = []
-    activities = []
-    cursors = set()
-    params = {"conversation_id": conversation_id, "limit": 2}
-    while True:
-        response = client.get(f"/api/workspace/{workspace_id}/activity", params=params)
-        assert response.status_code == 200
-        page = response.json()
-        turns.extend(row["id"] for row in page["turns"])
-        activities.extend(row["id"] for row in page["activity"])
-        if not page["has_more"]:
-            assert page["next_cursor"] is None
-            break
-        cursor = page["next_cursor"]
-        assert isinstance(cursor, str) and cursor
-        assert workspace_id not in cursor
-        assert cursor not in cursors
-        cursors.add(cursor)
-        params["cursor"] = cursor
-
-    assert turns == expected_turn_ids
-    assert activities == expected_activity_ids
-    assert len(turns) == len(set(turns))
-    assert len(activities) == len(set(activities))
-    assert len(cursors) == 2
-
-
-def test_workspace_activity_cursor_pages_one_turn_by_sequence_and_binds_turn_filter(client, db_session):
-    workspace_id = client.post("/api/workspace", json={
-        "descricao_necessidade": "Histórico de um turno",
-        "criterios": {"objeto": "histórico"},
-        "max_pncp_results": 10,
-    }).json()["id"]
-    conversation_id = client.post(
-        f"/api/workspace/{workspace_id}/conversations",
-        json={"title": "Turno longo"},
-    ).json()["id"]
-    service = TurnActivityService(db_session)
-    turn_id = service.start_turn(workspace_id, conversation_id=conversation_id)
-    for index in range(5):
-        service.record_event(
-            workspace_id,
-            turn_id,
-            AgentEvent(AgentEventType.TOOL_CALL, {"tool_name": f"tool_{index}"}),
-            conversation_id=conversation_id,
-        )
-    service.finish_turn(workspace_id, turn_id, conversation_id=conversation_id)
-
-    other_turn_id = service.start_turn(workspace_id, conversation_id=conversation_id)
-    service.record_event(
-        workspace_id,
-        other_turn_id,
-        AgentEvent(AgentEventType.MESSAGE, {"text": "Outro turno"}),
-        conversation_id=conversation_id,
-    )
-    service.finish_turn(workspace_id, other_turn_id, conversation_id=conversation_id)
-
-    expected_ids = [row.id for row in db_session.query(WorkspaceTurnActivity)
-        .filter_by(workspace_id=workspace_id, turn_id=turn_id)
-        .order_by(WorkspaceTurnActivity.sequence.asc(), WorkspaceTurnActivity.id.asc()).all()]
-    activity_ids = []
-    params = {"turn_id": turn_id, "conversation_id": conversation_id, "limit": 2}
-    page_number = 0
-    while True:
-        response = client.get(f"/api/workspace/{workspace_id}/activity", params=params)
-        assert response.status_code == 200
-        page = response.json()
-        activity_ids.extend(item["id"] for item in page["activity"])
-        if page_number == 0:
-            assert [item["id"] for item in page["turns"]] == [turn_id]
-        else:
-            assert page["turns"] == []
-        if not page["has_more"]:
-            assert page["next_cursor"] is None
-            break
-        params["cursor"] = page["next_cursor"]
-        page_number += 1
-
-    assert activity_ids == expected_ids
-    assert len(activity_ids) == len(set(activity_ids))
-    assert page_number == 2
-
-    rejected = client.get(
-        f"/api/workspace/{workspace_id}/activity",
-        params={
-            "turn_id": other_turn_id,
-            "conversation_id": conversation_id,
-            "limit": 2,
-            "cursor": params["cursor"],
-        },
-    )
-    assert rejected.status_code == 400
-
-
-def test_workspace_activity_cursor_keeps_advancing_turns_after_activity_is_exhausted(client, db_session):
-    workspace_id = client.post("/api/workspace", json={
-        "descricao_necessidade": "Turnos sem atividade",
-        "criterios": {"objeto": "histórico"},
-        "max_pncp_results": 10,
-    }).json()["id"]
-    conversation_id = client.post(
-        f"/api/workspace/{workspace_id}/conversations",
-        json={"title": "Histórico misto"},
-    ).json()["id"]
-    service = TurnActivityService(db_session)
-    for index in range(5):
-        turn_id = service.start_turn(workspace_id, conversation_id=conversation_id)
-        if index < 2:
-            service.record_event(
-                workspace_id,
-                turn_id,
-                AgentEvent(AgentEventType.MESSAGE, {"text": f"Resposta {index}"}),
-                conversation_id=conversation_id,
-            )
-        service.finish_turn(workspace_id, turn_id, conversation_id=conversation_id)
-
-    expected_turn_ids = [row.id for row in db_session.query(WorkspaceTurn)
-        .filter_by(workspace_id=workspace_id, conversation_id=conversation_id)
-        .order_by(WorkspaceTurn.started_at.asc(), WorkspaceTurn.id.asc()).all()]
-    expected_activity_ids = [row.id for row in db_session.query(WorkspaceTurnActivity)
-        .filter_by(workspace_id=workspace_id, conversation_id=conversation_id)
-        .order_by(
-            WorkspaceTurnActivity.created_at.asc(),
-            WorkspaceTurnActivity.sequence.asc(),
-            WorkspaceTurnActivity.id.asc(),
-        ).all()]
-    turn_ids = []
-    activity_ids = []
-    params = {"conversation_id": conversation_id, "limit": 1}
-    while True:
-        response = client.get(f"/api/workspace/{workspace_id}/activity", params=params)
-        assert response.status_code == 200
-        page = response.json()
-        turn_ids.extend(item["id"] for item in page["turns"])
-        activity_ids.extend(item["id"] for item in page["activity"])
-        if not page["has_more"]:
-            assert page["next_cursor"] is None
-            break
-        params["cursor"] = page["next_cursor"]
-
-    assert turn_ids == expected_turn_ids
-    assert activity_ids == expected_activity_ids
-
-
-def test_workspace_activity_rejects_cursor_from_another_conversation(client, db_session):
-    workspace_id = client.post("/api/workspace", json={
-        "descricao_necessidade": "Cursor vinculado",
-        "criterios": {"objeto": "cursor"},
-        "max_pncp_results": 10,
-    }).json()["id"]
-    conversations = [client.post(
-        f"/api/workspace/{workspace_id}/conversations",
-        json={"title": f"Conversa {index}"},
-    ).json()["id"] for index in range(2)]
-    service = TurnActivityService(db_session)
-    for conversation_id in conversations:
-        for _ in range(2):
-            turn_id = service.start_turn(workspace_id, conversation_id=conversation_id)
-            service.record_event(
-                workspace_id,
-                turn_id,
-                AgentEvent(AgentEventType.MESSAGE, {"text": "Resposta"}),
-                conversation_id=conversation_id,
-            )
-            service.finish_turn(workspace_id, turn_id, conversation_id=conversation_id)
-
-    first_page = client.get(
-        f"/api/workspace/{workspace_id}/activity",
-        params={"conversation_id": conversations[0], "limit": 1},
-    ).json()
-    assert first_page["has_more"] is True
-
-    response = client.get(
-        f"/api/workspace/{workspace_id}/activity",
-        params={"conversation_id": conversations[1], "limit": 1, "cursor": first_page["next_cursor"]},
-    )
-
-    assert response.status_code == 400
-
-
-def test_workspace_activity_includes_legacy_rows_scoped_through_their_turn(client, db_session):
-    workspace_id = client.post("/api/workspace", json={
-        "descricao_necessidade": "Atividade legada",
-        "criterios": {"objeto": "atividade"},
-        "max_pncp_results": 10,
-    }).json()["id"]
-    conversation_id = client.post(
-        f"/api/workspace/{workspace_id}/conversations",
-        json={"title": "Conversa legada"},
-    ).json()["id"]
-    service = TurnActivityService(db_session)
-    turn_id = service.start_turn(workspace_id, conversation_id=conversation_id)
-    row = service.record_event(
-        workspace_id,
-        turn_id,
-        AgentEvent(AgentEventType.MESSAGE, {"text": "Resposta legada"}),
-        conversation_id=conversation_id,
-    )
-    row.conversation_id = None
-    db_session.commit()
-
-    response = client.get(
-        f"/api/workspace/{workspace_id}/activity",
-        params={"conversation_id": conversation_id},
-    )
-
-    assert response.status_code == 200
-    payload = response.json()
-    assert [item["id"] for item in payload["activity"]] == [row.id]
-    assert payload["activity"][0]["conversation_id"] == conversation_id
-
-
-def test_workspace_activity_rejects_invalid_cursor_without_returning_a_partial_page(client):
-    workspace_id = client.post("/api/workspace", json={
-        "descricao_necessidade": "Cursor inválido",
-        "criterios": {"objeto": "cursor inválido"},
-        "max_pncp_results": 10,
-    }).json()["id"]
-
-    response = client.get(
-        f"/api/workspace/{workspace_id}/activity",
-        params={"cursor": "cursor-corrompido"},
-    )
-
-    assert response.status_code == 400
 
 
 def test_workspace_chat_not_found(client):
@@ -1245,8 +984,6 @@ async def test_workspace_chat_stream_closing_client_iterator_keeps_turn_running_
         lease_row = db_session.query(WorkspaceConversationLease).one_or_none()
         assert lease_row is not None
         assert lease_row.lease_token == turn.id
-        assert turn.execution_ready_at is None
-        assert db_session.query(WorkspaceConversationLease).one_or_none() is not None
         assert turn_execution_registry.get(turn.id) is not None
 
         finish_runtime.set()
@@ -1261,7 +998,6 @@ async def test_workspace_chat_stream_closing_client_iterator_keeps_turn_running_
 
     assert turn.outcome_status == outcome
     assert turn.completed_at is not None
-    assert turn.execution_ready_at is not None
     assert lease_row is None
     assert turn_execution_registry.get(turn.id) is None
     assistant_messages = (
@@ -1392,80 +1128,6 @@ def test_workspace_chat_stream_exposes_bounded_provider_reasoning_only_when_requ
     assert provider_reasoning not in json.dumps(reasoning_rows, ensure_ascii=False)
 
 
-@pytest.mark.parametrize("with_step_ids", [True, False])
-def test_workspace_chat_stream_preserves_thinking_steps_around_a_tool(client, with_step_ids):
-    from types import SimpleNamespace
-    from google.antigravity import types as agy_types
-    from app.services.maestro_agent import WorkspaceAgentRuntime
-
-    workspace_id = client.post("/api/workspace", json={
-        "descricao_necessidade": "Pesquisa de elevador",
-        "criterios": {"objeto": "elevador"},
-    }).json()["id"]
-    conversation_id = client.post(
-        f"/api/workspace/{workspace_id}/conversations",
-        json={"title": "Atividade ordenada"},
-    ).json()["id"]
-    steps = [
-        SimpleNamespace(type=agy_types.StepType.THINKING, trajectory_id="sdk-main",
-                        step_index=1 if with_step_ids else None, thinking_delta="Texto A"),
-        SimpleNamespace(type=agy_types.StepType.THINKING, trajectory_id="sdk-main",
-                        step_index=1 if with_step_ids else None, thinking_delta=" completo"),
-        SimpleNamespace(type=agy_types.StepType.TOOL_CALL, trajectory_id="sdk-main",
-                        step_index=2, tool_calls=[agy_types.ToolCall(
-                            name="listar_candidatos", id="private-call", args={"secret": "PRIVATE"},
-                        )]),
-        SimpleNamespace(type=agy_types.StepType.THINKING, trajectory_id="sdk-main",
-                        step_index=3 if with_step_ids else None, thinking_delta="Texto B"),
-    ]
-
-    async def agy_stream(_context, *, db, execution_context=None):
-        for step in steps:
-            for event in WorkspaceAgentRuntime._events_for_step(step):
-                yield event
-        yield AgentEvent(AgentEventType.THOUGHT, {
-            "trajectory_id": "sdk-main", "text": "Texto B completo", "delta": False,
-            **({"step_id": "agy:sdk-main:3"} if with_step_ids else {}),
-        })
-        yield AgentEvent(AgentEventType.MESSAGE, {"text": "Resposta final"})
-        yield AgentEvent(AgentEventType.PIPELINE_STEP, {"step": "agent_run", "status": "completed"})
-
-    with patch("app.services.maestro_agent.MaestroAgentService") as agent_service:
-        agent_service.return_value.stream_run = agy_stream
-        response = client.post(f"/api/workspace/{workspace_id}/chat/stream", json={
-            "message": "Pesquise", "conversation_id": conversation_id, "show_reasoning": True,
-        })
-
-    assert response.status_code == 200
-    frames = [json.loads(frame.split("data: ", 1)[1])
-              for frame in response.text.replace("\r\n", "\n").split("\n\n")
-              if frame.startswith(("event: thought\n", "event: tool_call\n"))]
-    assert [frame.get("text") for frame in frames] == [
-        "Texto A", " completo", None, "Texto B", "Texto B completo",
-    ]
-    assert frames[4]["delta"] is False
-    assert frames[3]["activity_id"] == frames[4]["activity_id"]
-    assert frames[0]["activity_id"] == frames[1]["activity_id"]
-    assert frames[0]["activity_id"] != frames[3]["activity_id"]
-    assert all("step_id" not in frame for frame in frames)
-    assert "agy:sdk-main:" not in response.text
-    assert frames[0]["sequence"] < frames[2]["sequence"] < frames[3]["sequence"]
-    assert "PRIVATE" not in response.text and "private-call" not in response.text
-
-    activity = client.get(f"/api/workspace/{workspace_id}/activity", params={
-        "conversation_id": conversation_id,
-    }).json()["activity"]
-    segments = [item for item in activity if item["event_type"] in {"reasoning", "tool"}]
-    assert [item["event_type"] for item in segments] == ["reasoning", "tool", "reasoning"]
-    assert [item["id"] for item in segments] == [frames[index]["activity_id"] for index in (0, 2, 3)]
-    assert all("step_id" not in item for item in activity)
-    assert "agy:sdk-main:" not in json.dumps(activity)
-    assert "Texto A" not in json.dumps(activity) and "Texto B" not in json.dumps(activity)
-    history = client.get(f"/api/workspace/{workspace_id}/conversations/{conversation_id}/chat").json()
-    assert history["messages"][-1]["content"] == "Resposta final"
-    assert history["messages"][-1]["reasoning"] is None
-
-
 def test_workspace_chat_stream_persists_reasoning_once_while_streaming_every_delta(
     client, monkeypatch
 ):
@@ -1584,7 +1246,7 @@ def test_workspace_chat_stream_rejects_a_concurrent_default_conversation(client,
     assert response.json() == {"detail": "Já existe um turno ativo nesta conversa."}
 
 
-def test_workspace_chat_does_not_reclaim_terminal_turn_lease_before_release(client, db_session):
+def test_workspace_chat_reclaims_terminal_turn_lease_for_successor(client, db_session):
     workspace_id = client.post("/api/workspace", json={
         "descricao_necessidade": "Aquisição de Camisetas",
         "criterios": {"objeto": "camisetas"},
@@ -1619,8 +1281,8 @@ def test_workspace_chat_does_not_reclaim_terminal_turn_lease_before_release(clie
             json={"message": "Continue no turno sucessor."},
         )
 
-    assert response.status_code == 409
-    assert response.json() == {"detail": "Já existe um turno ativo nesta conversa."}
+    assert response.status_code == 200
+    assert response.json() == {"response": "Sucessor concluído"}
 
 
 def test_workspace_chat_allows_a_different_conversation_while_first_is_active(client, db_session):
@@ -1701,81 +1363,6 @@ def test_workspace_chat_releases_its_lease_after_completion(client, db_session):
     assert db_session.query(WorkspaceConversationLease).filter_by(
         workspace_id=workspace_id
     ).one_or_none() is None
-    turn = db_session.query(WorkspaceTurn).filter_by(workspace_id=workspace_id).one()
-    assert turn.execution_ready_at is not None
-
-
-@pytest.mark.parametrize("endpoint", ["chat", "agent-task"])
-def test_workspace_non_sse_keeps_lease_until_durable_turn_finalization(
-    client, db_session, endpoint
-):
-    workspace_id = client.post("/api/workspace", json={
-        "descricao_necessidade": "Aquisição de Camisetas",
-        "criterios": {"objeto": "camisetas"},
-        "max_pncp_results": 10,
-    }).json()["id"]
-    sessions = sessionmaker(bind=db_session.get_bind())
-    core = WorkspaceCoreService()
-    competing_acquisitions = []
-    original_finish = TurnActivityService.finish_turn
-
-    def finish_with_competing_acquisition(activity, ws_id, turn_id, **kwargs):
-        with sessions() as competing_db:
-            acquired = core.acquire_conversation_lease(
-                competing_db, ws_id, "competing-owner", kwargs["conversation_id"]
-            )
-            competing_acquisitions.append(acquired)
-            if acquired:
-                core.release_conversation_lease(
-                    competing_db, ws_id, "competing-owner", kwargs["conversation_id"]
-                )
-        return original_finish(activity, ws_id, turn_id, **kwargs)
-
-    async def agy_stream(_context, *, db, execution_context=None):
-        yield AgentEvent(AgentEventType.MESSAGE, {"text": "ok"})
-
-    with patch("app.services.maestro_agent.MaestroAgentService") as agent_service, patch.object(
-        TurnActivityService, "finish_turn", finish_with_competing_acquisition
-    ):
-        agent_service.return_value.stream_run = agy_stream
-        payload = {"message": "Pesquise"} if endpoint == "chat" else {"instruction": "Pesquise"}
-        response = client.post(f"/api/workspace/{workspace_id}/{endpoint}", json=payload)
-
-    assert response.status_code == 200
-    assert competing_acquisitions == [False]
-    turn = db_session.query(WorkspaceTurn).filter_by(workspace_id=workspace_id).one()
-    assert turn.execution_ready_at is not None
-    assert core.acquire_conversation_lease(db_session, workspace_id, "next-owner")
-    core.release_conversation_lease(db_session, workspace_id, "next-owner")
-
-
-def test_agent_task_provider_exception_is_finalized_as_failed_and_releases_readiness(
-    client, db_session
-):
-    workspace_id = client.post("/api/workspace", json={
-        "descricao_necessidade": "Aquisição de Camisetas",
-        "criterios": {"objeto": "camisetas"},
-        "max_pncp_results": 10,
-    }).json()["id"]
-
-    async def agy_stream(_context, *, db, execution_context=None):
-        raise RuntimeError("provider stream failed")
-        yield None
-
-    with patch("app.services.maestro_agent.MaestroAgentService") as agent_service:
-        agent_service.return_value.stream_run = agy_stream
-        with pytest.raises(RuntimeError, match="provider stream failed"):
-            client.post(
-                f"/api/workspace/{workspace_id}/agent-task",
-                json={"instruction": "Pesquise"},
-            )
-
-    turn = db_session.query(WorkspaceTurn).filter_by(workspace_id=workspace_id).one()
-    assert turn.outcome_status == "failed"
-    assert turn.execution_ready_at is not None
-    assert db_session.query(WorkspaceConversationLease).filter_by(
-        workspace_id=workspace_id
-    ).one_or_none() is None
 
 
 def test_workspace_chat_surfaces_missing_sdk_state_and_releases_lease(client, db_session):
@@ -1808,9 +1395,6 @@ def test_workspace_chat_surfaces_missing_sdk_state_and_releases_lease(client, db
         .outcome_status
         == "failed"
     )
-    assert db_session.query(WorkspaceTurn).filter_by(
-        workspace_id=workspace_id
-    ).one().execution_ready_at is not None
     assert db_session.query(WorkspaceConversationLease).filter_by(
         workspace_id=workspace_id
     ).one_or_none() is None
@@ -1891,139 +1475,11 @@ def test_turn_cancel_endpoint_invokes_live_control(client, db_session):
 
     response = client.post(f"/api/workspace/{workspace_id}/turns/{turn_id}/cancel")
 
-    assert response.status_code == 202
-    assert response.json() == {
-        "turn_id": turn_id,
-        "status": "cancel_requested",
-        "ready_for_next_run": False,
-    }
+    assert response.status_code == 200
+    assert response.json() == {"turn_id": turn_id, "status": "stopped"}
     assert control.cancel_requested is True
-    turn = db_session.query(WorkspaceTurn).filter_by(id=turn_id).one()
-    assert turn.outcome_status == "running"
-    assert turn.execution_ready_at is None
+    assert db_session.query(WorkspaceTurn).filter_by(id=turn_id).one().outcome_status == "stopped"
     turn_execution_registry.unregister(turn_id)
-
-
-@pytest.mark.asyncio
-async def test_stream_readiness_waits_for_consumer_finalization_and_lease_release(
-    client, db_session
-):
-    workspace_id = client.post("/api/workspace", json={
-        "descricao_necessidade": "Aquisição de Camisetas",
-        "criterios": {"objeto": "camisetas"},
-        "max_pncp_results": 10,
-    }).json()["id"]
-    conversation = WorkspaceCoreService().ensure_default_conversation(db_session, workspace_id)
-    db_session.commit()
-    cases = ConversationCases(
-        WorkspaceCoreService(),
-        PermitAllAuthorizationPolicy(),
-        AllowConversationDeletionRetention(),
-    )
-    context = ExecutionContext.system(workspace_id, subject="readiness-test")
-    sessions = sessionmaker(bind=db_session.get_bind(), expire_on_commit=False)
-    lease = acquire_workspace_lease(
-        cases, context, db_session, workspace_id, conversation.id
-    )
-    with sessions() as activity_db:
-        TurnActivityService(activity_db).start_turn(
-            workspace_id,
-            conversation_id=conversation.id,
-            turn_id=lease.token,
-        )
-
-    cleanup_started = asyncio.Event()
-    allow_cleanup = asyncio.Event()
-
-    async def source():
-        try:
-            yield {"event": "message", "data": "partial"}
-        finally:
-            with sessions() as activity_db:
-                TurnActivityService(activity_db).finish_turn(
-                    workspace_id,
-                    lease.token,
-                    status="stopped",
-                    conversation_id=conversation.id,
-                )
-            cleanup_started.set()
-            await allow_cleanup.wait()
-            lease.mark_consumer_finalized("stopped")
-
-    stream = leased_event_stream(lease, source())
-    assert await asyncio.wait_for(anext(stream), timeout=1) == {
-        "event": "message",
-        "data": "partial",
-    }
-    readiness_task = asyncio.create_task(anext(stream))
-    await asyncio.wait_for(cleanup_started.wait(), timeout=1)
-    with sessions() as activity_db:
-        turn = activity_db.query(WorkspaceTurn).filter_by(id=lease.token).one()
-        assert turn.outcome_status == "stopped"
-        assert turn.execution_ready_at is None
-        assert activity_db.query(WorkspaceConversationLease).filter_by(
-            workspace_id=workspace_id,
-            conversation_id=conversation.id,
-            lease_token=lease.token,
-        ).one_or_none() is not None
-    with sessions() as competing_db:
-        assert not WorkspaceCoreService().acquire_conversation_lease(
-            competing_db, workspace_id, "competing-owner", conversation.id
-        )
-    with pytest.raises(asyncio.TimeoutError):
-        await asyncio.wait_for(asyncio.shield(readiness_task), timeout=0.01)
-    assert not readiness_task.done()
-
-    allow_cleanup.set()
-    readiness_event = await asyncio.wait_for(readiness_task, timeout=1)
-    assert readiness_event["event"] == "execution_readiness"
-    readiness_payload = json.loads(readiness_event["data"])
-    assert readiness_payload == {
-        "turn_id": lease.token,
-        "outcome_status": "stopped",
-        "consumer_finalized": True,
-        "consumer_cleanup_succeeded": True,
-        "ready_for_next_run": True,
-        "lease_lost": False,
-        "reason": None,
-    }
-    with sessions() as activity_db:
-        turn = activity_db.query(WorkspaceTurn).filter_by(id=lease.token).one()
-        assert turn.execution_ready_at is not None
-        assert activity_db.query(WorkspaceConversationLease).filter_by(
-            workspace_id=workspace_id,
-            conversation_id=conversation.id,
-        ).one_or_none() is None
-    activity_response = client.get(
-        f"/api/workspace/{workspace_id}/activity?turn_id={lease.token}"
-    )
-    assert activity_response.status_code == 200
-    public_turn = activity_response.json()["turns"][0]
-    assert public_turn["ready_for_next_run"] is True
-    assert public_turn["execution_ready_at"] is not None
-    with sessions() as successor_db:
-        assert WorkspaceCoreService().acquire_conversation_lease(
-            successor_db, workspace_id, "successor-owner", conversation.id
-        )
-        successor_turn = TurnActivityService(successor_db).start_turn(
-            workspace_id,
-            conversation_id=conversation.id,
-            turn_id="successor-owner",
-        )
-        TurnActivityService(successor_db).finish_turn(
-            workspace_id,
-            successor_turn,
-            status="stopped",
-            conversation_id=conversation.id,
-        )
-        assert WorkspaceCoreService().release_conversation_lease(
-            successor_db,
-            workspace_id,
-            "successor-owner",
-            conversation.id,
-            confirm_readiness=True,
-        )
-    await stream.aclose()
 
 
 def test_turn_input_endpoint_explains_process_restart_limitation(client, db_session):
@@ -2093,7 +1549,7 @@ def test_turn_input_endpoint_answers_the_live_generic_interaction(client, db_ses
     turn_execution_registry.unregister(turn.id)
 
 
-def test_legacy_turn_steering_endpoint_is_retired_without_queue_or_turn_side_effects(
+def test_turn_steering_endpoint_queues_on_live_control_without_second_root_or_lease(
     client, db_session
 ):
     workspace_id = client.post("/api/workspace", json={
@@ -2116,6 +1572,8 @@ def test_legacy_turn_steering_endpoint_is_retired_without_queue_or_turn_side_eff
         expires_at=datetime.now(timezone.utc) + timedelta(minutes=5),
     ))
     db_session.commit()
+    control = turn_execution_registry.register(workspace_id, turn_id)
+
     response = client.post(
         f"/api/workspace/{workspace_id}/turns/{turn_id}/steering",
         json={
@@ -2124,8 +1582,10 @@ def test_legacy_turn_steering_endpoint_is_retired_without_queue_or_turn_side_eff
         },
     )
 
-    assert response.status_code == 410
-    assert "fila da conversa" in response.json()["detail"]
+    assert response.status_code == 200
+    assert response.json()["status"] == "pending"
+    assert response.json()["delivery_mode"] == "queued"
+    assert asyncio.run(control.has_pending_steering()) is True
     assert db_session.query(WorkspaceTurn).filter_by(
         workspace_id=workspace_id,
         conversation_id=conversation.id,
@@ -2136,3 +1596,140 @@ def test_legacy_turn_steering_endpoint_is_retired_without_queue_or_turn_side_eff
     ).all()
     assert len(leases) == 1
     assert leases[0].lease_token == turn_id
+    turn_execution_registry.unregister(turn_id)
+
+
+@pytest.mark.parametrize("investigation_id", ["missing-investigation", "foreign-investigation"])
+def test_turn_steering_rejects_nonexistent_or_cross_workspace_investigation_before_enqueue(
+    client, db_session, investigation_id
+):
+    workspace_id = client.post("/api/workspace", json={
+        "descricao_necessidade": "Aquisição de Camisetas",
+        "criterios": {"objeto": "camisetas"},
+        "max_pncp_results": 10,
+    }).json()["id"]
+    foreign_workspace_id = client.post("/api/workspace", json={
+        "descricao_necessidade": "Aquisição de Notebooks",
+        "criterios": {"objeto": "notebooks"},
+        "max_pncp_results": 10,
+    }).json()["id"]
+    if investigation_id == "foreign-investigation":
+        db_session.add(WorkspaceInvestigation(
+            id=investigation_id,
+            workspace_id=foreign_workspace_id,
+            primary_capability="pesquisa_precos",
+            mission="Pesquisa alheia",
+            origin="user_chat",
+            status="open",
+            summary_line="Pesquisa alheia",
+        ))
+        db_session.commit()
+
+    client.get(f"/api/workspace/{workspace_id}/chat")
+    conversation = db_session.query(WorkspaceConversation).filter_by(
+        workspace_id=workspace_id
+    ).one()
+    turn_id = TurnActivityService(db_session).start_turn(
+        workspace_id, conversation_id=conversation.id
+    )
+    db_session.commit()
+    control = turn_execution_registry.register(workspace_id, turn_id)
+    try:
+        response = client.post(
+            f"/api/workspace/{workspace_id}/turns/{turn_id}/steering",
+            json={
+                "message": "Priorize prazo de entrega.",
+                "client_message_id": f"steer-{investigation_id}",
+                "investigation_id": investigation_id,
+            },
+        )
+        assert response.status_code == 404
+        assert db_session.query(WorkspaceTurnSteering).filter_by(turn_id=turn_id).count() == 0
+    finally:
+        turn_execution_registry.unregister(turn_id)
+
+
+def test_turn_steering_endpoint_routes_checkpoint_reply_through_existing_hitl_path(
+    client, db_session
+):
+    workspace_id = client.post("/api/workspace", json={
+        "descricao_necessidade": "Aquisição de Camisetas",
+        "criterios": {"objeto": "camisetas"},
+        "max_pncp_results": 10,
+    }).json()["id"]
+    client.get(f"/api/workspace/{workspace_id}/chat")
+    conversation = db_session.query(WorkspaceConversation).filter_by(
+        workspace_id=workspace_id
+    ).one()
+    turn = WorkspaceTurn(
+        id="turn-steering-hitl",
+        workspace_id=workspace_id,
+        conversation_id=conversation.id,
+        outcome_status="awaiting_input",
+        started_at=datetime.now(timezone.utc),
+    )
+    db_session.add(turn)
+    db_session.commit()
+    control = turn_execution_registry.register(workspace_id, turn.id)
+    control.answer = AsyncMock(return_value=True)
+
+    response = client.post(
+        f"/api/workspace/{workspace_id}/turns/{turn.id}/steering",
+        json={
+            "message": "Continuar com a alternativa 1.",
+            "client_message_id": "hitl-reply",
+            "checkpoint_id": "input-live",
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "turn_id": turn.id,
+        "status": "accepted",
+        "delivery_mode": "hitl",
+        "checkpoint_id": "input-live",
+    }
+    control.answer.assert_awaited_once_with(
+        "input-live",
+        "Continuar com a alternativa 1.",
+        selected_option_ids=None,
+        freeform_response="Continuar com a alternativa 1.",
+    )
+    assert asyncio.run(control.has_pending_steering()) is False
+    turn_execution_registry.unregister(turn.id)
+
+
+def test_turn_steering_endpoint_promotes_guidance_after_turn_is_terminal(
+    client, db_session
+):
+    workspace_id = client.post("/api/workspace", json={
+        "descricao_necessidade": "Aquisição de Camisetas",
+        "criterios": {"objeto": "camisetas"},
+        "max_pncp_results": 10,
+    }).json()["id"]
+    client.get(f"/api/workspace/{workspace_id}/chat")
+    conversation = db_session.query(WorkspaceConversation).filter_by(
+        workspace_id=workspace_id
+    ).one()
+    turn = WorkspaceTurn(
+        id="turn-steering-terminal",
+        workspace_id=workspace_id,
+        conversation_id=conversation.id,
+        outcome_status="completed",
+        started_at=datetime.now(timezone.utc),
+        completed_at=datetime.now(timezone.utc),
+    )
+    db_session.add(turn)
+    db_session.commit()
+
+    response = client.post(
+        f"/api/workspace/{workspace_id}/turns/{turn.id}/steering",
+        json={
+            "message": "Inclua também manutenção.",
+            "client_message_id": "late-http-steering",
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "promoted"
+    assert response.json()["delivery_mode"] == "successor"
