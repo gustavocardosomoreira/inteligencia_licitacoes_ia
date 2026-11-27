@@ -2,6 +2,7 @@ import json
 
 import pytest
 from sqlalchemy import create_engine
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -53,6 +54,50 @@ def _seed_running_turn(db, *, turn_id="turn-a"):
     return workspace, conversation, turn
 
 
+def _inject_idempotency_race(
+    db_session,
+    monkeypatch,
+    *,
+    workspace_id,
+    conversation_id,
+    turn_id,
+    content,
+    client_message_id,
+    idempotency_key,
+    envelope,
+):
+    original_commit = db_session.commit
+    original_rollback = db_session.rollback
+    competing_session_factory = sessionmaker(bind=db_session.get_bind())
+    winner_ids = []
+    race_injected = False
+
+    def commit_with_competing_winner():
+        nonlocal race_injected
+        if race_injected:
+            return original_commit()
+        race_injected = True
+        original_rollback()
+        competing_db = competing_session_factory()
+        try:
+            winner = TurnSteeringService(competing_db).enqueue(
+                workspace_id,
+                conversation_id,
+                turn_id,
+                content=content,
+                client_message_id=client_message_id,
+                idempotency_key=idempotency_key,
+                envelope=envelope,
+            )
+            winner_ids.append(winner.id)
+        finally:
+            competing_db.close()
+        raise IntegrityError("forced concurrent insert", {}, Exception("unique constraint"))
+
+    monkeypatch.setattr(db_session, "commit", commit_with_competing_winner)
+    return winner_ids
+
+
 def test_normal_queue_admissions_are_durable_fifo_with_full_envelope_and_idempotency(db_session):
     workspace, conversation, turn = _seed_running_turn(db_session)
     service = TurnSteeringService(db_session)
@@ -101,6 +146,64 @@ def test_normal_queue_admissions_are_durable_fifo_with_full_envelope_and_idempot
     assert serialized["delivery_mode"] == "queued"
     assert serialized["status"] == "pending"
     assert db_session.query(WorkspaceTurnSteering).count() == 2
+
+
+def test_integrity_race_rejects_conflicting_idempotent_retry(db_session, monkeypatch):
+    workspace, conversation, turn = _seed_running_turn(db_session)
+    winner_ids = _inject_idempotency_race(
+        db_session,
+        monkeypatch,
+        workspace_id=workspace.id,
+        conversation_id=conversation.id,
+        turn_id=turn.id,
+        content="payload-a",
+        client_message_id="client-a",
+        idempotency_key="shared-key",
+        envelope={"message": "payload-a", "candidate_ids": [1]},
+    )
+
+    with pytest.raises(ValueError, match="chave idempotente"):
+        TurnSteeringService(db_session).enqueue(
+            workspace.id,
+            conversation.id,
+            turn.id,
+            content="payload-b",
+            client_message_id="client-b",
+            idempotency_key="shared-key",
+            envelope={"message": "payload-b", "candidate_ids": [2]},
+        )
+
+    assert len(winner_ids) == 1
+    assert db_session.query(WorkspaceTurnSteering).one().id == winner_ids[0]
+
+
+def test_integrity_race_returns_equivalent_idempotent_winner(db_session, monkeypatch):
+    workspace, conversation, turn = _seed_running_turn(db_session)
+    envelope = {"message": "payload-a", "candidate_ids": [1]}
+    winner_ids = _inject_idempotency_race(
+        db_session,
+        monkeypatch,
+        workspace_id=workspace.id,
+        conversation_id=conversation.id,
+        turn_id=turn.id,
+        content="payload-a",
+        client_message_id="client-a",
+        idempotency_key="shared-key",
+        envelope=envelope,
+    )
+
+    replay = TurnSteeringService(db_session).enqueue(
+        workspace.id,
+        conversation.id,
+        turn.id,
+        content="payload-a",
+        client_message_id="client-a",
+        idempotency_key="shared-key",
+        envelope=envelope,
+    )
+
+    assert replay.id == winner_ids[0]
+    assert db_session.query(WorkspaceTurnSteering).count() == 1
 
 
 def test_cancel_pauses_pending_normal_queue_durably_without_consuming_it(db_session):

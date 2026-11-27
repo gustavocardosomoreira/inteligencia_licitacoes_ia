@@ -31,6 +31,25 @@ class TurnSteeringService:
     def __init__(self, db: Session) -> None:
         self.db = db
 
+    @staticmethod
+    def _assert_idempotent_replay_matches(
+        existing: WorkspaceTurnSteering,
+        *,
+        workspace_id: str,
+        content: str,
+        client_message_id: str,
+        investigation_id: str | None,
+        envelope_json: str | None,
+    ) -> None:
+        if (
+            existing.workspace_id != workspace_id
+            or existing.client_message_id != client_message_id
+            or existing.message.content != content
+            or existing.investigation_id != investigation_id
+            or existing.envelope_json != envelope_json
+        ):
+            raise ValueError("A chave idempotente já foi usada por outra mensagem.")
+
     def bind_root_message(
         self,
         workspace_id: str,
@@ -114,14 +133,14 @@ class TurnSteeringService:
             .one_or_none()
         )
         if existing is not None:
-            if (
-                existing.workspace_id != workspace_id
-                or existing.client_message_id != client_message_id
-                or existing.message.content != content
-                or existing.investigation_id != investigation_id
-                or existing.envelope_json != envelope_json
-            ):
-                raise ValueError("A chave idempotente já foi usada por outra mensagem.")
+            self._assert_idempotent_replay_matches(
+                existing,
+                workspace_id=workspace_id,
+                content=content,
+                client_message_id=client_message_id,
+                investigation_id=investigation_id,
+                envelope_json=envelope_json,
+            )
             return existing
 
         turn = (
@@ -192,6 +211,14 @@ class TurnSteeringService:
                 .one_or_none()
             )
             if existing is not None:
+                self._assert_idempotent_replay_matches(
+                    existing,
+                    workspace_id=workspace_id,
+                    content=content,
+                    client_message_id=client_message_id,
+                    investigation_id=investigation_id,
+                    envelope_json=envelope_json,
+                )
                 return existing
             raise
         self.db.refresh(admission)
