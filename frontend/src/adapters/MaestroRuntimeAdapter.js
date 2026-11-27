@@ -1408,6 +1408,13 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
             : 'Cancelamento solicitado. Aguardando confirmação do servidor.',
           chatNeedsReconciliation: true,
         });
+        const queueConversationId = resolveQueueConversationId(
+          useWorkspaceStore.getState().threads,
+          targetThreadId,
+        );
+        if (queueConversationId) {
+          queueHydrationRef.current.delete(`${workspaceId}:${queueConversationId}`);
+        }
       }
       return false;
     }
@@ -2139,9 +2146,7 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
       queue.hold();
       try {
         ensureQueueBlockedForTurn(targetThreadId, blockingTurn);
-        const items = [...(snapshot?.items || [])].sort((left, right) => (
-          (left.sequence ?? 0) - (right.sequence ?? 0)
-        ));
+        const items = snapshot?.items || [];
         for (const item of items) {
           if (!item?.client_message_id || hydratedIds.has(item.client_message_id)) continue;
           const envelope = item.envelope || { message: item.content || '', candidate_ids: [] };
@@ -2185,15 +2190,19 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
       return dispatchRootMessage(userContent, streamThreadId);
     }
 
+    let queueSnapshot = null;
     try {
-      await hydrateDurableQueue(streamThreadId, durableConversationId);
+      queueSnapshot = await hydrateDurableQueue(streamThreadId, durableConversationId);
     } catch (error) {
       console.error('Erro ao recuperar fila durável da conversa:', error);
       setSendError(error.message || 'Não foi possível recuperar a fila da conversa.');
       return null;
     }
 
-    const queue = ensureQueueBlockedForTurn(streamThreadId, blockingTurn);
+    const queue = ensureQueueBlockedForTurn(
+      streamThreadId,
+      queueSnapshot?.blocking_turn || blockingTurn,
+    );
     const clientMessageId = userContent?.client_message_id
       || userContent?.metadata?.custom?.client_message_id
       || createClientMessageId();

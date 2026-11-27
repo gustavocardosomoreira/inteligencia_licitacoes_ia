@@ -3298,19 +3298,26 @@ describe('MaestroRuntimeAdapter - native NORMAL queue (T09/X3)', () => {
     ]));
   });
 
-  it('CANCEL pauses B through readiness, and the next NORMAL C reactivates native FIFO as B then C with steer:false semantics', async () => {
+  it('CANCEL tolerates readiness arriving after its immediate GET, and the next NORMAL drains B before C', async () => {
     const rootBodies = [];
     let queuePostCount = 0;
-    let activityAfterCancel = false;
+    let serverReady = false;
     global.fetch = vi.fn(async (url, options = {}) => {
       if (url === 'http://test-api/workspace/ws-steering/activity' && !options.method) {
         return {
           ok: true,
-          json: async () => ({ activity: [], turns: [activityAfterCancel ? terminalTurn : runningTurn] }),
+          json: async () => ({ activity: [], turns: [serverReady ? terminalTurn : runningTurn] }),
         };
       }
       if (url === queuePath && !options.method) {
-        return { ok: true, json: async () => ({ paused: false, blocking_turn: runningTurn, items: [] }) };
+        return {
+          ok: true,
+          json: async () => ({
+            paused: !serverReady,
+            blocking_turn: serverReady ? terminalTurn : runningTurn,
+            items: [],
+          }),
+        };
       }
       if (url === queuePath && options.method === 'POST') {
         queuePostCount += 1;
@@ -3318,7 +3325,6 @@ describe('MaestroRuntimeAdapter - native NORMAL queue (T09/X3)', () => {
         return { ok: true, status: 200, json: async () => queuedAdmission(body.client_message_id, body.message, body.candidate_ids) };
       }
       if (url === `http://test-api/workspace/ws-steering/turns/${runningTurn.id}/cancel` && options.method === 'POST') {
-        activityAfterCancel = true;
         return { ok: true, status: 202, json: async () => ({ status: 'cancel_requested' }) };
       }
       if (url === 'http://test-api/workspace/ws-steering/chat/stream' && options.method === 'POST') {
@@ -3350,6 +3356,7 @@ describe('MaestroRuntimeAdapter - native NORMAL queue (T09/X3)', () => {
     ]));
     expect(rootBodies).toEqual([]);
 
+    serverReady = true;
     await act(async () => { await result.current.onNewMessage('C'); });
     await waitFor(() => expect(rootBodies.map((body) => body.message)).toEqual(['B', 'C']));
     expect(queuePostCount).toBe(2);
@@ -3440,6 +3447,38 @@ describe('MaestroRuntimeAdapter - native NORMAL queue (T09/X3)', () => {
     await waitFor(() => expect(rootBodies.map((body) => body.message)).toEqual(['B reload', 'C']));
     expect(rootBodies[0]).toMatchObject({ client_message_id: 'client-b', candidate_ids: [8, 13] });
     expect(recoveryReads).toBeGreaterThan(0);
+  });
+
+  it('preserves backend FIFO when durable items come from different roots with overlapping sequences', async () => {
+    const earlier = {
+      ...queuedAdmission('client-c', 'C'),
+      turn_id: 'root-A',
+      sequence: 2,
+      requested_at: '2026-11-26T10:00:00Z',
+    };
+    const later = {
+      ...queuedAdmission('client-d', 'D'),
+      turn_id: runningTurn.id,
+      sequence: 1,
+      requested_at: '2026-11-26T10:01:00Z',
+    };
+    global.fetch = vi.fn(async (url, options = {}) => {
+      if (url === 'http://test-api/workspace/ws-steering/activity' && !options.method) {
+        return { ok: true, json: async () => ({ activity: [], turns: [runningTurn] }) };
+      }
+      if (url === queuePath && !options.method) {
+        return {
+          ok: true,
+          json: async () => ({ paused: false, blocking_turn: runningTurn, items: [earlier, later] }),
+        };
+      }
+      throw new Error(`Unexpected fetch: ${options.method || 'GET'} ${url}`);
+    });
+
+    const { result } = renderT09Runtime({ workspaceId: 'ws-steering', apiBase: 'http://test-api' });
+    await waitFor(() => expect(result.current.runtime.thread.composer.getState().queue).toHaveLength(2));
+    expect(result.current.runtime.thread.composer.getState().queue.map((item) => item.prompt))
+      .toEqual(['C', 'D']);
   });
 
   it('HITL answers /input without reactivating or draining a paused NORMAL queue', async () => {
