@@ -38,6 +38,7 @@ from app.services.turn_activity import project_agent_event, public_agent_event_p
 from app.services.turn_control import TurnControl
 from google.antigravity import types as agy_types
 from google.antigravity.conversation.conversation import Conversation as AgyConversation
+from tests.maestro_hook_support import dispatch_native_tool_completion
 
 
 def test_startup_storage_validation_requires_a_writable_absolute_root(tmp_path, monkeypatch):
@@ -2962,7 +2963,8 @@ async def test_explicit_tool_reservation_is_released_when_sdk_never_starts_the_c
             decisions.append(decision.allow)
             if self.chat_calls == 2 and decision.allow:
                 executions.append(self.config.tools[0]())
-                await self.config.local_tool_completion_callback(
+                await dispatch_native_tool_completion(
+                    self.config,
                     "ferramenta_simples",
                     "call-retried-after-orphan-reservation",
                     "completed",
@@ -3095,7 +3097,8 @@ async def test_local_tool_completion_is_published_before_later_model_output(
         async def chat(self, _prompt):
             async def complete_after_public_start():
                 await control.tool_started.wait()
-                await self.config.local_tool_completion_callback(
+                await dispatch_native_tool_completion(
+                    self.config,
                     "ferramenta_simples", "call-live-tool-result", "completed"
                 )
                 completion_recorded.set()

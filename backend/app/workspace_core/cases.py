@@ -1372,7 +1372,9 @@ class ConversationCases(_ScopedCases):
         workspace_id: str,
         lease_token: str,
         conversation_id: Optional[str] = None,
-    ) -> None:
+        *,
+        confirm_readiness: bool = False,
+    ) -> bool:
         self._authorize(
             context,
             action="conversation.lease.release",
@@ -1380,11 +1382,12 @@ class ConversationCases(_ScopedCases):
             resource_kind="conversation",
             resource_id=conversation_id,
         )
-        self._service.release_conversation_lease(
+        return self._service.release_conversation_lease(
             db,
             workspace_id,
             lease_token,
             conversation_id,
+            confirm_readiness=confirm_readiness,
         )
 
 

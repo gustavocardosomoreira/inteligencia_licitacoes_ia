@@ -1,5 +1,5 @@
-import { useState, useEffect, useRef, useCallback } from 'react';
-import { useExternalStoreRuntime } from '@assistant-ui/react';
+import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import { createMessageQueue, useAui, useAuiState, useExternalStoreRuntime, useRemoteThreadListRuntime } from '@assistant-ui/react';
 import { useWorkspaceStore } from '../store/workspaceStore';
 import { API_BASE } from '../config/api';
 
@@ -73,6 +73,224 @@ function extractCandidateIds(userContent) {
   return ids;
 }
 
+// Keep the durable Maestro format at the transport boundary; expose the
+// library's message format to its rendering and action primitives.
+export function toAssistantUIMessage(message) {
+  const content = typeof message.content === 'string'
+    ? [{ type: 'text', text: message.content }]
+    : (message.content || []).map((part) => {
+        if (part.type !== 'reasoning') return part;
+        const { reasoning, ...rest } = part;
+        return { ...rest, type: 'reasoning', text: part.text || reasoning || '' };
+      });
+  const custom = {
+    ...message.metadata?.custom,
+    ...((message.turn_id || message.metadata?.turn_id) ? { turn_id: message.turn_id || message.metadata.turn_id } : {}),
+  };
+  return {
+    id: message.id, role: message.role, content,
+    metadata: { custom },
+    ...(message.role === 'assistant' ? { status: message.status } : {}),
+  };
+}
+
+function messageTurnId(message) {
+  return message?.turn_id || message?.metadata?.custom?.turn_id || message?.metadata?.turn_id || null;
+}
+
+function isVerifiedChildActivity(item) {
+  return item?.trajectory_kind === 'child'
+    && item?.trajectory_attribution === 'verified'
+    && Boolean(item?.trajectory_id);
+}
+
+function activityForMessage(messages, message, activity) {
+  if (message?.role !== 'assistant' || !Array.isArray(activity)) return [];
+  const turnId = messageTurnId(message);
+  if (turnId) {
+    if (messages.filter((entry) => entry.role === 'assistant' && messageTurnId(entry) === turnId).at(-1)?.id !== message.id) return [];
+    return activity.filter((item) => item?.turn_id === turnId
+      || (item?.parent_turn_id === turnId && isVerifiedChildActivity(item)));
+  }
+  // Legacy messages without a durable turn id cannot own another run's events.
+  return [];
+}
+
+function activityParentId(item) {
+  return isVerifiedChildActivity(item) ? `maestro-trajectory:${item.trajectory_id}` : undefined;
+}
+
+function activityReasoningPart(item, text) {
+  return {
+    type: 'reasoning',
+    id: `activity:${item.id}`,
+    text,
+    ...(activityParentId(item) ? { parentId: activityParentId(item) } : {}),
+    ...(item.event_type === 'error' || item.status === 'failed'
+      ? { status: { type: 'incomplete', reason: 'error' } }
+      : {}),
+  };
+}
+
+function activityToolPart(item) {
+  const running = item.status === 'started' || item.status === 'running';
+  const failed = item.status === 'failed';
+  return {
+    type: 'tool-call',
+    toolCallId: `activity:${item.id}`,
+    toolName: item.metadata?.tool_name || 'ferramenta',
+    // The public activity projection intentionally carries no provider arguments.
+    args: {},
+    argsText: '{}',
+    providerExecuted: true,
+    ...(activityParentId(item) ? { parentId: activityParentId(item) } : {}),
+    ...(running
+      ? { isPreliminary: true }
+      : { result: item.summary || (failed ? 'Falha na execução.' : 'Concluída.') }),
+    ...(failed ? { isError: true } : {}),
+  };
+}
+
+function shouldProjectActivityItem(item, showReasoning) {
+  if (!item) return false;
+  if (item.event_type === 'turn') return false;
+  if (item.event_type === 'message' && !isVerifiedChildActivity(item)) return false;
+  if (item.event_type === 'progress'
+      && item.metadata?.step === 'agent_run'
+      && item.status === 'completed') return false;
+  if (item.event_type === 'reasoning' && !showReasoning) return false;
+  return true;
+}
+
+export function projectAssistantRuntimeMessages(messages, activity = [], turns = [], showReasoning = true) {
+  const sourceMessages = Array.isArray(messages) ? messages : [];
+  const assignedActivityIds = new Set();
+  const turnById = new Map((Array.isArray(turns) ? turns : []).map((turn) => [turn.id, turn]));
+
+  const projectMessage = (message, assigned = []) => {
+    if (message.role !== 'assistant') return message;
+    assigned.forEach((item) => assignedActivityIds.add(item.id));
+    const sourceParts = typeof message.content === 'string'
+      ? [{ type: 'text', text: message.content }]
+      : (Array.isArray(message.content) ? message.content : []);
+    const providerReasoning = showReasoning
+      ? sourceParts.filter((part) => part.type === 'reasoning')
+      : [];
+    const remainingReasoning = [...providerReasoning];
+    const projected = [];
+
+    assigned.forEach((item) => {
+      if (!shouldProjectActivityItem(item, showReasoning)) return;
+      if (item.event_type === 'tool') {
+        projected.push(activityToolPart(item));
+        return;
+      }
+      if (item.event_type === 'reasoning') {
+        const exactIndex = remainingReasoning.findIndex((part) => (
+          String(part.id || '') === String(item.id)
+          || String(part.id || '') === String(item.step_id || '')
+        ));
+        // Identified live segments belong only to their matching envelope.
+        // An unkeyed legacy saved passage can still accompany root activity.
+        const providerIndex = exactIndex >= 0 ? exactIndex
+          : item.trajectory_kind === 'child' ? -1
+            : remainingReasoning.findIndex((part) => !part.id);
+        const providerPart = providerIndex >= 0
+          ? remainingReasoning.splice(providerIndex, 1)[0]
+          : undefined;
+        const text = providerPart?.reasoning || providerPart?.text || item.summary;
+        if (text?.trim()) projected.push(activityReasoningPart(item, text));
+        return;
+      }
+      projected.push(activityReasoningPart(item, item.summary || 'Atividade atualizada.'));
+    });
+
+    remainingReasoning.forEach((part, index) => {
+      const text = part.reasoning || part.text || '';
+      if (!text.trim()) return;
+      projected.push({
+        type: 'reasoning',
+        id: part.id || `${message.id}:reasoning:${index}`,
+        text,
+      });
+    });
+    projected.push(...sourceParts.filter((part) => part.type !== 'reasoning'));
+
+    const turnId = messageTurnId(message);
+    const turn = turnById.get(turnId);
+    return {
+      ...message,
+      content: projected,
+      metadata: {
+        ...(message.metadata || {}),
+        custom: {
+          ...(message.metadata?.custom || {}),
+          ...(turnId ? { turn_id: turnId } : {}),
+          ...(turn?.outcome_status ? { run_outcome: turn.outcome_status } : {}),
+          ...(turn?.started_at ? { run_started_at: turn.started_at } : {}),
+          ...(turn?.completed_at ? { run_completed_at: turn.completed_at } : {}),
+        },
+      },
+    };
+  };
+
+  const projectedMessages = sourceMessages.map((message) => (
+    projectMessage(message, activityForMessage(sourceMessages, message, activity))
+  ));
+
+  const unassigned = activity.filter((item) => !assignedActivityIds.has(item.id));
+  const groups = new Map();
+  unassigned.forEach((item) => {
+    const key = item.parent_turn_id || item.turn_id || 'unassigned';
+    groups.set(key, [...(groups.get(key) || []), item]);
+  });
+  const orderedTurnIds = [...turnById.values()]
+    .filter((turn) => Number.isFinite(Date.parse(turn.started_at || '')))
+    .sort((left, right) => {
+      const difference = Date.parse(left.started_at) - Date.parse(right.started_at);
+      return difference || String(left.id).localeCompare(String(right.id));
+    })
+    .map((turn) => turn.id);
+  const turnOrder = new Map(orderedTurnIds.map((turnId, index) => [turnId, index]));
+
+  groups.forEach((items, turnId) => {
+    if (!items.some((item) => shouldProjectActivityItem(item, showReasoning))) return;
+    const orphanMessage = projectMessage({
+      id: `activity-only:${turnId}`,
+      role: 'assistant',
+      status: { type: 'complete' },
+      content: [],
+      ...(turnId !== 'unassigned' ? { turn_id: turnId } : {}),
+      metadata: { custom: turnId !== 'unassigned' ? { turn_id: turnId } : {} },
+    }, items);
+
+    const lastRelatedMessage = projectedMessages.reduce((lastIndex, message, index) => (
+      messageTurnId(message) === turnId ? index : lastIndex
+    ), -1);
+    if (lastRelatedMessage >= 0) {
+      projectedMessages.splice(lastRelatedMessage + 1, 0, orphanMessage);
+      return;
+    }
+
+    const orphanOrder = turnOrder.get(turnId);
+    if (orphanOrder === undefined) {
+      projectedMessages.push(orphanMessage);
+      return;
+    }
+
+    const nextRelatedTurn = projectedMessages.findIndex((message) => {
+      const messageOrder = turnOrder.get(messageTurnId(message));
+      return messageOrder !== undefined && messageOrder > orphanOrder;
+    });
+    projectedMessages.splice(
+      nextRelatedTurn >= 0 ? nextRelatedTurn : projectedMessages.length,
+      0,
+      orphanMessage,
+    );
+  });
+  return projectedMessages;
+}
+
 export function buildCheckpointInputPayload(checkpointId, response) {
   const payload = { checkpoint_id: checkpointId };
   if (response && typeof response === 'object') {
@@ -127,6 +345,8 @@ export function createClientMessageId() {
  * the ReadableStream resolves.  Complete the snapshot from the stream's
  * accumulated text. Assistant output remains owned by the backend; only a
  * received lifecycle outcome can mark the local answer complete.
+ * Reasoning accepts identified live parts or the legacy saved string. Live
+ * segment identities survive completion without creating another text cache.
  */
 export function completeWorkspaceChatSnapshot(messages, userMessage, assistantMessageId, text, reasoning = '', turnId = null, isComplete = true) {
   const snapshot = Array.isArray(messages) ? [...messages] : [];
@@ -153,7 +373,8 @@ export function completeWorkspaceChatSnapshot(messages, userMessage, assistantMe
   }
 
   const assistantContent = [];
-  if (reasoning) assistantContent.push({ type: 'reasoning', reasoning });
+  if (Array.isArray(reasoning)) assistantContent.push(...reasoning);
+  else if (reasoning) assistantContent.push({ type: 'reasoning', reasoning });
   assistantContent.push({ type: 'text', text: text || '' });
 
   const completedAssistant = {
@@ -219,17 +440,7 @@ export function hydrateWorkspaceChatMessage(item, index) {
 export function hydrateWorkspaceChatHistory(items) {
   const durableItems = items.filter((item) => !isSyntheticWelcomeMessage(item));
   const messages = durableItems.map(hydrateWorkspaceChatMessage);
-  const thoughts = durableItems.flatMap((item, index) => {
-    const reasoning = typeof item.reasoning === 'string' ? item.reasoning.trim() : '';
-    if (item.role !== 'assistant' || !reasoning) return [];
-
-    return [{
-      id: `persisted-reasoning-${item.id || index}`,
-      text: reasoning,
-    }];
-  });
-
-  return { messages, thoughts };
+  return { messages };
 }
 
 const SAFE_ACTIVITY_TYPES = new Set([
@@ -335,6 +546,12 @@ export function hydrateWorkspaceTurns(items) {
         started_at: item.started_at || null,
         completed_at: item.completed_at || null,
       };
+      if (typeof item.execution_ready_at === 'string') {
+        turn.execution_ready_at = item.execution_ready_at;
+      }
+      if (typeof item.ready_for_next_run === 'boolean') {
+        turn.ready_for_next_run = item.ready_for_next_run;
+      }
       const trajectoryId = safeActivityIdentifier(
         item.trajectory_id || (item.trajectory_kind === 'child' ? item.subagent_id : null),
       );
@@ -395,27 +612,12 @@ export function hydrateWorkspaceTurnActivity(items) {
       return hydratedItem;
     });
 
-  const thoughts = activity
-    .filter((item) => item.event_type === 'reasoning')
-    .map((item) => ({
-      id: `activity-${item.id}`,
-      text: item.summary,
-      timestamp: item.created_at,
-      subagent_id: item.trajectory_kind === 'child'
-        && item.trajectory_attribution === 'verified'
-        ? item.trajectory_id
-        : item.subagent_id,
-      ...(item.trajectory_id ? { trajectory_id: item.trajectory_id } : {}),
-      ...(item.parent_turn_id ? { parent_turn_id: item.parent_turn_id } : {}),
-      ...(item.trajectory_kind ? { trajectory_kind: item.trajectory_kind } : {}),
-      ...(item.trajectory_label ? { trajectory_label: item.trajectory_label } : {}),
-    }));
-
-  return { activity, thoughts };
+  return { activity };
 }
 
 /** Project an incoming SSE event through the same client-side allow-list. */
 export function projectLiveTurnActivity(eventType, data = {}, index = 0) {
+  if (eventType === 'execution_readiness') return null;
   if (!data || typeof data !== 'object' || Array.isArray(data)) data = {};
   const typeMap = {
     thought: 'reasoning',
@@ -447,7 +649,7 @@ export function projectLiveTurnActivity(eventType, data = {}, index = 0) {
     id: data.activity_id || `live-${Date.now()}-${index}`,
     turn_id: data.turn_id,
     sequence: index,
-    step_id: data.step_id,
+    step_id: data.step_id || (eventTypeValue === 'reasoning' ? `reasoning:${index}` : undefined),
     event_type: eventTypeValue,
     status,
     summary: data.pergunta || data.mensagem,
@@ -518,8 +720,58 @@ export function resolveDurableConversationId(threads, threadId) {
     : null;
 }
 
+function resolveQueueConversationId(threads, threadId) {
+  const durableThreadId = resolveDurableConversationId(threads, threadId);
+  if (durableThreadId) return durableThreadId;
+  const thread = (Array.isArray(threads) ? threads : []).find((candidate) => candidate?.id === threadId);
+  return [...(thread?.turns || [])]
+    .reverse()
+    .find((turn) => isRootTrajectory(turn) && turn?.conversation_id)?.conversation_id || null;
+}
+
 function isRootTrajectory(item) {
   return item?.trajectory_kind !== 'child' && !item?.parent_turn_id;
+}
+
+function mergeWorkspaceTurns(existingTurns, incomingTurns) {
+  const byId = new Map(hydrateWorkspaceTurns(existingTurns).map((turn) => [turn.id, turn]));
+  const statusRank = {
+    running: 1,
+    awaiting_input: 2,
+    waiting_for_input: 2,
+    completed: 3,
+    failed: 3,
+    stopped: 3,
+    cancelled: 3,
+  };
+
+  hydrateWorkspaceTurns(incomingTurns).forEach((incoming) => {
+    const existing = byId.get(incoming.id);
+    if (!existing) {
+      byId.set(incoming.id, incoming);
+      return;
+    }
+
+    const merged = { ...existing, ...incoming };
+    for (const field of [
+      'workspace_id', 'conversation_id', 'started_at', 'completed_at',
+      'trajectory_id', 'parent_turn_id', 'trajectory_kind', 'trajectory_label',
+    ]) {
+      if (incoming[field] == null && existing[field] != null) merged[field] = existing[field];
+    }
+    if ((statusRank[existing.outcome_status] || 0) > (statusRank[incoming.outcome_status] || 0)) {
+      merged.outcome_status = existing.outcome_status;
+      merged.completed_at = existing.completed_at || incoming.completed_at;
+    }
+    byId.set(incoming.id, merged);
+  });
+
+  return Array.from(byId.values()).sort((left, right) => {
+    const leftTime = left.started_at ? Date.parse(left.started_at) : 0;
+    const rightTime = right.started_at ? Date.parse(right.started_at) : 0;
+    if (leftTime !== rightTime) return leftTime - rightTime;
+    return String(left.id).localeCompare(String(right.id));
+  });
 }
 
 export function findLiveTurnId(threads, threadId) {
@@ -584,6 +836,121 @@ export function resolveCompletedChatText(accumulatedText, completedContent) {
   return accumulatedText || (typeof completedContent === 'string' ? completedContent : '');
 }
 
+export function createRemoteThreadListAdapter({ apiBase, workspaceId }) {
+  const conversationsUrl = `${apiBase}/workspace/${workspaceId}/conversations`;
+  const isCurrentWorkspace = () => (
+    workspaceId != null
+    && String(useWorkspaceStore.getState().currentWorkspace?.id) === String(workspaceId)
+  );
+  const toRemoteThread = (conversation) => ({
+    status: 'regular',
+    remoteId: conversation.id,
+    title: conversation.title || 'Nova Conversa',
+    ...(conversation.updated_at || conversation.created_at
+      ? { lastMessageAt: new Date(conversation.updated_at || conversation.created_at) }
+      : {}),
+  });
+  const request = async (url, options, fallbackMessage) => {
+    let response;
+    try {
+      response = await fetch(url, options);
+    } catch (error) {
+      const message = error?.message || fallbackMessage;
+      if (isCurrentWorkspace()) useWorkspaceStore.setState({ error: message });
+      throw error;
+    }
+    if (!response.ok) {
+      const detail = await response.json().catch(() => ({}));
+      const error = new Error(detail.detail || `${fallbackMessage} (HTTP ${response.status}).`);
+      error.status = response.status;
+      if (isCurrentWorkspace()) useWorkspaceStore.setState({ error: error.message });
+      throw error;
+    }
+    return response.json();
+  };
+  return {
+    storeKey: `maestro-workspace:${apiBase}:${workspaceId || 'unbound'}`,
+    list: async () => {
+      if (!workspaceId) return { threads: [] };
+      const conversations = await request(
+        conversationsUrl,
+        undefined,
+        'Não foi possível carregar as conversas',
+      );
+      const catalog = Array.isArray(conversations) ? conversations : [];
+      if (!isCurrentWorkspace()) return { threads: catalog.map(toRemoteThread) };
+      const state = useWorkspaceStore.getState();
+      if (state.conversationsLoadedForWorkspace !== workspaceId) {
+        const selectedConversation = catalog.find((conversation) => conversation.id === state.activeThreadId)
+          || catalog[0]
+          || null;
+        if (selectedConversation) {
+          state.switchThread(selectedConversation.id, selectedConversation);
+        } else {
+          state.switchThread(null);
+        }
+        useWorkspaceStore.setState({ conversationsLoadedForWorkspace: workspaceId });
+      }
+      return { threads: catalog.map(toRemoteThread) };
+    },
+    fetch: async (threadId) => {
+      const conversation = await request(
+        `${conversationsUrl}/${encodeURIComponent(threadId)}`,
+        undefined,
+        'Não foi possível carregar a conversa',
+      );
+      if (isCurrentWorkspace()) useWorkspaceStore.getState().ensureConversationRuntime(conversation);
+      return toRemoteThread(conversation);
+    },
+    initialize: async () => {
+      const conversation = await request(
+        conversationsUrl,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ title: 'Nova Conversa' }),
+        },
+        'Não foi possível criar a conversa',
+      );
+      if (isCurrentWorkspace()) useWorkspaceStore.getState().ensureConversationRuntime(conversation);
+      return { remoteId: conversation.id };
+    },
+    rename: async (threadId, title) => {
+      await request(
+        `${conversationsUrl}/${encodeURIComponent(threadId)}`,
+        {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ title }),
+        },
+        'Não foi possível renomear a conversa',
+      );
+    },
+    delete: async (threadId) => {
+      const data = await request(
+        `${conversationsUrl}/${encodeURIComponent(threadId)}`,
+        { method: 'DELETE' },
+        'Não foi possível excluir a conversa',
+      );
+      if (!isCurrentWorkspace()) return;
+      const store = useWorkspaceStore.getState();
+      store.removeConversationRuntime(threadId);
+      const replacement = data?.replacement_conversation;
+      if (replacement && !useWorkspaceStore.getState().activeThreadId) {
+        useWorkspaceStore.getState().switchThread(replacement.id, replacement);
+      }
+    },
+    archive: async () => {
+      throw new Error('Arquivamento de conversas não é suportado pelo WorkspaceStore.');
+    },
+    generateTitle: async () => new ReadableStream({
+      start(controller) {
+        controller.close();
+      },
+    }),
+  };
+}
+
 /**
  * useMaestroRuntimeAdapter
  * A custom React hook that adapts the Maestro backend SSE stream and state to the @assistant-ui/react runtime.
@@ -592,16 +959,17 @@ export function resolveCompletedChatText(accumulatedText, completedContent) {
  * @param {Object} props
  * @param {string} props.workspaceId - The current active workspace ID
  * @param {string} [props.apiBase] - The base URL for the API
- * @returns {Object} { messages, thoughts, isRunning, ... }
+ * @returns {Object} { messages, activity, isRunning, ... }
  */
 export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
   const activeThreadId = useWorkspaceStore(state => state.activeThreadId);
   const activeThread = useWorkspaceStore(state => state.threads.find(t => t.id === activeThreadId));
   const updateThreadState = useWorkspaceStore(state => state.updateThreadState);
+  const currentWorkspaceId = useWorkspaceStore(state => state.currentWorkspace?.id);
+  const conversationsLoadedForWorkspace = useWorkspaceStore(state => state.conversationsLoadedForWorkspace);
   
   const messages = (activeThread?.messages?.length > 0) ? activeThread.messages : [WELCOME_MESSAGE];
   const activity = activeThread?.activity || [];
-  const thoughts = activeThread?.thoughts || [];
   const turns = activeThread?.turns || [];
   const activeTurn = turns.filter(isRootTrajectory).at(-1) || null;
   const activeCheckpoint = activeThread?.checkpointData || null;
@@ -614,6 +982,14 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
   const regularStreamsRef = useRef(new Map());
   const activeStreamThreadIdRef = useRef(null);
   const activeStreamTurnIdRef = useRef(null);
+  const activityHistoryLoadsRef = useRef(new Map());
+  const messageQueuesRef = useRef(new Map());
+  const queueBusyTurnRef = useRef(new Map());
+  const queueHydratedItemsRef = useRef(new Map());
+  const queueHydrationRef = useRef(new Map());
+  const queueAdmissionChainsRef = useRef(new Map());
+  const queueReadinessSettledRef = useRef(new Set());
+  const dispatchRootMessageRef = useRef(null);
 
   useEffect(() => {
     setSendError(null);
@@ -625,31 +1001,51 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
     setActiveStreamTurnId(nextTurnId);
   }, []);
 
+  const settleQueueReadiness = useCallback((targetThreadId, turn) => {
+    if (!targetThreadId || !turn?.id || turn.ready_for_next_run !== true) return false;
+    const queue = messageQueuesRef.current.get(targetThreadId);
+    if (!queue) return false;
+    const readinessKey = `${targetThreadId}:${turn.id}`;
+    if (queueReadinessSettledRef.current.has(readinessKey)) return false;
+    queueReadinessSettledRef.current.add(readinessKey);
+    queueBusyTurnRef.current.delete(targetThreadId);
+    queue.notifyIdle();
+    return true;
+  }, []);
+
+  const reconcileQueueReadiness = useCallback(async (targetThreadId = null) => {
+    const threadId = targetThreadId || useWorkspaceStore.getState().activeThreadId;
+    const thread = useWorkspaceStore.getState().threads.find((candidate) => candidate.id === threadId);
+    const latestRoot = [...(thread?.turns || [])].reverse().find(isRootTrajectory);
+    return settleQueueReadiness(threadId, latestRoot);
+  }, [settleQueueReadiness]);
+
   const updateThreadMessages = useCallback((targetThreadId, updater) => {
     if (!targetThreadId) return;
     const currentMsgs = useWorkspaceStore.getState().threads.find(t => t.id === targetThreadId)?.messages || [WELCOME_MESSAGE];
     const nextMsgs = typeof updater === 'function' ? updater(currentMsgs) : updater;
+    const stream = regularStreamsRef.current.get(workspaceId);
+    if (stream?.threadId === targetThreadId) stream.messages = nextMsgs;
     updateThreadState(targetThreadId, { messages: nextMsgs });
-  }, [updateThreadState]);
+  }, [workspaceId, updateThreadState]);
 
-  const updateThreadThoughts = useCallback((targetThreadId, updater) => {
-    if (!targetThreadId) return;
-    const currentThoughts = useWorkspaceStore.getState().threads.find(t => t.id === targetThreadId)?.thoughts || [];
-    const nextThoughts = typeof updater === 'function' ? updater(currentThoughts) : updater;
-    updateThreadState(targetThreadId, { thoughts: nextThoughts });
-  }, [updateThreadState]);
-
-  const updateThreadActivity = useCallback((targetThreadId, updater) => {
+  const updateThreadActivity = useCallback((targetThreadId, updater, options = {}) => {
     if (!targetThreadId) return;
     const currentActivity = useWorkspaceStore.getState().threads.find(t => t.id === targetThreadId)?.activity || [];
     const nextActivity = typeof updater === 'function' ? updater(currentActivity) : updater;
     const projectedActivity = hydrateWorkspaceTurnActivity(nextActivity).activity;
-    const byStep = new Map();
+    const byActivity = new Map();
     projectedActivity.forEach((item) => {
-      const key = `${item.turn_id || item.id}:${item.trajectory_id || 'main'}:${item.step_id}`;
-      byStep.set(key, item);
+      const key = `${item.turn_id || item.id}:${item.trajectory_id || 'main'}:${item.id}`;
+      const current = byActivity.get(key);
+      // Live SSE and reloaded history share the application activity ID.
+      // Tool completion updates that activity; separate calls keep separate IDs.
+      byActivity.set(key,
+        current && item.event_type === 'tool'
+          ? { ...item, created_at: current.created_at, sequence: current.sequence }
+          : item);
     });
-    const safeActivity = Array.from(byStep.values()).sort((left, right) => {
+    const safeActivity = Array.from(byActivity.values()).sort((left, right) => {
       const leftTime = left.created_at ? Date.parse(left.created_at) : 0;
       const rightTime = right.created_at ? Date.parse(right.created_at) : 0;
       if (leftTime !== rightTime && Number.isFinite(leftTime) && Number.isFinite(rightTime)) {
@@ -657,21 +1053,11 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
       }
       return (left.sequence ?? 0) - (right.sequence ?? 0);
     });
-    const nextThoughts = safeActivity
-      .filter((item) => item.event_type === 'reasoning')
-      .map((item) => ({
-        id: `activity-${item.id}`,
-        text: item.summary,
-        timestamp: item.created_at,
-        subagent_id: item.trajectory_kind === 'child'
-          && item.trajectory_attribution === 'verified'
-          ? item.trajectory_id
-          : item.subagent_id,
-        ...(item.trajectory_id ? { trajectory_id: item.trajectory_id } : {}),
-        ...(item.parent_turn_id ? { parent_turn_id: item.parent_turn_id } : {}),
-        ...(item.trajectory_kind ? { trajectory_kind: item.trajectory_kind } : {}),
-        ...(item.trajectory_label ? { trajectory_label: item.trajectory_label } : {}),
-      }));
+    if (options.deriveStatus === false) {
+      updateThreadState(targetThreadId, { activity: safeActivity });
+      return;
+    }
+
     const currentTurns = useWorkspaceStore.getState().threads.find(t => t.id === targetThreadId)?.turns || [];
     const turnsById = new Map(hydrateWorkspaceTurns(currentTurns).map((turn) => [turn.id, turn]));
     safeActivity.forEach((item) => {
@@ -716,11 +1102,172 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
             : undefined;
     updateThreadState(targetThreadId, {
       activity: safeActivity,
-      thoughts: nextThoughts,
       turns: Array.from(turnsById.values()),
       ...(analysisStatus ? { analysisStatus } : {}),
     });
   }, [updateThreadState]);
+
+  const fetchActivityHistoryPage = useCallback((targetThreadId, cursor = null) => {
+    if (!workspaceId || !targetThreadId) return Promise.resolve(false);
+
+    const query = [];
+    if (targetThreadId !== 'default') query.push(`conversation_id=${encodeURIComponent(targetThreadId)}`);
+    if (cursor) query.push(`cursor=${encodeURIComponent(cursor)}`);
+    const url = `${apiBase}/workspace/${workspaceId}/activity${query.length ? `?${query.join('&')}` : ''}`;
+    const state = useWorkspaceStore.getState();
+    if (!state.threads.some((thread) => thread.id === targetThreadId)) return Promise.resolve(false);
+    if (state.currentWorkspace?.id && state.currentWorkspace.id !== workspaceId) return Promise.resolve(false);
+    if (state.conversationsLoadedForWorkspace && state.conversationsLoadedForWorkspace !== workspaceId) {
+      return Promise.resolve(false);
+    }
+
+    // A workspace switch can recreate 'default' while this request is pending.
+    const stillOwnsHistory = () => {
+      const current = useWorkspaceStore.getState();
+      return current.currentWorkspace?.id === state.currentWorkspace?.id
+        && current.conversationsLoadedForWorkspace === state.conversationsLoadedForWorkspace
+        && current.threads.some((thread) => thread.id === targetThreadId);
+    };
+
+    updateThreadState(targetThreadId, {
+      activityHistoryWorkspaceId: workspaceId,
+      activityHistoryStatus: 'loading',
+      activityHistoryError: null,
+    });
+
+    return (async () => {
+      try {
+        const response = await fetch(url);
+        if (!stillOwnsHistory()) return false;
+        if (!response?.ok) {
+          const error = new Error(`Activity history request failed: HTTP ${response?.status || 'unknown'}`);
+          error.status = response?.status;
+          throw error;
+        }
+        const page = await response.json();
+        if (!stillOwnsHistory()) return false;
+        if (!page || !Array.isArray(page.activity) || !Array.isArray(page.turns)) {
+          throw new Error('Activity history response has an invalid shape.');
+        }
+
+        const hasMore = typeof page.has_more === 'boolean' ? page.has_more : null;
+        const nextCursor = typeof page.next_cursor === 'string' && page.next_cursor
+          ? page.next_cursor
+          : null;
+        if (hasMore === true && (!nextCursor || nextCursor === cursor)) {
+          const error = new Error('Activity history cursor did not advance.');
+          error.cursorInvalid = true;
+          throw error;
+        }
+
+        updateThreadActivity(targetThreadId, (previous) => [...previous, ...page.activity], {
+          deriveStatus: false,
+        });
+        const currentThread = useWorkspaceStore.getState().threads
+          .find((thread) => thread.id === targetThreadId);
+        const mergedTurns = mergeWorkspaceTurns(currentThread?.turns, page.turns);
+        const mergedActivity = currentThread?.activity || [];
+        const waitingTurnIds = new Set(mergedTurns
+          .filter((turn) => isRootTrajectory(turn)
+            && ['awaiting_input', 'waiting_for_input'].includes(turn.outcome_status))
+          .map((turn) => turn.id));
+        const latestCheckpoint = [...mergedActivity].reverse().find((item) => (
+          isRootTrajectory(item)
+          && item.event_type === 'checkpoint'
+          && item.status === 'awaiting_input'
+          && waitingTurnIds.has(item.turn_id)
+        ));
+        const checkpointData = latestCheckpoint?.metadata?.checkpoint_id
+          ? {
+              checkpoint_id: latestCheckpoint.metadata.checkpoint_id,
+              turn_id: latestCheckpoint.turn_id,
+              pergunta: latestCheckpoint.summary,
+              opcoes: latestCheckpoint.metadata.options || [],
+            }
+          : null;
+        const canRestoreCheckpoint = Boolean(checkpointData) && hasMore === false;
+        const latestTurn = mergedTurns.filter(isRootTrajectory).at(-1);
+        const hydratedAnalysisStatus = latestTurn?.outcome_status === 'completed'
+          ? 'concluido'
+          : latestTurn?.outcome_status === 'stopped' || latestTurn?.outcome_status === 'cancelled'
+            ? 'parado'
+            : latestTurn?.outcome_status === 'failed'
+              ? 'erro'
+              : latestTurn?.outcome_status === 'running'
+                ? 'analisando'
+                : null;
+
+        updateThreadState(targetThreadId, {
+          turns: mergedTurns,
+          activityHistoryWorkspaceId: workspaceId,
+          activityHistoryCursor: hasMore ? nextCursor : null,
+          activityHistoryHasMore: hasMore,
+          activityHistoryStatus: hasMore === null ? 'unsupported' : 'ready',
+          activityHistoryError: hasMore === null
+            ? 'O servidor não informou se há continuação; o histórico pode estar incompleto.'
+            : null,
+          activityHistoryRestartRequired: false,
+          ...(canRestoreCheckpoint
+            ? { checkpointData, analysisStatus: 'checkpoint' }
+            : hasMore === false
+              ? {
+                  checkpointData: null,
+                  ...(hydratedAnalysisStatus ? { analysisStatus: hydratedAnalysisStatus } : {}),
+                }
+              : {}),
+        });
+        return true;
+      } catch (error) {
+        if (!stillOwnsHistory()) return false;
+        const restartRequired = Boolean(cursor && (error?.status === 400 || error?.cursorInvalid));
+        updateThreadState(targetThreadId, {
+          activityHistoryWorkspaceId: workspaceId,
+          activityHistoryStatus: 'error',
+          activityHistoryError: restartRequired
+            ? 'O cursor de continuação foi rejeitado. Reinicie a continuação para tentar novamente.'
+            : 'Não foi possível carregar a continuação do histórico. A atividade já exibida foi preservada.',
+          ...(restartRequired
+            ? {
+                activityHistoryCursor: null,
+                activityHistoryHasMore: true,
+                activityHistoryRestartRequired: true,
+              }
+            : {}),
+        });
+        console.warn('Aviso ao carregar histórico de atividade do workspace:', error);
+        return false;
+      }
+    })();
+  }, [apiBase, updateThreadActivity, updateThreadState, workspaceId]);
+
+  const loadActivityHistory = useCallback((targetThreadId, initialCursor = null) => {
+    if (!workspaceId || !targetThreadId) return Promise.resolve(false);
+    const requestKey = `${workspaceId}:${targetThreadId}`;
+    const pending = activityHistoryLoadsRef.current.get(requestKey);
+    if (pending) return pending;
+
+    let load;
+    load = fetchActivityHistoryPage(targetThreadId, initialCursor).finally(() => {
+      if (activityHistoryLoadsRef.current.get(requestKey) === load) {
+        activityHistoryLoadsRef.current.delete(requestKey);
+      }
+    });
+    activityHistoryLoadsRef.current.set(requestKey, load);
+    return load;
+  }, [fetchActivityHistoryPage, workspaceId]);
+
+  const loadMoreActivity = useCallback(() => {
+    const state = useWorkspaceStore.getState();
+    const targetThreadId = state.activeThreadId;
+    const thread = state.threads.find((item) => item.id === targetThreadId);
+    if (!thread || (thread.activityHistoryHasMore !== true && thread.activityHistoryStatus !== 'error')) {
+      return Promise.resolve(false);
+    }
+    const cursor = thread.activityHistoryRestartRequired
+      ? null
+      : thread.activityHistoryCursor || null;
+    return loadActivityHistory(targetThreadId, cursor);
+  }, [loadActivityHistory]);
 
   const appendLiveActivity = useCallback((targetThreadId, eventType, data, index = 0) => {
     const item = projectLiveTurnActivity(eventType, data, index);
@@ -731,10 +1278,6 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
   const setMessages = useCallback((updater) => {
     updateThreadMessages(useWorkspaceStore.getState().activeThreadId, updater);
   }, [updateThreadMessages]);
-
-  const setThoughts = useCallback((updater) => {
-    updateThreadThoughts(useWorkspaceStore.getState().activeThreadId, updater);
-  }, [updateThreadThoughts]);
 
   const setSdkConversationId = useCallback((id) => {
     const tid = useWorkspaceStore.getState().activeThreadId;
@@ -801,7 +1344,14 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
       }
     }
     if (!turnId) {
-      stopStream();
+      stopStream({ preserveTurnContext: true });
+      if (targetThreadId) {
+        updateThreadState(targetThreadId, {
+          analysisStatus: 'analisando',
+          analysisMessage: 'Aguardando confirmação do encerramento no servidor.',
+          chatNeedsReconciliation: true,
+        });
+      }
       return false;
     }
 
@@ -826,61 +1376,54 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
       return false;
     }
 
-    if (cancelResponse?.status === 409) {
-      try {
-        const conversationQuery = targetThreadId && targetThreadId !== 'default'
-          ? `?conversation_id=${encodeURIComponent(targetThreadId)}`
-          : '';
-        const activityResponse = await fetch(
-          `${apiBase}/workspace/${workspaceId}/activity${conversationQuery}`
-        );
-        if (!activityResponse.ok) {
-          console.warn(`Aviso ao reconciliar cancelamento do workspace: HTTP ${activityResponse.status}`);
-          return false;
-        }
-        const activityData = await activityResponse.json();
-        const hydrated = hydrateWorkspaceTurnActivity(activityData?.activity);
-        const hydratedTurns = hydrateWorkspaceTurns(activityData?.turns);
-        const reconciledTurn = hydratedTurns.find((turn) => turn.id === turnId);
-        if (!reconciledTurn) return false;
+    let activityData = null;
+    try {
+      const conversationQuery = targetThreadId && targetThreadId !== 'default'
+        ? `?conversation_id=${encodeURIComponent(targetThreadId)}`
+        : '';
+      const activityResponse = await fetch(
+        `${apiBase}/workspace/${workspaceId}/activity${conversationQuery}`
+      );
+      if (activityResponse.ok) activityData = await activityResponse.json();
+    } catch (error) {
+      console.warn('Aviso ao verificar prontidão após cancelamento:', error);
+    }
 
-        const reconciledStatus = reconciledTurn.outcome_status;
-        const analysisStatus = ['stopped', 'cancelled'].includes(reconciledStatus)
-          ? 'parado'
-          : reconciledStatus === 'completed'
-            ? 'concluido'
-            : reconciledStatus === 'failed'
-              ? 'erro'
-              : ['awaiting_input', 'waiting_for_input'].includes(reconciledStatus)
-                ? 'checkpoint'
-                : 'analisando';
+    const hydrated = hydrateWorkspaceTurnActivity(activityData?.activity);
+    const hydratedTurns = hydrateWorkspaceTurns(activityData?.turns);
+    const reconciledTurn = hydratedTurns.find((turn) => turn.id === turnId && isRootTrajectory(turn));
+    const reconciledStatus = reconciledTurn?.outcome_status;
+    const terminalStatuses = ['stopped', 'cancelled', 'completed', 'failed'];
+    const ready = reconciledTurn?.ready_for_next_run === true
+      && terminalStatuses.includes(reconciledStatus);
+
+    if (!ready) {
+      if (targetThreadId) {
         updateThreadState(targetThreadId, {
           ...hydrated,
           turns: hydratedTurns,
-          analysisStatus,
-          ...(['stopped', 'cancelled', 'completed', 'failed'].includes(reconciledStatus)
-            ? { checkpointData: null }
-            : {}),
+          analysisStatus: 'analisando',
+          analysisMessage: cancelResponse?.status === 409
+            ? 'O servidor ainda não confirmou o encerramento deste turno.'
+            : 'Cancelamento solicitado. Aguardando confirmação do servidor.',
+          chatNeedsReconciliation: true,
         });
-
-        if (!['stopped', 'cancelled'].includes(reconciledStatus)) {
-          return false;
+        const queueConversationId = resolveQueueConversationId(
+          useWorkspaceStore.getState().threads,
+          targetThreadId,
+        );
+        if (queueConversationId) {
+          queueHydrationRef.current.delete(`${workspaceId}:${queueConversationId}`);
         }
-      } catch (error) {
-        console.warn('Aviso ao reconciliar cancelamento do workspace:', error);
-        return false;
       }
+      return false;
     }
 
-    if (cancelResponse?.status !== 409) {
-      appendLiveActivity(targetThreadId, 'pipeline_step', {
-        turn_id: turnId,
-        step_id: 'turn',
-        status: 'stopped',
-        step: 'turn',
-        created_at: new Date().toISOString(),
-      });
-    }
+    const analysisStatus = ['stopped', 'cancelled'].includes(reconciledStatus)
+      ? 'parado'
+      : reconciledStatus === 'completed'
+        ? 'concluido'
+        : 'erro';
     if (targetThreadId) {
       updateThreadMessages(targetThreadId, (prev) => prev.map((message) => (
         message.role === 'assistant' && (message.turn_id || message.metadata?.custom?.turn_id) === turnId
@@ -889,15 +1432,18 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
           : message
       )));
       updateThreadState(targetThreadId, {
-        analysisStatus: 'parado',
+        ...hydrated,
+        turns: hydratedTurns,
+        analysisStatus,
         checkpointData: null,
         chatNeedsReconciliation: true,
       });
+      settleQueueReadiness(targetThreadId, reconciledTurn);
     }
     activeStreamThreadIdRef.current = null;
     setActiveStreamTurn(null);
-    return true;
-  }, [workspaceId, apiBase, appendLiveActivity, setActiveStreamTurn, stopStream, updateThreadMessages, updateThreadState]);
+    return ['stopped', 'cancelled'].includes(reconciledStatus);
+  }, [workspaceId, apiBase, setActiveStreamTurn, settleQueueReadiness, stopStream, updateThreadMessages, updateThreadState]);
 
   // A regular chat stream belongs to its workspace. Navigating to another
   // workspace detaches the local UI ownership but does not cancel the remote
@@ -1060,77 +1606,23 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
   }, [workspaceId, apiBase, activeThreadId, updateThreadState]);
 
   // Activity is a separate durable projection from AGY conversation history.
-  // Hydrate it independently so it can be replayed in the UI without ever
-  // being sent back to the agent as model context.
+  // Follow every advertised cursor before treating the projection as complete.
   useEffect(() => {
     if (!workspaceId || !activeThreadId) return;
+    const selectedThread = useWorkspaceStore.getState().threads
+      .find((thread) => thread.id === activeThreadId);
+    if (!selectedThread) return;
 
-    let isMounted = true;
-    let response;
-    try {
-        const activityQuery = activeThreadId === 'default'
-          ? ''
-          : `?conversation_id=${encodeURIComponent(activeThreadId)}`;
-        response = fetch(
-          `${apiBase}/workspace/${workspaceId}/activity${activityQuery}`
-        );
-    } catch (err) {
-      console.warn('Aviso ao carregar atividade do workspace:', err);
-      return () => { isMounted = false; };
-    }
-    Promise.resolve(response)
-      .then((res) => {
-        if (!res?.ok) return null;
-        return res.json();
-      })
-      .then((data) => {
-        if (!isMounted || !data || !Array.isArray(data.activity)) return;
-        const hydrated = hydrateWorkspaceTurnActivity(data.activity);
-        const hydratedTurns = hydrateWorkspaceTurns(data.turns);
-        const waitingTurnIds = new Set(hydratedTurns
-          .filter((turn) => isRootTrajectory(turn) && ['awaiting_input', 'waiting_for_input'].includes(turn.outcome_status))
-          .map((turn) => turn.id));
-        const latestCheckpoint = [...hydrated.activity].reverse().find(
-          (item) => isRootTrajectory(item) && item.event_type === 'checkpoint' && item.status === 'awaiting_input'
-            && waitingTurnIds.has(item.turn_id)
-        );
-        const checkpointData = latestCheckpoint?.metadata?.checkpoint_id
-          ? {
-              checkpoint_id: latestCheckpoint.metadata.checkpoint_id,
-              turn_id: latestCheckpoint.turn_id,
-              pergunta: latestCheckpoint.summary,
-              opcoes: latestCheckpoint.metadata.options || [],
-            }
-          : null;
-        const latestTurn = hydratedTurns.filter(isRootTrajectory).at(-1);
-        const hydratedAnalysisStatus = latestTurn?.outcome_status === 'completed'
-          ? 'concluido'
-          : latestTurn?.outcome_status === 'stopped' || latestTurn?.outcome_status === 'cancelled'
-            ? 'parado'
-            : latestTurn?.outcome_status === 'failed'
-              ? 'erro'
-              : latestTurn?.outcome_status === 'running'
-                ? 'analisando'
-                : null;
-        updateThreadState(activeThreadId, {
-          ...hydrated,
-          turns: hydratedTurns,
-          ...(checkpointData
-            ? { checkpointData, analysisStatus: 'checkpoint' }
-            : {
-                checkpointData: null,
-                ...(hydratedAnalysisStatus ? { analysisStatus: hydratedAnalysisStatus } : {}),
-              }),
-        });
-      })
-      .catch((err) => {
-        console.warn('Aviso ao carregar atividade do workspace:', err);
-      });
+    const sameWorkspace = selectedThread.activityHistoryWorkspaceId === workspaceId;
+    const status = sameWorkspace ? selectedThread.activityHistoryStatus : null;
+    const requestKey = `${workspaceId}:${activeThreadId}`;
+    if (sameWorkspace && status === 'ready' && selectedThread.activityHistoryHasMore === true) return;
+    if (sameWorkspace && status === 'loading'
+      && activityHistoryLoadsRef.current.has(requestKey)) return;
 
-    return () => {
-      isMounted = false;
-    };
-  }, [workspaceId, apiBase, activeThreadId, updateThreadState]);
+    const cursor = sameWorkspace ? selectedThread.activityHistoryCursor || null : null;
+    void loadActivityHistory(activeThreadId, cursor);
+  }, [workspaceId, activeThreadId, currentWorkspaceId, conversationsLoadedForWorkspace, loadActivityHistory]);
 
   const resumeCheckpoint = useCallback(
     async (checkpointId, userChoice, checkpointContext = {}) => {
@@ -1217,60 +1709,29 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
     [workspaceId, apiBase, updateThreadState]
   );
 
-  const onNewMessage = useCallback(
-    async (userContent) => {
+  const dispatchRootMessage = useCallback(
+    async (userContent, targetThreadId = null) => {
       const text = extractUserText(userContent);
       const candidateIds = extractCandidateIds(userContent);
       const streamWorkspaceId = workspaceId;
       const initialStoreState = useWorkspaceStore.getState();
-      const showReasoning = initialStoreState.showThinking === true;
-      const streamThreadId = initialStoreState.activeThreadId;
+      const showReasoning = typeof userContent?.show_reasoning === 'boolean'
+        ? userContent.show_reasoning
+        : initialStoreState.showThinking === true;
+      const candidateId = userContent?.candidate_id ?? userContent?.candidateId ?? null;
+      const autonomousCandidateId = userContent?.autonomous_candidate_id ?? userContent?.autonomousCandidateId ?? null;
+      const investigationId = userContent?.investigation_id ?? userContent?.investigationId ?? null;
+      const streamThreadId = targetThreadId || initialStoreState.activeThreadId;
       if (!text || !workspaceId) return;
 
       setSendError(null);
 
       const initialThread = initialStoreState.threads.find((thread) => thread.id === streamThreadId);
       const streamSdkConversationId = initialThread?.sdkConversationId || sdkConversationId;
-      const durableConversationId = resolveDurableConversationId(
+      const durableConversationId = resolveQueueConversationId(
         initialStoreState.threads,
         streamThreadId,
       );
-      const storeMatchesWorkspace = (
-        (!initialStoreState.currentWorkspace?.id
-          || initialStoreState.currentWorkspace.id === streamWorkspaceId)
-        && (!initialStoreState.conversationsLoadedForWorkspace
-          || initialStoreState.conversationsLoadedForWorkspace === streamWorkspaceId)
-      );
-      const streamOwnedTurnId = activeStreamThreadIdRef.current === streamThreadId
-        ? activeStreamTurnIdRef.current
-        : null;
-      let liveTurnId = storeMatchesWorkspace
-        ? (findLiveTurnId(initialStoreState.threads, streamThreadId) || streamOwnedTurnId)
-        : null;
-      const matchingStreamContext = regularStreamsRef.current.get(streamWorkspaceId);
-      if (
-        !liveTurnId
-        && storeMatchesWorkspace
-        && matchingStreamContext?.threadId === streamThreadId
-      ) {
-        try {
-          const conversationQuery = durableConversationId
-            ? `?conversation_id=${encodeURIComponent(durableConversationId)}`
-            : '';
-          const activityResponse = await fetch(
-            `${apiBase}/workspace/${streamWorkspaceId}/activity${conversationQuery}`
-          );
-          if (activityResponse.ok) {
-            const activityData = await activityResponse.json();
-            liveTurnId = hydrateWorkspaceTurns(activityData?.turns)
-              .find((turn) => (
-                isRootTrajectory(turn) && ['running', 'awaiting_input', 'waiting_for_input'].includes(turn.outcome_status)
-              ))?.id || null;
-          }
-        } catch (error) {
-          console.warn('Aviso ao localizar turno ativo para steering:', error);
-        }
-      }
       const isStreamWorkspaceVisible = () => {
         const state = useWorkspaceStore.getState();
         if (state.currentWorkspace?.id && state.currentWorkspace.id !== streamWorkspaceId) return false;
@@ -1281,89 +1742,25 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
         return true;
       };
 
-      const clientMessageId = createClientMessageId();
+      const clientMessageId = userContent?.client_message_id
+        || userContent?.metadata?.custom?.client_message_id
+        || createClientMessageId();
       const userMsg = {
         id: clientMessageId,
         role: 'user',
         status: { type: 'complete' },
         content: [{ type: 'text', text }],
-        ...(liveTurnId ? { turn_id: liveTurnId } : {}),
         metadata: {
           custom: {
             client_message_id: clientMessageId,
-            ...(liveTurnId ? { turn_id: liveTurnId, delivery_state: 'pending' } : {}),
           },
         },
       };
-
-      let promotedSuccessor = false;
-      if (liveTurnId) {
-        updateThreadMessages(streamThreadId, (prev) => [...prev, userMsg]);
-        try {
-          const steeringResponse = await fetch(
-            `${apiBase}/workspace/${streamWorkspaceId}/turns/${liveTurnId}/steering`,
-            {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                message: text,
-                client_message_id: clientMessageId,
-                idempotency_key: clientMessageId,
-              }),
-            },
-          );
-          if (!steeringResponse.ok) {
-            throw new Error(`Steering error HTTP ${steeringResponse.status}`);
-          }
-          const steering = await steeringResponse.json();
-          const deliveryState = steering.delivery_mode === 'successor' || steering.status === 'promoted'
-            ? 'successor'
-            : steering.status === 'applied'
-              ? 'applied'
-              : 'pending';
-          updateThreadMessages(streamThreadId, (prev) => prev.map((message) => (
-            message.id === clientMessageId
-              ? {
-                  ...message,
-                  metadata: {
-                    ...(message.metadata || {}),
-                    custom: {
-                      ...(message.metadata?.custom || {}),
-                      delivery_state: deliveryState,
-                    },
-                  },
-                }
-              : message
-          )));
-          if (steering.id && isStreamWorkspaceVisible()) {
-            appendLiveActivity(streamThreadId, 'steering', {
-              turn_id: liveTurnId,
-              steering_id: steering.id,
-              status: deliveryState === 'successor'
-                ? 'successor'
-                : deliveryState === 'applied' ? 'applied' : 'received',
-            }, (initialThread?.activity || []).length);
-          }
-          if (deliveryState !== 'successor') return steering;
-          promotedSuccessor = true;
-        } catch (err) {
-          console.error('Erro ao enviar orientação ao turno ativo:', err);
-          if (isStreamWorkspaceVisible()) {
-            setSendError(err.message || 'Não foi possível enviar a orientação ao turno ativo.');
-          }
-          return null;
-        }
-      }
 
       // Deep-analysis requests remain ordinary Maestro conversation turns.
       // The main AGY agent owns child trajectory launch; sending them through
       // the legacy top-level deep endpoint discards the focused prompt and
       // associates activity with the wrong durable conversation.
-      if (promotedSuccessor) {
-        for (let attempt = 0; attempt < 20 && regularStreamsRef.current.has(streamWorkspaceId); attempt += 1) {
-          await new Promise((resolve) => setTimeout(resolve, 50));
-        }
-      }
       const abortController = new AbortController();
       const ownsStreamLifecycle = !regularStreamsRef.current.has(streamWorkspaceId);
       if (isStreamWorkspaceVisible()) setIsRunning(true);
@@ -1381,18 +1778,7 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
         : [WELCOME_MESSAGE];
       let streamMessages = [
         ...baseMessages,
-        ...(!liveTurnId ? [userMsg] : [
-          {
-            ...userMsg,
-            metadata: {
-              ...(userMsg.metadata || {}),
-              custom: {
-                ...(userMsg.metadata?.custom || {}),
-                delivery_state: 'successor',
-              },
-            },
-          },
-        ]),
+        userMsg,
         {
           id: assistantMsgId,
           role: 'assistant',
@@ -1420,7 +1806,10 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
       }
 
       const updateStreamMessages = (updater) => {
-        streamMessages = typeof updater === 'function' ? updater(streamMessages) : updater;
+        // Steering can append messages between SSE frames. Read the shared
+        // stream snapshot so a later delta cannot overwrite those messages.
+        const currentMessages = streamContext?.messages || streamMessages;
+        streamMessages = typeof updater === 'function' ? updater(currentMessages) : updater;
         if (streamContext) streamContext.messages = streamMessages;
         if (isStreamWorkspaceVisible()) {
           updateThreadMessages(streamThreadId, streamMessages);
@@ -1433,7 +1822,8 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
       updateStreamMessages(streamMessages);
 
       let accumulatedText = '';
-      let accumulatedReasoning = '';
+      const reasoningParts = [];
+      let currentReasoningPart = null;
       let activityIndex = 0;
       let rejectedConcurrentTurn = false;
       let receivedTerminalOutcome = false;
@@ -1470,9 +1860,7 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
 
       const updateRegularAssistantMessage = (isComplete = false) => {
         const content = [
-          ...(showReasoning && accumulatedReasoning
-            ? [{ type: 'reasoning', reasoning: accumulatedReasoning }]
-            : []),
+          ...reasoningParts.map((part) => ({ ...part })),
           { type: 'text', text: accumulatedText },
         ];
         updateStreamMessages((prev) =>
@@ -1486,10 +1874,7 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
 
       // Use streaming endpoint with ReadableStream
       try {
-        let response;
-        let successorAttempts = 0;
-        for (;;) {
-          response = await fetch(`${apiBase}/workspace/${streamWorkspaceId}/chat/stream`, {
+        const response = await fetch(`${apiBase}/workspace/${streamWorkspaceId}/chat/stream`, {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
@@ -1499,15 +1884,14 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
               message: text,
               show_reasoning: showReasoning,
               client_message_id: clientMessageId,
+              ...(candidateId != null ? { candidate_id: candidateId } : {}),
               ...(candidateIds.length > 0 ? { candidate_ids: candidateIds } : {}),
+              ...(autonomousCandidateId != null ? { autonomous_candidate_id: autonomousCandidateId } : {}),
+              ...(investigationId ? { investigation_id: investigationId } : {}),
               ...(durableConversationId ? { conversation_id: durableConversationId } : {}),
             }),
             signal: abortController.signal,
           });
-          if (!(promotedSuccessor && response.status === 409 && successorAttempts < 8)) break;
-          successorAttempts += 1;
-          await new Promise((resolve) => setTimeout(resolve, 75));
-        }
 
         if (!response.ok && response.status === 409) {
             rejectedConcurrentTurn = true;
@@ -1534,7 +1918,27 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
               // cannot supply the root answer or its terminal evidence.
               if (!isRootTrajectory(data)) return;
 
-              if (eventType === 'message' && data.complete) {
+              if (eventType === 'execution_readiness') {
+                const state = useWorkspaceStore.getState();
+                const thread = state.threads.find((candidate) => candidate.id === streamThreadId);
+                const hydratedTurns = hydrateWorkspaceTurns(thread?.turns || []);
+                const nextTurns = hydratedTurns.map((turn) => turn.id === data.turn_id
+                  ? {
+                      ...turn,
+                      outcome_status: data.outcome_status || turn.outcome_status,
+                      ready_for_next_run: data.ready_for_next_run === true,
+                      consumer_finalized: data.consumer_finalized === true,
+                      consumer_cleanup_succeeded: data.consumer_cleanup_succeeded === true,
+                      lease_lost: data.lease_lost === true,
+                      readiness_reason: data.reason || null,
+                    }
+                  : turn);
+                updateStreamThreadState({ turns: nextTurns });
+                const readyTurn = nextTurns.find((turn) => turn.id === data.turn_id);
+                if (readyTurn?.ready_for_next_run === true) {
+                  settleQueueReadiness(streamThreadId, readyTurn);
+                }
+              } else if (eventType === 'message' && data.complete) {
                 // Final complete message
                 const finalText = resolveCompletedChatText(accumulatedText, extractChatEventText(data));
                 accumulatedText = finalText;
@@ -1552,13 +1956,22 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
               } else if (eventType === 'thought') {
                 const reasoning = extractChatEventReasoning(data);
                 if (showReasoning && reasoning.trim()) {
-                  if (data.delta === false) {
-                    accumulatedReasoning = reasoning;
-                  } else {
-                    accumulatedReasoning += reasoning;
+                  const id = data.activity_id != null ? String(data.activity_id) : data.step_id;
+                  let part = id ? reasoningParts.find((entry) => entry.id === id) : currentReasoningPart;
+                  if (!part) {
+                    part = { type: 'reasoning', ...(id ? { id } : {}), reasoning: '' };
+                    reasoningParts.push(part);
                   }
+                  if (data.delta === false) {
+                    part.reasoning = reasoning;
+                  } else {
+                    part.reasoning += reasoning;
+                  }
+                  currentReasoningPart = part;
                   updateRegularAssistantMessage();
                 }
+              } else if (eventType === 'tool_call' || eventType === 'tool_result') {
+                currentReasoningPart = null;
               } else if (eventType === 'checkpoint') {
                 pendingCheckpointId = data.checkpoint_id;
                 updateStreamThreadState({ checkpointData: data, analysisStatus: 'checkpoint' });
@@ -1639,14 +2052,14 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
               && ['stopped', 'cancelled'].includes(turn.outcome_status)
             ));
           const finalMessages = completeWorkspaceChatSnapshot(
-            streamMessages,
+            streamContext?.messages || streamMessages,
             userMsg,
             assistantMsgId,
             accumulatedText,
-            showReasoning ? accumulatedReasoning : '',
+            reasoningParts,
             completedTurnId,
             receivedTerminalOutcome || isAwaitingInput() || confirmedStop,
-          ).filter((message) => message.id !== assistantMsgId || completedTurnId || accumulatedText || accumulatedReasoning);
+          ).filter((message) => message.id !== assistantMsgId || completedTurnId || accumulatedText || reasoningParts.length);
           streamMessages = finalMessages;
           if (streamContext) streamContext.messages = finalMessages;
           if (isStreamWorkspaceVisible()) {
@@ -1660,32 +2073,332 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
         if (ownsStreamLifecycle && isStreamWorkspaceVisible()) setIsRunning(false);
       }
     },
-    [workspaceId, apiBase, appendLiveActivity, saveChatHistory, sdkConversationId, setActiveStreamTurn, updateThreadMessages, updateThreadState]
+    [workspaceId, apiBase, appendLiveActivity, saveChatHistory, sdkConversationId, setActiveStreamTurn, settleQueueReadiness, updateThreadMessages, updateThreadState]
   );
 
-  const runtime = useExternalStoreRuntime({
-    messages,
-    isRunning,
-    onNew: onNewMessage
+  dispatchRootMessageRef.current = dispatchRootMessage;
+
+  const getMessageQueue = useCallback((targetThreadId) => {
+    if (!targetThreadId) return null;
+    const existing = messageQueuesRef.current.get(targetThreadId);
+    if (existing) return existing;
+
+    let controller = null;
+    controller = createMessageQueue({
+      run: (message) => {
+        controller.notifyBusy();
+        return dispatchRootMessageRef.current?.(message, targetThreadId);
+      },
+    });
+    messageQueuesRef.current.set(targetThreadId, controller);
+    return controller;
+  }, []);
+
+  const ensureQueueBlockedForTurn = useCallback((targetThreadId, turn) => {
+    const queue = getMessageQueue(targetThreadId);
+    if (!queue || !turn?.id) return queue;
+    const activeStatus = ['running', 'awaiting_input', 'waiting_for_input'].includes(turn.outcome_status);
+    const blocksQueue = turn.ready_for_next_run === false || activeStatus;
+    if (!blocksQueue) return queue;
+    if (queueBusyTurnRef.current.get(targetThreadId) !== turn.id) {
+      queue.notifyBusy();
+      queueBusyTurnRef.current.set(targetThreadId, turn.id);
+    }
+    return queue;
+  }, [getMessageQueue]);
+
+  const makeNativeQueueMessage = useCallback((envelope, clientMessageId) => ({
+    role: 'user',
+    content: [{ type: 'text', text: envelope.message }],
+    steer: false,
+    client_message_id: clientMessageId,
+    candidate_id: envelope.candidate_id,
+    candidateIds: envelope.candidate_ids || [],
+    autonomous_candidate_id: envelope.autonomous_candidate_id,
+    investigation_id: envelope.investigation_id,
+    show_reasoning: envelope.show_reasoning === true,
+    metadata: {
+      custom: {
+        client_message_id: clientMessageId,
+        queue_envelope: envelope,
+      },
+    },
+  }), []);
+
+  const hydrateDurableQueue = useCallback((targetThreadId, conversationId) => {
+    if (!workspaceId || !targetThreadId || !conversationId) return Promise.resolve(null);
+    const hydrationKey = `${workspaceId}:${conversationId}`;
+    const existing = queueHydrationRef.current.get(hydrationKey);
+    if (existing) return existing;
+
+    const hydration = (async () => {
+      const response = await fetch(
+        `${apiBase}/workspace/${workspaceId}/conversations/${encodeURIComponent(conversationId)}/queue`
+      );
+      if (!response.ok) throw new Error(`Queue recovery error HTTP ${response.status}`);
+      const snapshot = await response.json();
+      const queue = getMessageQueue(targetThreadId);
+      if (!queue) return snapshot;
+      const blockingTurn = snapshot?.blocking_turn || null;
+      const hydratedIds = queueHydratedItemsRef.current.get(targetThreadId) || new Set();
+      queueHydratedItemsRef.current.set(targetThreadId, hydratedIds);
+
+      queue.hold();
+      try {
+        ensureQueueBlockedForTurn(targetThreadId, blockingTurn);
+        const items = snapshot?.items || [];
+        for (const item of items) {
+          if (!item?.client_message_id || hydratedIds.has(item.client_message_id)) continue;
+          const envelope = item.envelope || { message: item.content || '', candidate_ids: [] };
+          if (!envelope.message) continue;
+          queue.adapter.enqueue(makeNativeQueueMessage(envelope, item.client_message_id));
+          hydratedIds.add(item.client_message_id);
+        }
+
+        if (snapshot?.paused === true) {
+          if (!queueBusyTurnRef.current.has(targetThreadId)) queue.notifyBusy();
+          queue.notifyCancelled();
+          queue.notifyIdle();
+          queueBusyTurnRef.current.delete(targetThreadId);
+        } else if (blockingTurn?.ready_for_next_run === true) {
+          settleQueueReadiness(targetThreadId, blockingTurn);
+        }
+      } finally {
+        queue.release();
+      }
+      return snapshot;
+    })().catch((error) => {
+      queueHydrationRef.current.delete(hydrationKey);
+      throw error;
+    });
+
+    queueHydrationRef.current.set(hydrationKey, hydration);
+    return hydration;
+  }, [apiBase, ensureQueueBlockedForTurn, getMessageQueue, makeNativeQueueMessage, settleQueueReadiness, workspaceId]);
+
+  const onNewMessage = useCallback(async (userContent, targetThreadId = null) => {
+    const text = extractUserText(userContent);
+    if (!text || !workspaceId) return null;
+    const state = useWorkspaceStore.getState();
+    const streamThreadId = targetThreadId || state.activeThreadId;
+    const thread = state.threads.find((candidate) => candidate.id === streamThreadId);
+    const blockingTurn = [...(thread?.turns || [])].reverse().find(isRootTrajectory) || null;
+    const durableConversationId = resolveQueueConversationId(state.threads, streamThreadId);
+
+    // A conversation without a prior root has nothing to queue behind yet.
+    if (!blockingTurn || !durableConversationId) {
+      return dispatchRootMessage(userContent, streamThreadId);
+    }
+
+    let queueSnapshot = null;
+    try {
+      queueSnapshot = await hydrateDurableQueue(streamThreadId, durableConversationId);
+    } catch (error) {
+      console.error('Erro ao recuperar fila durável da conversa:', error);
+      setSendError(error.message || 'Não foi possível recuperar a fila da conversa.');
+      return null;
+    }
+
+    const queue = ensureQueueBlockedForTurn(
+      streamThreadId,
+      queueSnapshot?.blocking_turn || blockingTurn,
+    );
+    const clientMessageId = userContent?.client_message_id
+      || userContent?.metadata?.custom?.client_message_id
+      || createClientMessageId();
+    const candidateIds = extractCandidateIds(userContent);
+    const envelope = {
+      message: text,
+      candidate_ids: candidateIds,
+      ...(userContent?.candidate_id != null || userContent?.candidateId != null
+        ? { candidate_id: userContent?.candidate_id ?? userContent?.candidateId }
+        : {}),
+      ...(userContent?.autonomous_candidate_id != null || userContent?.autonomousCandidateId != null
+        ? { autonomous_candidate_id: userContent?.autonomous_candidate_id ?? userContent?.autonomousCandidateId }
+        : {}),
+      ...(userContent?.investigation_id || userContent?.investigationId
+        ? { investigation_id: userContent?.investigation_id || userContent?.investigationId }
+        : {}),
+      ...(state.showThinking === true || userContent?.show_reasoning === true
+        ? { show_reasoning: userContent?.show_reasoning ?? true }
+        : {}),
+    };
+    const requestBody = {
+      ...envelope,
+      client_message_id: clientMessageId,
+      idempotency_key: clientMessageId,
+    };
+    const chainKey = `${workspaceId}:${durableConversationId}`;
+    const previous = queueAdmissionChainsRef.current.get(chainKey) || Promise.resolve();
+    const admission = previous.catch(() => null).then(async () => {
+      const response = await fetch(
+        `${apiBase}/workspace/${workspaceId}/conversations/${encodeURIComponent(durableConversationId)}/queue`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(requestBody),
+        },
+      );
+      if (!response.ok) throw new Error(`Queue admission error HTTP ${response.status}`);
+      return response.json();
+    });
+    queueAdmissionChainsRef.current.set(chainKey, admission);
+
+    try {
+      const admitted = await admission;
+      const admittedEnvelope = admitted?.envelope || envelope;
+      const admittedClientId = admitted?.client_message_id || clientMessageId;
+      const hydratedIds = queueHydratedItemsRef.current.get(streamThreadId) || new Set();
+      queueHydratedItemsRef.current.set(streamThreadId, hydratedIds);
+      if (!hydratedIds.has(admittedClientId)) {
+        queue.adapter.enqueue(makeNativeQueueMessage(admittedEnvelope, admittedClientId));
+        hydratedIds.add(admittedClientId);
+      }
+      return admitted;
+    } catch (error) {
+      console.error('Erro ao admitir mensagem NORMAL na fila:', error);
+      setSendError(error.message || 'Não foi possível enfileirar a mensagem.');
+      return null;
+    } finally {
+      if (queueAdmissionChainsRef.current.get(chainKey) === admission) {
+        queueAdmissionChainsRef.current.delete(chainKey);
+      }
+    }
+  }, [apiBase, dispatchRootMessage, ensureQueueBlockedForTurn, hydrateDurableQueue, makeNativeQueueMessage, workspaceId]);
+
+  const activeQueueConversationId = resolveQueueConversationId(
+    useWorkspaceStore.getState().threads,
+    activeThreadId,
+  );
+  const activeQueueTurn = [...turns].reverse().find(isRootTrajectory) || null;
+  const activeQueueReadinessKey = activeQueueTurn
+    ? `${activeQueueTurn.id}:${activeQueueTurn.outcome_status}:${activeQueueTurn.ready_for_next_run === true ? 'ready' : 'blocked'}`
+    : '';
+
+  useEffect(() => {
+    if (!activeThreadId || !activeQueueConversationId || !activeQueueTurn) return;
+    void hydrateDurableQueue(activeThreadId, activeQueueConversationId).catch((error) => {
+      console.warn('Aviso ao recuperar fila NORMAL durável:', error);
+    });
+  }, [activeQueueConversationId, activeQueueTurn?.id, activeThreadId, hydrateDurableQueue]);
+
+  useEffect(() => {
+    if (!activeThreadId || !activeQueueTurn?.id || activeQueueTurn.ready_for_next_run !== true) return;
+    void reconcileQueueReadiness(activeThreadId);
+  }, [activeQueueReadinessKey, activeThreadId, reconcileQueueReadiness]);
+
+  function useCurrentMaestroThreadRuntime() {
+    const aui = useAui();
+    const showReasoning = useWorkspaceStore(state => state.showThinking === true);
+    const remoteThreadId = useAuiState((state) => state.threadListItem.remoteId);
+    const hostedThread = useWorkspaceStore((state) => (
+      remoteThreadId ? state.threads.find((thread) => thread.id === remoteThreadId) : undefined
+    ));
+    const hostedProjectedMessages = useMemo(
+      () => projectAssistantRuntimeMessages(
+        hostedThread ? (hostedThread.messages?.length ? hostedThread.messages : [WELCOME_MESSAGE]) : [],
+        hostedThread?.activity || [],
+        hostedThread?.turns || [],
+        showReasoning,
+      ),
+      [hostedThread, showReasoning],
+    );
+    const runningThreadId = activeStreamThreadIdRef.current || activeThreadId;
+    const hostedQueue = remoteThreadId ? getMessageQueue(remoteThreadId) : null;
+    const [, setQueueRevision] = useState(0);
+    useEffect(() => hostedQueue?.subscribe(() => setQueueRevision((value) => value + 1)), [hostedQueue]);
+    const hostedQueueAdapter = hostedQueue && remoteThreadId ? {
+      items: hostedQueue.adapter.items,
+      steerItems: hostedQueue.adapter.steerItems,
+      enqueue: (message) => { void onNewMessage({ ...message, steer: false }, remoteThreadId); },
+      steer: (message) => { void onNewMessage({ ...message, steer: false }, remoteThreadId); },
+      move: (...args) => hostedQueue.adapter.move(...args),
+      edit: (...args) => hostedQueue.adapter.edit(...args),
+      remove: (...args) => hostedQueue.adapter.remove(...args),
+      __internal_setDispatchTransform: (...args) => hostedQueue.adapter.__internal_setDispatchTransform?.(...args),
+      __internal_notifyCancelled: (...args) => hostedQueue.adapter.__internal_notifyCancelled?.(...args),
+    } : undefined;
+    const handleHostedNew = async (message) => {
+      // RemoteThreadResource starts initialization for drafts before onNew,
+      // while regular threads resolve their existing identity here without
+      // creating anything. Await the runtime-owned seam so the Maestro
+      // transport always receives the durable Workspace conversation id.
+      const sendWorkspaceId = workspaceId;
+      const { remoteId: targetThreadId } = await aui.threadListItem.initialize();
+      if (
+        sendWorkspaceId == null
+        || String(useWorkspaceStore.getState().currentWorkspace?.id) !== String(sendWorkspaceId)
+      ) return;
+      return onNewMessage(message, targetThreadId);
+    };
+
+    return useExternalStoreRuntime({
+      messages: hostedProjectedMessages,
+      convertMessage: toAssistantUIMessage,
+      isRunning: isRunning && remoteThreadId === runningThreadId,
+      onNew: handleHostedNew,
+      onCancel: cancelTurn,
+      queue: hostedQueueAdapter,
+    });
+  }
+
+  const prepareNewThread = useCallback(() => {
+    useWorkspaceStore.getState().switchThread(null);
+  }, []);
+
+  const threadListAdapter = useMemo(
+    () => createRemoteThreadListAdapter({ apiBase, workspaceId }),
+    [apiBase, workspaceId],
+  );
+
+  const handleThreadIdChange = useCallback((threadId) => {
+    const state = useWorkspaceStore.getState();
+    if (workspaceId == null || String(state.currentWorkspace?.id) !== String(workspaceId)) return;
+    if (state.activeThreadId !== (threadId || null)) {
+      state.switchThread(threadId);
+    }
+  }, [workspaceId]);
+
+  const runtime = useRemoteThreadListRuntime({
+    adapter: threadListAdapter,
+    runtimeHook: useCurrentMaestroThreadRuntime,
+    threadId: activeThreadId || undefined,
+    onThreadIdChange: handleThreadIdChange,
   });
+
+  const sendToCurrentThread = async (content) => {
+    const sendWorkspaceId = workspaceId;
+    const target = useWorkspaceStore.getState().activeThreadId;
+    const threadId = target || (await runtime.threads.mainItem.initialize()).remoteId;
+    if (
+      sendWorkspaceId == null
+      || String(useWorkspaceStore.getState().currentWorkspace?.id) !== String(sendWorkspaceId)
+    ) return;
+    return onNewMessage(content, threadId);
+  };
 
   return {
     runtime,
     messages,
     activity,
-    thoughts,
     turns,
+    activityHistoryHasMore: activeThread?.activityHistoryHasMore ?? null,
+    activityHistoryStatus: activeThread?.activityHistoryStatus || 'idle',
+    activityHistoryLoading: activeThread?.activityHistoryStatus === 'loading',
+    activityHistoryError: activeThread?.activityHistoryError || null,
+    loadMoreActivity,
     activeCheckpoint,
     sdkConversationId,
     activeTurn,
     activeStreamTurnId,
+    prepareNewThread,
     setMessages,
-    setThoughts,
     setSdkConversationId,
     setActiveCheckpoint,
     isRunning,
     sendError,
-    onNewMessage,
+    onNewMessage: sendToCurrentThread,
+    reconcileQueueReadiness,
     resumeCheckpoint,
     cancelTurn,
     stopStream
