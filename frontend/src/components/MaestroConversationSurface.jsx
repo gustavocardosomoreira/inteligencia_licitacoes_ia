@@ -19,7 +19,6 @@ export function MaestroConversationSurface({
   isInvestigationIndexOpen,
   onCloseInvestigations,
   activeThreadId,
-  messages,
   activity,
   turns,
   activityHistoryHasMore,
@@ -69,7 +68,6 @@ export function MaestroConversationSurface({
   return (
     <MaestroConversation
       key={activeThreadId}
-      messages={messages}
       activity={activity}
       turns={turns || []}
       activityHistoryHasMore={activityHistoryHasMore}

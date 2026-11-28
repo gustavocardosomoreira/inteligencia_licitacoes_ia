@@ -158,7 +158,6 @@ function hydrateCandidateFromDetail(candidate, detail) {
 function createConversationRuntimeState(conversation) {
   return {
     id: conversation.id,
-    messages: [],
     activity: [],
     turns: [],
     sdkConversationId: conversation.sdk_conversation_id || null,
@@ -201,7 +200,7 @@ export const useWorkspaceStore = create((set, get) => ({
   workspacesHistory: [],
 
   // Multi-Thread State
-  threads: [{ id: 'default', title: 'Conversa Principal', createdAt: Date.now(), messages: [], activity: [], sdkConversationId: null }],
+  threads: [{ id: 'default', title: 'Conversa Principal', createdAt: Date.now(), activity: [], sdkConversationId: null }],
   activeThreadId: 'default',
   conversationsLoadedForWorkspace: null,
 
@@ -402,7 +401,7 @@ export const useWorkspaceStore = create((set, get) => ({
       selectedCandidateDetail: null,
       isPreviewOpen: false,
       expandedCandidateId: null,
-      threads: [{ id: 'default', title: 'Conversa Principal', createdAt: Date.now(), messages: [], activity: [], sdkConversationId: null }],
+      threads: [{ id: 'default', title: 'Conversa Principal', createdAt: Date.now(), activity: [], sdkConversationId: null }],
       activeThreadId: 'default',
       conversationsLoadedForWorkspace: null,
       pendingMaestroIntent: null,

@@ -106,7 +106,7 @@ export function useMaestroComposerExtensions({
     inputRef.current?.focus();
   }, [inputRef]);
 
-  const usesMaestroTransport = isRunning || selectedReferences.length > 0;
+  const usesMaestroTransport = true; // NORMAL admission precedes runtime.append.
   const handleSubmit = useCallback((event) => {
     if (!usesMaestroTransport) return;
     event.preventDefault();

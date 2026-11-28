@@ -1,4 +1,4 @@
-import React, { useRef, useEffect } from 'react';
+import React, { useRef, useEffect, useSyncExternalStore } from 'react';
 import { Send } from 'lucide-react';
 import { ComposerPrimitive, useAui, useAuiState } from '@assistant-ui/react';
 import { useWorkspaceStore } from '../store/workspaceStore';
@@ -17,7 +17,15 @@ import {
  * @param {Object} [draftRef] - Optional ref used to retain the draft while the shell is minimized
  * @param {boolean} isRunning - If the agent is currently streaming a response
  */
-export default function ChatComposer({ handleSendMessage, isRunning, draftRef, keyboardOpen = false }) {
+const emptyQueue = [];
+const noQueueSubscription = () => () => {};
+
+export default function ChatComposer({ handleSendMessage, isRunning, draftRef, keyboardOpen = false, pendingQueue }) {
+  const pendingItems = useSyncExternalStore(
+    pendingQueue?.subscribe || noQueueSubscription,
+    () => pendingQueue?.adapter.items || emptyQueue,
+    () => emptyQueue,
+  );
   const searchBrowserReferences = useWorkspaceStore(state => state.searchBrowserReferences);
   const workspaceId = useWorkspaceStore(state => state.currentWorkspace?.id);
   const activeThreadId = useWorkspaceStore(state => state.activeThreadId);
@@ -54,6 +62,12 @@ export default function ChatComposer({ handleSendMessage, isRunning, draftRef, k
 
   return (
     <div className="maestro-composer" data-keyboard-open={keyboardOpen ? 'true' : 'false'} style={{ position: 'relative' }}>
+      {pendingItems.length > 0 && (
+        <div aria-label="Mensagens pendentes" role="status" style={{ padding: '0 14px 10px', color: 'var(--maestro-panel-fg)', fontSize: 12, whiteSpace: 'pre-wrap' }}>
+          <span>Na fila</span>
+          {pendingItems.map(item => <div key={item.id}>{item.parts.filter(part => part.type === 'text').map(part => part.text).join('\n')}</div>)}
+        </div>
+      )}
       <ComposerPrimitive.TriggerPopoverRoot>
         <MaestroReferenceChips references={selectedReferences} onRemove={removeReference} />
         <MaestroComposerTriggers extensions={extensions} />

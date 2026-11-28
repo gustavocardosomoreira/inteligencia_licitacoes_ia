@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
-import { createMessageQueue, useAui, useAuiState, useExternalStoreRuntime, useRemoteThreadListRuntime } from '@assistant-ui/react';
+import { createMessageQueue, useAui, useAuiState, useLocalRuntime, useRemoteThreadListRuntime } from '@assistant-ui/react';
 import { useWorkspaceStore } from '../store/workspaceStore';
 import { API_BASE } from '../config/api';
 
@@ -348,58 +348,6 @@ export function createClientMessageId() {
  * Reasoning accepts identified live parts or the legacy saved string. Live
  * segment identities survive completion without creating another text cache.
  */
-export function completeWorkspaceChatSnapshot(messages, userMessage, assistantMessageId, text, reasoning = '', turnId = null, isComplete = true) {
-  const snapshot = Array.isArray(messages) ? [...messages] : [];
-  const assistantIndex = snapshot.findIndex((message) => message.id === assistantMessageId);
-  const currentAssistant = assistantIndex >= 0 ? snapshot[assistantIndex] : null;
-  const resolvedTurnId = turnId || currentAssistant?.turn_id || currentAssistant?.metadata?.custom?.turn_id || null;
-  const withTurn = (message) => !message || !resolvedTurnId
-    ? message
-    : {
-        ...message,
-        turn_id: resolvedTurnId,
-        metadata: {
-          ...(message.metadata || {}),
-          custom: { ...(message.metadata?.custom || {}), turn_id: resolvedTurnId },
-        },
-      };
-  if (userMessage && !snapshot.some((message) => message.id === userMessage.id)) {
-    // Preserve the conversational order even when React has committed only
-    // the assistant placeholder by the time the stream ends.
-    snapshot.splice(assistantIndex >= 0 ? assistantIndex : snapshot.length, 0, withTurn(userMessage));
-  } else if (userMessage && resolvedTurnId) {
-    const userIndex = snapshot.findIndex((message) => message.id === userMessage.id);
-    if (userIndex >= 0) snapshot[userIndex] = withTurn(snapshot[userIndex]);
-  }
-
-  const assistantContent = [];
-  if (Array.isArray(reasoning)) assistantContent.push(...reasoning);
-  else if (reasoning) assistantContent.push({ type: 'reasoning', reasoning });
-  assistantContent.push({ type: 'text', text: text || '' });
-
-  const completedAssistant = {
-    id: assistantMessageId,
-    role: 'assistant',
-    status: { type: isComplete ? 'complete' : 'in_progress' },
-    content: assistantContent,
-    ...(resolvedTurnId ? { turn_id: resolvedTurnId } : {}),
-    metadata: {
-      unstable_state: null,
-      unstable_annotations: [],
-      unstable_data: [],
-      custom: {
-        ...(currentAssistant?.metadata?.custom || {}),
-        ...(resolvedTurnId ? { turn_id: resolvedTurnId } : {}),
-      },
-      steps: [],
-    },
-  };
-  const currentAssistantIndex = snapshot.findIndex((message) => message.id === assistantMessageId);
-  if (currentAssistantIndex >= 0) snapshot[currentAssistantIndex] = { ...snapshot[currentAssistantIndex], ...completedAssistant };
-  else snapshot.push(completedAssistant);
-  return snapshot;
-}
-
 export function hydrateWorkspaceChatMessage(item, index) {
   const textParts = typeof item.content === 'string'
     ? [{ type: 'text', text: item.content }]
@@ -962,13 +910,16 @@ export function createRemoteThreadListAdapter({ apiBase, workspaceId }) {
  * @returns {Object} { messages, activity, isRunning, ... }
  */
 export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
-  const activeThreadId = useWorkspaceStore(state => state.activeThreadId);
-  const activeThread = useWorkspaceStore(state => state.threads.find(t => t.id === activeThreadId));
-  const updateThreadState = useWorkspaceStore(state => state.updateThreadState);
   const currentWorkspaceId = useWorkspaceStore(state => state.currentWorkspace?.id);
+  const selectedThreadId = useWorkspaceStore(state => state.activeThreadId);
+  const lastThreadId = useRef(null);
+  if (String(currentWorkspaceId) === String(workspaceId)) lastThreadId.current = selectedThreadId;
+  const activeThreadId = lastThreadId.current;
+  const activeThread = useWorkspaceStore(state => String(state.currentWorkspace?.id) === String(workspaceId)
+    ? state.threads.find(t => t.id === activeThreadId) : undefined);
+  const updateThreadState = useWorkspaceStore(state => state.updateThreadState);
   const conversationsLoadedForWorkspace = useWorkspaceStore(state => state.conversationsLoadedForWorkspace);
   
-  const messages = (activeThread?.messages?.length > 0) ? activeThread.messages : [WELCOME_MESSAGE];
   const activity = activeThread?.activity || [];
   const turns = activeThread?.turns || [];
   const activeTurn = turns.filter(isRootTrajectory).at(-1) || null;
@@ -989,7 +940,7 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
   const queueHydrationRef = useRef(new Map());
   const queueAdmissionChainsRef = useRef(new Map());
   const queueReadinessSettledRef = useRef(new Set());
-  const dispatchRootMessageRef = useRef(null);
+  const threadRuntimesRef = useRef(new Map());
 
   useEffect(() => {
     setSendError(null);
@@ -1005,13 +956,14 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
     if (!targetThreadId || !turn?.id || turn.ready_for_next_run !== true) return false;
     const queue = messageQueuesRef.current.get(targetThreadId);
     if (!queue) return false;
+    if (threadRuntimesRef.current.get(`${workspaceId}:${targetThreadId}`)?.getState().isRunning) return false;
     const readinessKey = `${targetThreadId}:${turn.id}`;
     if (queueReadinessSettledRef.current.has(readinessKey)) return false;
     queueReadinessSettledRef.current.add(readinessKey);
     queueBusyTurnRef.current.delete(targetThreadId);
     queue.notifyIdle();
     return true;
-  }, []);
+  }, [workspaceId]);
 
   const reconcileQueueReadiness = useCallback(async (targetThreadId = null) => {
     const threadId = targetThreadId || useWorkspaceStore.getState().activeThreadId;
@@ -1019,15 +971,6 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
     const latestRoot = [...(thread?.turns || [])].reverse().find(isRootTrajectory);
     return settleQueueReadiness(threadId, latestRoot);
   }, [settleQueueReadiness]);
-
-  const updateThreadMessages = useCallback((targetThreadId, updater) => {
-    if (!targetThreadId) return;
-    const currentMsgs = useWorkspaceStore.getState().threads.find(t => t.id === targetThreadId)?.messages || [WELCOME_MESSAGE];
-    const nextMsgs = typeof updater === 'function' ? updater(currentMsgs) : updater;
-    const stream = regularStreamsRef.current.get(workspaceId);
-    if (stream?.threadId === targetThreadId) stream.messages = nextMsgs;
-    updateThreadState(targetThreadId, { messages: nextMsgs });
-  }, [workspaceId, updateThreadState]);
 
   const updateThreadActivity = useCallback((targetThreadId, updater, options = {}) => {
     if (!targetThreadId) return;
@@ -1275,10 +1218,6 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
     updateThreadActivity(targetThreadId, (prev) => [...prev, item]);
   }, [updateThreadActivity]);
 
-  const setMessages = useCallback((updater) => {
-    updateThreadMessages(useWorkspaceStore.getState().activeThreadId, updater);
-  }, [updateThreadMessages]);
-
   const setSdkConversationId = useCallback((id) => {
     const tid = useWorkspaceStore.getState().activeThreadId;
     if (tid) updateThreadState(tid, { sdkConversationId: id });
@@ -1304,20 +1243,12 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
     }
     setIsRunning(false);
 
-    // Cancellation waits for backend confirmation before completing messages.
-    const targetTid = activeStreamThreadIdRef.current || useWorkspaceStore.getState().activeThreadId;
-    if (targetTid && !preserveTurnContext) {
-      updateThreadMessages(targetTid, (prev) =>
-        prev.map((msg) =>
-          msg.status?.type === 'in_progress' ? { ...msg, status: { type: 'complete' } } : msg
-        )
-      );
-    }
+    // UI abort does not release the durable lease.
     if (!preserveTurnContext) {
       activeStreamThreadIdRef.current = null;
       setActiveStreamTurn(null);
     }
-  }, [workspaceId, setActiveStreamTurn, updateThreadMessages]);
+  }, [workspaceId, setActiveStreamTurn]);
 
   const cancelTurn = useCallback(async () => {
     if (!workspaceId) return false;
@@ -1355,6 +1286,8 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
       return false;
     }
 
+    messageQueuesRef.current.get(targetThreadId)?.notifyCancelled();
+    threadRuntimesRef.current.get(`${workspaceId}:${targetThreadId}`)?.cancelRun();
     // Freeze the browser-visible snapshot before waiting on the server-side
     // cancellation. Otherwise chunks received during the POST latency keep
     // extending an answer the user has already interrupted. Keep the turn
@@ -1425,12 +1358,6 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
         ? 'concluido'
         : 'erro';
     if (targetThreadId) {
-      updateThreadMessages(targetThreadId, (prev) => prev.map((message) => (
-        message.role === 'assistant' && (message.turn_id || message.metadata?.custom?.turn_id) === turnId
-          && message.status?.type === 'in_progress'
-          ? { ...message, status: { type: 'complete' } }
-          : message
-      )));
       updateThreadState(targetThreadId, {
         ...hydrated,
         turns: hydratedTurns,
@@ -1443,7 +1370,7 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
     activeStreamThreadIdRef.current = null;
     setActiveStreamTurn(null);
     return ['stopped', 'cancelled'].includes(reconciledStatus);
-  }, [workspaceId, apiBase, setActiveStreamTurn, settleQueueReadiness, stopStream, updateThreadMessages, updateThreadState]);
+  }, [workspaceId, apiBase, setActiveStreamTurn, settleQueueReadiness, stopStream, updateThreadState]);
 
   // A regular chat stream belongs to its workspace. Navigating to another
   // workspace detaches the local UI ownership but does not cancel the remote
@@ -1455,9 +1382,6 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
       activeStreamThreadIdRef.current = context.threadId;
       setActiveStreamTurn(context.turnId || null);
       setIsRunning(true);
-      if (context.messages?.length && context.threadId) {
-        updateThreadMessages(context.threadId, context.messages);
-      }
     } else {
       regularAbortControllerRef.current = null;
       activeStreamThreadIdRef.current = null;
@@ -1473,7 +1397,7 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
         setActiveStreamTurn(null);
       }
     };
-  }, [workspaceId, setActiveStreamTurn, updateThreadMessages]);
+  }, [workspaceId, setActiveStreamTurn]);
 
   useEffect(() => () => {
     for (const context of regularStreamsRef.current.values()) {
@@ -1481,129 +1405,6 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
     }
     regularStreamsRef.current.clear();
   }, []);
-
-  const saveChatHistory = useCallback(
-    async (
-      msgsToSave,
-      targetThreadId = useWorkspaceStore.getState().activeThreadId,
-      sdkConversationIdOverride = null,
-    ) => {
-      const currentTid = targetThreadId;
-      if (!workspaceId || !msgsToSave || msgsToSave.length === 0) return;
-      if (!currentTid) return;
-
-      const formattedMessages = msgsToSave
-        .filter((message) => !isSyntheticWelcomeMessage(message))
-        .map(serializeWorkspaceChatMessage)
-        .filter((message) => !(message.role === 'assistant' && message.turn_id));
-
-      try {
-        const storeState = useWorkspaceStore.getState();
-        const currentThread = storeState.conversationsLoadedForWorkspace === workspaceId
-          ? storeState.threads.find(t => t.id === currentTid)
-          : null;
-        const chatUrl = currentTid === 'default'
-          ? `${apiBase}/workspace/${workspaceId}/chat`
-          : `${apiBase}/workspace/${workspaceId}/conversations/${currentTid}/chat`;
-        await fetch(chatUrl, {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            messages: formattedMessages,
-            sdk_conversation_id: sdkConversationIdOverride || currentThread?.sdkConversationId || sdkConversationId,
-            conversation_id: currentTid,
-          })
-        });
-      } catch (err) {
-        console.warn('Aviso ao salvar histórico de chat:', err);
-      }
-    },
-    [workspaceId, apiBase, sdkConversationId]
-  );
-
-  // Load the selected conversation's server-backed history after switching.
-  useEffect(() => {
-    if (!workspaceId) return;
-    if (!activeThreadId) return;
-
-    const selectedThread = useWorkspaceStore.getState().threads.find(t => t.id === activeThreadId);
-    if (!selectedThread) return;
-    if (regularStreamsRef.current.get(workspaceId)?.threadId === activeThreadId) return;
-    if (selectedThread.messages?.length > 0 && selectedThread.messages[0] !== WELCOME_MESSAGE && !selectedThread.chatNeedsReconciliation) {
-      return;
-    }
-
-    let isMounted = true;
-    const historyUrl = activeThreadId === 'default'
-      ? `${apiBase}/workspace/${workspaceId}/chat`
-      : `${apiBase}/workspace/${workspaceId}/conversations/${activeThreadId}/chat`;
-    fetch(historyUrl)
-      .then((res) => {
-        if (!res.ok) throw new Error(`HTTP error! status: ${res.status}`);
-        return res.json();
-      })
-      .then((data) => {
-        if (!isMounted) return;
-        // A send may have started while this navigation read was in flight.
-        if (regularStreamsRef.current.get(workspaceId)?.threadId === activeThreadId) return;
-        if (data.sdk_conversation_id) {
-          updateThreadState(activeThreadId, { sdkConversationId: data.sdk_conversation_id });
-        }
-        if (data.messages && Array.isArray(data.messages) && data.messages.length > 0) {
-          const hydrated = hydrateWorkspaceChatHistory(data.messages);
-          const currentThread = useWorkspaceStore.getState().threads.find((thread) => thread.id === activeThreadId);
-          const answers = new Map(hydrated.messages
-            .filter((message) => message.role === 'assistant' && message.turn_id)
-            .map((message) => [message.turn_id, message]));
-          const latestServerUserTurn = [...hydrated.messages].reverse().find(
-            (message) => message.role === 'user' && message.turn_id && isRootTrajectory(
-              currentThread?.turns?.find((turn) => turn.id === message.turn_id)
-            )
-          );
-          // History and activity arrive independently. Missing output keeps
-          // navigation recovery pending even if activity has not arrived yet.
-          const latestServerTurnStillNeedsAnswer = Boolean(
-            latestServerUserTurn && !answers.has(latestServerUserTurn.turn_id)
-          );
-          if (currentThread?.chatNeedsReconciliation && currentThread.messages?.length) {
-            // Reconcile only server-owned answers. Keep local user/steering
-            // messages and partial output whose durable answer is not ready.
-            const representedTurns = new Set();
-            let reconciled = false;
-            const messages = currentThread.messages.map((message) => {
-              const turnId = message.turn_id || message.metadata?.custom?.turn_id;
-              if (message.role !== 'assistant' || !turnId) return message;
-              representedTurns.add(turnId);
-              const answer = answers.get(turnId);
-              if (!answer) return message;
-              reconciled = true;
-              return { ...answer, id: message.id };
-            });
-            for (const [turnId, answer] of answers) {
-              if (!representedTurns.has(turnId)) {
-                messages.push(answer);
-                reconciled = true;
-              }
-            }
-            updateThreadState(activeThreadId, {
-              messages,
-              chatNeedsReconciliation: latestServerTurnStillNeedsAnswer
-                || !reconciled
-                || messages.some((message) => message.role === 'assistant' && message.status?.type === 'in_progress'),
-            });
-          } else {
-            updateThreadState(activeThreadId, { ...hydrated, chatNeedsReconciliation: latestServerTurnStillNeedsAnswer });
-          }
-        }
-      })
-      .catch((err) => {
-        console.warn('Aviso ao carregar histórico de chat do workspace:', err);
-      });
-
-    return () => {
-      isMounted = false;
-    };
-  }, [workspaceId, apiBase, activeThreadId, updateThreadState]);
 
   // Activity is a separate durable projection from AGY conversation history.
   // Follow every advertised cursor before treating the projection as complete.
@@ -1709,8 +1510,15 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
     [workspaceId, apiBase, updateThreadState]
   );
 
-  const dispatchRootMessage = useCallback(
-    async (userContent, targetThreadId = null) => {
+  const runRootMessage = useCallback(
+    async function* ({ messages, runConfig, abortSignal }, targetThreadId) {
+      const userMessage = messages.at(-1);
+      const userContent = {
+        ...runConfig.custom,
+        content: userMessage.content,
+        client_message_id: runConfig.custom?.client_message_id
+          || userMessage.metadata?.custom?.client_message_id || userMessage.id,
+      };
       const text = extractUserText(userContent);
       const candidateIds = extractCandidateIds(userContent);
       const streamWorkspaceId = workspaceId;
@@ -1726,8 +1534,6 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
 
       setSendError(null);
 
-      const initialThread = initialStoreState.threads.find((thread) => thread.id === streamThreadId);
-      const streamSdkConversationId = initialThread?.sdkConversationId || sdkConversationId;
       const durableConversationId = resolveQueueConversationId(
         initialStoreState.threads,
         streamThreadId,
@@ -1745,23 +1551,14 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
       const clientMessageId = userContent?.client_message_id
         || userContent?.metadata?.custom?.client_message_id
         || createClientMessageId();
-      const userMsg = {
-        id: clientMessageId,
-        role: 'user',
-        status: { type: 'complete' },
-        content: [{ type: 'text', text }],
-        metadata: {
-          custom: {
-            client_message_id: clientMessageId,
-          },
-        },
-      };
-
       // Deep-analysis requests remain ordinary Maestro conversation turns.
       // The main AGY agent owns child trajectory launch; sending them through
       // the legacy top-level deep endpoint discards the focused prompt and
       // associates activity with the wrong durable conversation.
       const abortController = new AbortController();
+      const abort = () => abortController.abort();
+      abortSignal.addEventListener('abort', abort, { once: true });
+      if (abortSignal.aborted) abort();
       const ownsStreamLifecycle = !regularStreamsRef.current.has(streamWorkspaceId);
       if (isStreamWorkspaceVisible()) setIsRunning(true);
       let streamTurnId = null;
@@ -1772,60 +1569,20 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
         regularAbortControllerRef.current = abortController;
       }
 
-      const assistantMsgId = `assistant-${Date.now()}`;
-      const baseMessages = initialThread?.messages?.length
-        ? initialThread.messages
-        : [WELCOME_MESSAGE];
-      let streamMessages = [
-        ...baseMessages,
-        userMsg,
-        {
-          id: assistantMsgId,
-          role: 'assistant',
-          status: { type: 'in_progress' },
-          content: [{ type: 'text', text: '' }],
-          metadata: {
-            unstable_state: null,
-            unstable_annotations: [],
-            unstable_data: [],
-            custom: {},
-            steps: []
-          }
-        }
-      ];
-
       if (ownsStreamLifecycle) {
-        streamContext = {
-          controller: abortController,
-          threadId: streamThreadId,
-          turnId: null,
-          messages: streamMessages,
-          sdkConversationId: streamSdkConversationId,
-        };
+        streamContext = { controller: abortController, threadId: streamThreadId, turnId: null };
         regularStreamsRef.current.set(streamWorkspaceId, streamContext);
       }
 
-      const updateStreamMessages = (updater) => {
-        // Steering can append messages between SSE frames. Read the shared
-        // stream snapshot so a later delta cannot overwrite those messages.
-        const currentMessages = streamContext?.messages || streamMessages;
-        streamMessages = typeof updater === 'function' ? updater(currentMessages) : updater;
-        if (streamContext) streamContext.messages = streamMessages;
-        if (isStreamWorkspaceVisible()) {
-          updateThreadMessages(streamThreadId, streamMessages);
-        }
-      };
       const updateStreamThreadState = (updates) => {
         if (isStreamWorkspaceVisible()) updateThreadState(streamThreadId, updates);
       };
 
-      updateStreamMessages(streamMessages);
 
       let accumulatedText = '';
       const reasoningParts = [];
       let currentReasoningPart = null;
       let activityIndex = 0;
-      let rejectedConcurrentTurn = false;
       let receivedTerminalOutcome = false;
       let pendingCheckpointId = null;
       const isAwaitingInput = () => Boolean(pendingCheckpointId && (
@@ -1839,18 +1596,6 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
           if (ownsStreamLifecycle && isStreamWorkspaceVisible()) {
             setActiveStreamTurn(data.turn_id);
           }
-          updateStreamMessages((prev) =>
-            prev.map((msg) => msg.id === assistantMsgId
-              ? {
-                  ...msg,
-                  turn_id: data.turn_id,
-                  metadata: {
-                    ...(msg.metadata || {}),
-                    custom: { ...(msg.metadata?.custom || {}), turn_id: data.turn_id },
-                  },
-                }
-              : msg)
-          );
         }
         if (isStreamWorkspaceVisible()) {
           appendLiveActivity(streamThreadId, eventType, data, activityIndex);
@@ -1858,18 +1603,15 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
         activityIndex += 1;
       };
 
-      const updateRegularAssistantMessage = (isComplete = false) => {
-        const content = [
-          ...reasoningParts.map((part) => ({ ...part })),
-          { type: 'text', text: accumulatedText },
-        ];
-        updateStreamMessages((prev) =>
-          prev.map((msg) =>
-            msg.id === assistantMsgId
-              ? { ...msg, content, status: { type: isComplete ? 'complete' : 'in_progress' } }
-              : msg
-          )
-        );
+      const currentResult = () => {
+        const thread = useWorkspaceStore.getState().threads.find((item) => item.id === streamThreadId);
+        const projected = projectAssistantRuntimeMessages([{
+          id: userMessage.id,
+          role: 'assistant',
+          content: [...reasoningParts, { type: 'text', text: accumulatedText }],
+          metadata: { custom: streamTurnId ? { turn_id: streamTurnId } : {} },
+        }], thread?.activity || [], thread?.turns || [], showReasoning)[0];
+        return { content: toAssistantUIMessage(projected).content, metadata: projected.metadata };
       };
 
       // Use streaming endpoint with ReadableStream
@@ -1894,10 +1636,6 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
           });
 
         if (!response.ok && response.status === 409) {
-            rejectedConcurrentTurn = true;
-            updateStreamMessages((prev) =>
-              prev.filter((msg) => msg.id !== userMsg.id && msg.id !== assistantMsgId)
-            );
             if (isStreamWorkspaceVisible()) {
               setSendError('Já existe uma interação em andamento nesta conversa. Aguarde a conclusão e tente novamente.');
             }
@@ -1942,7 +1680,6 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
                 // Final complete message
                 const finalText = resolveCompletedChatText(accumulatedText, extractChatEventText(data));
                 accumulatedText = finalText;
-                updateRegularAssistantMessage();
               } else if (eventType === 'message') {
                 const text = extractChatEventText(data);
                 if (data.delta === false) {
@@ -1952,7 +1689,6 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
                   // Delta or legacy implicitly concatenated message
                   accumulatedText += text;
                 }
-                updateRegularAssistantMessage();
               } else if (eventType === 'thought') {
                 const reasoning = extractChatEventReasoning(data);
                 if (showReasoning && reasoning.trim()) {
@@ -1968,7 +1704,6 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
                     part.reasoning += reasoning;
                   }
                   currentReasoningPart = part;
-                  updateRegularAssistantMessage();
                 }
               } else if (eventType === 'tool_call' || eventType === 'tool_result') {
                 currentReasoningPart = null;
@@ -1976,24 +1711,7 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
                 pendingCheckpointId = data.checkpoint_id;
                 updateStreamThreadState({ checkpointData: data, analysisStatus: 'checkpoint' });
                 if (ownsStreamLifecycle && isStreamWorkspaceVisible()) setIsRunning(false);
-                updateRegularAssistantMessage(true);
               } else if (eventType === 'pipeline_step') {
-                // Update annotation with pipeline step info
-                updateStreamMessages((prev) =>
-                  prev.map((msg) => {
-                    if (msg.id !== assistantMsgId) return msg;
-                    return {
-                      ...msg,
-                      metadata: {
-                        ...(msg.metadata || {}),
-                        unstable_annotations: [
-                          ...((msg.metadata || {}).unstable_annotations || []),
-                          { type: 'pipeline_step', step: data.step, status: data.status }
-                        ]
-                      }
-                    };
-                  })
-                );
                 if (data.status === 'cancelled' || data.status === 'stopped') {
                   receivedTerminalOutcome = true;
                   updateStreamThreadState({ analysisStatus: 'parado', checkpointData: null });
@@ -2005,7 +1723,6 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
                 receivedTerminalOutcome = true;
                 updateStreamThreadState({ analysisStatus: 'erro', checkpointData: null });
                 accumulatedText += `\n\nErro: ${data.mensagem || 'Falha na execução.'}`;
-                updateRegularAssistantMessage(true);
               }
             } catch (parseErr) {
               console.debug('SSE parse skip:', parseErr);
@@ -2017,6 +1734,7 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
             if (done) break;
 
             sseParser.push(decoder.decode(value, { stream: true }));
+            yield currentResult();
           }
           if (!receivedTerminalOutcome && !isAwaitingInput() && isStreamWorkspaceVisible() && !abortController.signal.aborted) {
             setSendError('A conexão com a execução foi encerrada antes da confirmação do resultado.');
@@ -2027,7 +1745,6 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
           setSendError(err.message || 'A conexão com a execução foi interrompida.');
         }
       } finally {
-        const completedTurnId = streamTurnId;
         const registeredContext = regularStreamsRef.current.get(streamWorkspaceId);
         if (ownsStreamLifecycle && registeredContext?.controller === abortController) {
           regularStreamsRef.current.delete(streamWorkspaceId);
@@ -2043,40 +1760,12 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
           activeStreamThreadIdRef.current = null;
           setActiveStreamTurn(null);
         }
-        // Only backend lifecycle events complete an answer. A closed SSE
-        // connection says nothing about the durable turn's outcome.
-        if (!rejectedConcurrentTurn) {
-          const confirmedStop = useWorkspaceStore.getState().threads
-            .find((thread) => thread.id === streamThreadId)?.turns?.some((turn) => (
-              turn.id === completedTurnId && isRootTrajectory(turn)
-              && ['stopped', 'cancelled'].includes(turn.outcome_status)
-            ));
-          const finalMessages = completeWorkspaceChatSnapshot(
-            streamContext?.messages || streamMessages,
-            userMsg,
-            assistantMsgId,
-            accumulatedText,
-            reasoningParts,
-            completedTurnId,
-            receivedTerminalOutcome || isAwaitingInput() || confirmedStop,
-          ).filter((message) => message.id !== assistantMsgId || completedTurnId || accumulatedText || reasoningParts.length);
-          streamMessages = finalMessages;
-          if (streamContext) streamContext.messages = finalMessages;
-          if (isStreamWorkspaceVisible()) {
-            updateThreadMessages(streamThreadId, finalMessages);
-            updateThreadState(streamThreadId, { chatNeedsReconciliation: !receivedTerminalOutcome });
-          }
-          // The backend owns this answer, even if the connection closed before
-          // its first turn ID arrived. Keep browser-owned legacy history usable.
-          await saveChatHistory(finalMessages.filter((message) => message.id !== assistantMsgId), streamThreadId, streamSdkConversationId);
-        }
+        abortSignal.removeEventListener('abort', abort);
         if (ownsStreamLifecycle && isStreamWorkspaceVisible()) setIsRunning(false);
       }
     },
-    [workspaceId, apiBase, appendLiveActivity, saveChatHistory, sdkConversationId, setActiveStreamTurn, settleQueueReadiness, updateThreadMessages, updateThreadState]
+    [workspaceId, apiBase, appendLiveActivity, setActiveStreamTurn, settleQueueReadiness, updateThreadState]
   );
-
-  dispatchRootMessageRef.current = dispatchRootMessage;
 
   const getMessageQueue = useCallback((targetThreadId) => {
     if (!targetThreadId) return null;
@@ -2087,7 +1776,13 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
     controller = createMessageQueue({
       run: (message) => {
         controller.notifyBusy();
-        return dispatchRootMessageRef.current?.(message, targetThreadId);
+        const thread = threadRuntimesRef.current.get(`${workspaceId}:${targetThreadId}`);
+        if (!thread) throw new Error('O runtime da conversa ainda não está disponível.');
+        thread.append({
+          id: message.client_message_id || message.metadata?.custom?.client_message_id || createClientMessageId(),
+          role: 'user', content: message.content, metadata: message.metadata,
+          runConfig: { ...message.runConfig, custom: { ...message.runConfig?.custom, ...message } },
+        });
       },
     });
     messageQueuesRef.current.set(targetThreadId, controller);
@@ -2187,7 +1882,12 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
 
     // A conversation without a prior root has nothing to queue behind yet.
     if (!blockingTurn || !durableConversationId) {
-      return dispatchRootMessage(userContent, streamThreadId);
+      getMessageQueue(streamThreadId).adapter.enqueue({
+        ...userContent, content: [{ type: 'text', text }],
+        candidateIds: extractCandidateIds(userContent),
+        show_reasoning: userContent?.show_reasoning ?? state.showThinking === true,
+      });
+      return;
     }
 
     let queueSnapshot = null;
@@ -2264,7 +1964,7 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
         queueAdmissionChainsRef.current.delete(chainKey);
       }
     }
-  }, [apiBase, dispatchRootMessage, ensureQueueBlockedForTurn, hydrateDurableQueue, makeNativeQueueMessage, workspaceId]);
+  }, [apiBase, getMessageQueue, ensureQueueBlockedForTurn, hydrateDurableQueue, makeNativeQueueMessage, workspaceId]);
 
   const activeQueueConversationId = resolveQueueConversationId(
     useWorkspaceStore.getState().threads,
@@ -2288,58 +1988,49 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
   }, [activeQueueReadinessKey, activeThreadId, reconcileQueueReadiness]);
 
   function useCurrentMaestroThreadRuntime() {
-    const aui = useAui();
-    const showReasoning = useWorkspaceStore(state => state.showThinking === true);
     const remoteThreadId = useAuiState((state) => state.threadListItem.remoteId);
-    const hostedThread = useWorkspaceStore((state) => (
-      remoteThreadId ? state.threads.find((thread) => thread.id === remoteThreadId) : undefined
-    ));
-    const hostedProjectedMessages = useMemo(
-      () => projectAssistantRuntimeMessages(
-        hostedThread ? (hostedThread.messages?.length ? hostedThread.messages : [WELCOME_MESSAGE]) : [],
-        hostedThread?.activity || [],
-        hostedThread?.turns || [],
-        showReasoning,
-      ),
-      [hostedThread, showReasoning],
-    );
-    const runningThreadId = activeStreamThreadIdRef.current || activeThreadId;
-    const hostedQueue = remoteThreadId ? getMessageQueue(remoteThreadId) : null;
-    const [, setQueueRevision] = useState(0);
-    useEffect(() => hostedQueue?.subscribe(() => setQueueRevision((value) => value + 1)), [hostedQueue]);
-    const hostedQueueAdapter = hostedQueue && remoteThreadId ? {
-      items: hostedQueue.adapter.items,
-      steerItems: hostedQueue.adapter.steerItems,
-      enqueue: (message) => { void onNewMessage({ ...message, steer: false }, remoteThreadId); },
-      steer: (message) => { void onNewMessage({ ...message, steer: false }, remoteThreadId); },
-      move: (...args) => hostedQueue.adapter.move(...args),
-      edit: (...args) => hostedQueue.adapter.edit(...args),
-      remove: (...args) => hostedQueue.adapter.remove(...args),
-      __internal_setDispatchTransform: (...args) => hostedQueue.adapter.__internal_setDispatchTransform?.(...args),
-      __internal_notifyCancelled: (...args) => hostedQueue.adapter.__internal_notifyCancelled?.(...args),
-    } : undefined;
-    const handleHostedNew = async (message) => {
-      // RemoteThreadResource starts initialization for drafts before onNew,
-      // while regular threads resolve their existing identity here without
-      // creating anything. Await the runtime-owned seam so the Maestro
-      // transport always receives the durable Workspace conversation id.
-      const sendWorkspaceId = workspaceId;
-      const { remoteId: targetThreadId } = await aui.threadListItem.initialize();
-      if (
-        sendWorkspaceId == null
-        || String(useWorkspaceStore.getState().currentWorkspace?.id) !== String(sendWorkspaceId)
-      ) return;
-      return onNewMessage(message, targetThreadId);
-    };
-
-    return useExternalStoreRuntime({
-      messages: hostedProjectedMessages,
-      convertMessage: toAssistantUIMessage,
-      isRunning: isRunning && remoteThreadId === runningThreadId,
-      onNew: handleHostedNew,
-      onCancel: cancelTurn,
-      queue: hostedQueueAdapter,
+    const history = useMemo(() => ({
+      scopeId: `${workspaceId}:${remoteThreadId}`,
+      async load() {
+        if (!remoteThreadId) return { messages: [] };
+        const url = remoteThreadId === 'default'
+          ? `${apiBase}/workspace/${workspaceId}/chat`
+          : `${apiBase}/workspace/${workspaceId}/conversations/${remoteThreadId}/chat`;
+        const response = await fetch(url);
+        if (!response.ok) throw new Error(`History HTTP ${response.status}`);
+        const data = await response.json();
+        if (data.sdk_conversation_id) updateThreadState(remoteThreadId, { sdkConversationId: data.sdk_conversation_id });
+        await loadActivityHistory(remoteThreadId);
+        const domain = useWorkspaceStore.getState().threads.find((thread) => thread.id === remoteThreadId);
+        const loaded = hydrateWorkspaceChatHistory((data.messages || []).filter(
+          (item) => !['pending', 'paused'].includes(item.delivery_state)
+        )).messages;
+        const projected = projectAssistantRuntimeMessages(loaded, domain?.activity || [], domain?.turns || [],
+          useWorkspaceStore.getState().showThinking === true).map(toAssistantUIMessage);
+        return { headId: projected.at(-1)?.id || null,
+          messages: projected.map((message, index) => ({ message, parentId: projected[index - 1]?.id || null })) };
+      },
+      // The existing backend owns admitted users and assistant replies.
+      async append() {},
+    }), [remoteThreadId, workspaceId]);
+    const model = useMemo(() => ({
+      run: (options) => runRootMessage(options, remoteThreadId),
+    }), [remoteThreadId, workspaceId]);
+    const local = useLocalRuntime(model, {
+      adapters: { history }, initialMessages: [toAssistantUIMessage(WELCOME_MESSAGE)],
+      unstable_enableMessageQueue: false, maxSteps: 1,
     });
+    useEffect(() => {
+      if (!remoteThreadId) return;
+      const key = `${workspaceId}:${remoteThreadId}`;
+      threadRuntimesRef.current.set(key, local.thread);
+      return local.thread.subscribe(() => {
+        const domain = useWorkspaceStore.getState().threads.find((thread) => thread.id === remoteThreadId);
+        const root = [...(domain?.turns || [])].reverse().find(isRootTrajectory);
+        if (root) settleQueueReadiness(remoteThreadId, root);
+      });
+    }, [remoteThreadId, workspaceId, local]);
+    return local;
   }
 
   const prepareNewThread = useCallback(() => {
@@ -2379,7 +2070,7 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
 
   return {
     runtime,
-    messages,
+    pendingQueue: getMessageQueue(activeThreadId),
     activity,
     turns,
     activityHistoryHasMore: activeThread?.activityHistoryHasMore ?? null,
@@ -2392,7 +2083,6 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
     activeTurn,
     activeStreamTurnId,
     prepareNewThread,
-    setMessages,
     setSdkConversationId,
     setActiveCheckpoint,
     isRunning,

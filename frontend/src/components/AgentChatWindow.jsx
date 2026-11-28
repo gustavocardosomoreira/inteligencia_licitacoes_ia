@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useWorkspaceStore } from '../store/workspaceStore';
-import { useMaestroRuntimeAdapter } from '../adapters/MaestroRuntimeAdapter';
-import { AssistantRuntimeProvider, ThreadPrimitive } from '@assistant-ui/react';
+import { MaestroWorkspaceRuntimes } from './MaestroWorkspaceRuntimes';
+import { ThreadPrimitive } from '@assistant-ui/react';
 import { MaestroCheckpointDialog } from './MaestroCheckpointDialog';
 import { MaestroConversationSurface } from './MaestroConversationSurface';
 import { MaestroThreadSwitcher } from './MaestroThreadSwitcher';
@@ -29,6 +29,15 @@ import styles from './AgentChatWindow.module.css';
  * @param {Function} onClose - Callback when window is closed
  */
 export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
+  const workspaceId = useWorkspaceStore((state) => state.currentWorkspace?.id);
+  return (
+    <MaestroWorkspaceRuntimes workspaceId={workspaceId}>
+      {adapter => <AgentChatWindowBody adapter={adapter} displayMode={displayMode} isOpen={isOpen} onClose={onClose} />}
+    </MaestroWorkspaceRuntimes>
+  );
+}
+
+function AgentChatWindowBody({ adapter, displayMode, isOpen, onClose }) {
   const currentWorkspace = useWorkspaceStore((state) => state.currentWorkspace);
   const respondCheckpoint = useWorkspaceStore((state) => state.respondCheckpoint);
   const cancelDeepAnalysis = useWorkspaceStore((state) => state.cancelDeepAnalysis);
@@ -51,10 +60,7 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
   const showThinking = useWorkspaceStore((state) => state.showThinking);
   const defaultChatLayout = useWorkspaceStore((state) => state.defaultChatLayout);
 
-  const adapter = useMaestroRuntimeAdapter({ workspaceId: currentWorkspace?.id });
   const {
-    runtime,
-    messages,
     activity,
     turns,
     activityHistoryHasMore,
@@ -64,6 +70,7 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
     loadMoreActivity,
     isRunning,
     sendError,
+    pendingQueue,
     activeStreamTurnId,
     prepareNewThread,
     onNewMessage,
@@ -317,7 +324,7 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
 
   // Keep one conversation/composer tree alive through presentation transitions.
   return (
-    <AssistantRuntimeProvider runtime={runtime}>
+    <>
       {isOpen && isMinimized && (
       <button
         ref={launcherRef}
@@ -622,7 +629,6 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
           isInvestigationIndexOpen={isInvestigationIndexOpen}
           onCloseInvestigations={() => setIsInvestigationIndexOpen(false)}
           activeThreadId={activeThreadId}
-          messages={messages}
           activity={activity}
           turns={turns}
           activityHistoryHasMore={activityHistoryHasMore}
@@ -641,6 +647,7 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
 
         {/* Input Composer */}
         <ChatComposer
+          pendingQueue={pendingQueue}
           handleSendMessage={handleSendMessage}
           isRunning={isRunning}
           draftRef={draftRef}
@@ -649,6 +656,6 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
         </ThreadPrimitive.Root>
       </div>
       )}
-    </AssistantRuntimeProvider>
+    </>
   );
 }
