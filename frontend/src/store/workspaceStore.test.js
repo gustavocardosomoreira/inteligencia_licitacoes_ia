@@ -758,8 +758,8 @@ describe('durable workspace conversation lifecycle', () => {
     window.localStorage.clear();
     useWorkspaceStore.setState({
       currentWorkspace: null,
-      threads: [{ id: 'default', title: 'Conversa Principal', messages: [], thoughts: [], sdkConversationId: null }],
-      activeThreadId: 'default',
+      threads: [],
+      activeThreadId: null,
       error: null,
     });
   });
@@ -776,16 +776,13 @@ describe('durable workspace conversation lifecycle', () => {
       title: 'Catálogo remoto',
       created_at: '2026-11-26T12:00:00Z',
       updated_at: '2026-11-26T13:00:00Z',
-      sdk_conversation_id: 'sdk-2',
     });
 
     expect(useWorkspaceStore.getState().activeThreadId).toBe('conversation-2');
     expect(useWorkspaceStore.getState().threads).toEqual([{
       id: 'conversation-2',
-      messages: [],
       activity: [],
       turns: [],
-      sdkConversationId: 'sdk-2',
     }]);
     expect(window.localStorage.getItem('maestro_active_conversation:workspace-1')).toBe('conversation-2');
   });
@@ -793,7 +790,7 @@ describe('durable workspace conversation lifecycle', () => {
   it('removes only the operational cache and clears persisted selection', () => {
     useWorkspaceStore.setState({
       currentWorkspace: { id: 'workspace-1' },
-      threads: [{ id: 'conversation-1', messages: [], activity: [], turns: [], sdkConversationId: null }],
+      threads: [{ id: 'conversation-1', activity: [], turns: [] }],
       activeThreadId: 'conversation-1',
     });
     window.localStorage.setItem('maestro_active_conversation:workspace-1', 'conversation-1');
@@ -810,8 +807,8 @@ describe('durable workspace conversation lifecycle', () => {
       currentWorkspace: null,
       candidates: [],
       candidatePageOffset: 200,
-      threads: [{ id: 'default', title: 'Conversa Principal', messages: [], thoughts: [], sdkConversationId: null }],
-      activeThreadId: 'default',
+      threads: [],
+      activeThreadId: null,
       conversationsLoadedForWorkspace: null,
     });
     vi.stubGlobal('fetch', vi.fn()
@@ -863,8 +860,8 @@ describe('durable workspace conversation lifecycle', () => {
     window.localStorage.setItem('maestro_active_conversation:workspace-1', 'conversation-2');
     useWorkspaceStore.setState({
       currentWorkspace: null,
-      threads: [{ id: 'default', title: 'Conversa Principal', messages: [], thoughts: [], sdkConversationId: null }],
-      activeThreadId: 'default',
+      threads: [],
+      activeThreadId: null,
       conversationsLoadedForWorkspace: null,
     });
     vi.stubGlobal('fetch', vi.fn(async (url) => {

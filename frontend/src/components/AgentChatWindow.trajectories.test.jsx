@@ -43,14 +43,14 @@ describe('chat with durable verified child activity', () => {
         { id: 'turn-child', trajectory_id: 'child-public', trajectory_kind: 'child', parent_turn_id: 'turn-parent', outcome_status: 'completed' },
       ],
       activity: [
-        { id: 1, turn_id: 'turn-parent', event_type: 'tool', status: 'completed', summary: 'Documento lido.', metadata: { tool_name: 'ler_documento' }, created_at: timestamp },
+        { id: 1, turn_id: 'turn-parent', event_type: 'tool', status: 'completed', summary: 'ler_documento concluída.', metadata: { tool_name: 'ler_documento' }, created_at: timestamp },
         { id: 2, turn_id: 'turn-child', parent_turn_id: 'turn-parent', trajectory_id: 'child-public', trajectory_kind: 'child', trajectory_attribution: 'verified', subagent_id: 'child-public', event_type: 'message', status: 'updated', summary: 'Resposta atualizada.', created_at: timestamp },
       ],
     };
     vi.stubGlobal('fetch', vi.fn(async (url) => {
       const catalogResponse = remoteCatalogResponse(url);
       if (catalogResponse) return catalogResponse;
-      if (String(url).includes('/activity?')) return Response.json(projection);
+      if (String(url).includes('/activity?')) return Response.json({ ...projection, has_more: false, next_cursor: null });
       if (String(url).endsWith('/conversations/conversation-test/chat')) {
         return Response.json({ messages: [
           { id: 1, role: 'user', content: 'Analise o documento.', created_at: timestamp },
@@ -75,17 +75,19 @@ describe('chat with durable verified child activity', () => {
   it('retains verified child activity when live parent and child share a response step', async () => {
     const parent = { turn_id: 'turn-parent', trajectory_id: 'turn-parent', trajectory_kind: 'main', trajectory_attribution: 'verified' };
     const child = { turn_id: 'turn-parent', trajectory_id: 'child-public', trajectory_kind: 'child', parent_turn_id: 'turn-parent', trajectory_attribution: 'verified' };
+    const tool = { id: 1, turn_id: 'turn-parent', sequence: 0, event_type: 'tool', status: 'started', summary: 'ler_documento em execução.', metadata: { tool_name: 'ler_documento' } };
+    const childActivity = { id: 3, turn_id: 'turn-child', sequence: 0, subagent_id: 'child-public', parent_turn_id: 'turn-parent', trajectory_kind: 'child', trajectory_attribution: 'verified', event_type: 'message', status: 'updated', summary: 'Resposta atualizada.' };
     const frames = [
-      ['tool_call', { ...parent, activity_id: 1, step_id: 'tool:ler_documento', tool_name: 'ler_documento' }],
+      ['tool_call', { ...parent, activity_id: 1, activity: tool, tool_name: 'ler_documento' }],
       ['message', { ...parent, activity_id: 2, step_id: 'response', text: 'Analisando.', delta: false }],
-      ['message', { ...child, activity_id: 3, step_id: 'response', text: 'Resumo exclusivo da filha.', delta: false }],
+      ['message', { ...child, activity_id: 3, activity: childActivity, text: 'Resumo exclusivo da filha.', delta: false }],
       ['message', { ...parent, activity_id: 2, step_id: 'response', text: 'Análise final do pai.', delta: false }],
       ['pipeline_step', { ...parent, activity_id: 4, step_id: 'pipeline:agent_run', step: 'agent_run', status: 'completed' }],
     ].map(([event, data]) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`).join('');
     vi.stubGlobal('fetch', vi.fn(async (url, options = {}) => {
       const catalogResponse = remoteCatalogResponse(url);
       if (catalogResponse) return catalogResponse;
-      if (String(url).includes('/activity?')) return Response.json({ turns: [], activity: [] });
+      if (String(url).includes('/activity?')) return Response.json({ turns: [], activity: [], has_more: false, next_cursor: null });
       if (String(url).endsWith('/conversations/conversation-test/chat')) return Response.json({ messages: [] });
       if (String(url).endsWith('/chat/stream') && options.method === 'POST') {
         return new Response(frames, { headers: { 'Content-Type': 'text/event-stream' } });
@@ -113,7 +115,7 @@ describe('chat with durable verified child activity', () => {
     vi.stubGlobal('fetch', vi.fn(async (url, options = {}) => {
       const catalogResponse = remoteCatalogResponse(url);
       if (catalogResponse) return catalogResponse;
-      if (String(url).includes('/activity?')) return Response.json({ turns: [], activity: [] });
+      if (String(url).includes('/activity?')) return Response.json({ turns: [], activity: [], has_more: false, next_cursor: null });
       if (String(url).endsWith('/conversations/conversation-test/chat') && options.method !== 'PUT') {
         return Response.json({ messages: [] });
       }
@@ -149,7 +151,7 @@ describe('chat with durable verified child activity', () => {
     vi.stubGlobal('fetch', vi.fn(async (url, options = {}) => {
       const catalogResponse = remoteCatalogResponse(url);
       if (catalogResponse) return catalogResponse;
-      if (String(url).includes('/activity?')) return Response.json({ turns: [], activity: [] });
+      if (String(url).includes('/activity?')) return Response.json({ turns: [], activity: [], has_more: false, next_cursor: null });
       if (String(url).endsWith('/conversations/conversation-test/chat')) return Response.json({ messages: [] });
       if (String(url).endsWith('/chat/stream') && options.method === 'POST') {
         return new Response(stream, { headers: { 'Content-Type': 'text/event-stream' } });

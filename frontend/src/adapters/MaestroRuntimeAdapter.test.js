@@ -409,7 +409,7 @@ describe('assistant-ui activity projection', () => {
       turn_id: 'orphan-turn',
       event_type: 'tool',
       status: 'completed',
-      summary: 'Ferramenta registrada sem pai confiável.',
+      summary: 'buscar_pncp concluída.',
       metadata: { tool_name: 'buscar_pncp' },
       trajectory_kind: 'child',
       trajectory_attribution: 'unverified',
@@ -613,10 +613,12 @@ describe('workspace chat persistence', () => {
     expect(JSON.stringify(hydrated)).not.toContain('secret');
 
     expect(projectLiveTurnActivity('thought', {
-      trajectory_id: 'child-public-1',
-      trajectory_kind: 'child',
-      trajectory_attribution: 'verified',
-      summary: 'O agente atualizou o raciocínio.',
+      activity: {
+        id: 'activity-child', turn_id: 'turn-child', sequence: 0,
+        event_type: 'reasoning', status: 'progress',
+        subagent_id: 'child-public-1', trajectory_kind: 'child',
+        trajectory_attribution: 'verified', summary: 'O agente atualizou o raciocínio.',
+      },
     })).toMatchObject({
       trajectory_id: 'child-public-1',
       trajectory_attribution: 'verified',
@@ -1074,14 +1076,18 @@ describe('MaestroRuntimeAdapter - provider-visible reasoning stream', () => {
   });
 
   it('streams A, repeated provider tool calls and B by stable activity identity', async () => {
+    const reasoningA = { id: 101, turn_id: 'turn-reasoning', sequence: 0, event_type: 'reasoning', status: 'progress', summary: 'O agente atualizou o raciocínio.' };
+    const toolOne = { id: 102, turn_id: 'turn-reasoning', sequence: 1, event_type: 'tool', status: 'started', summary: 'listar_candidatos em execução.', metadata: { tool_name: 'listar_candidatos' } };
+    const toolTwo = { ...toolOne, id: 103, sequence: 2 };
+    const reasoningB = { ...reasoningA, id: 104, sequence: 3 };
     const events = [
-      ['thought', { activity_id: 101, text: 'Texto ', delta: true }],
-      ['thought', { activity_id: 101, text: 'A', delta: true }],
-      ['tool_call', { activity_id: 102, tool_name: 'listar_candidatos' }],
-      ['tool_result', { activity_id: 102, tool_name: 'listar_candidatos', status: 'completed' }],
-      ['tool_call', { activity_id: 103, tool_name: 'listar_candidatos' }],
-      ['tool_result', { activity_id: 103, tool_name: 'listar_candidatos', status: 'completed' }],
-      ['thought', { activity_id: 104, text: 'Texto B', delta: false }],
+      ['thought', { activity_id: 101, activity: reasoningA, text: 'Texto ', delta: true }],
+      ['thought', { activity_id: 101, activity: reasoningA, text: 'A', delta: true }],
+      ['tool_call', { activity_id: 102, activity: toolOne, tool_name: 'listar_candidatos' }],
+      ['tool_result', { activity_id: 102, activity: { ...toolOne, status: 'completed', summary: 'listar_candidatos concluída.' }, tool_name: 'listar_candidatos', status: 'completed' }],
+      ['tool_call', { activity_id: 103, activity: toolTwo, tool_name: 'listar_candidatos' }],
+      ['tool_result', { activity_id: 103, activity: { ...toolTwo, status: 'completed', summary: 'listar_candidatos concluída.' }, tool_name: 'listar_candidatos', status: 'completed' }],
+      ['thought', { activity_id: 104, activity: reasoningB, text: 'Texto B', delta: false }],
       ['message', { text: 'Resposta final', complete: true }],
       ['pipeline_step', { step: 'agent_run', status: 'completed' }],
     ].map(([event, data]) => `event: ${event}\r\ndata: ${JSON.stringify({
@@ -1369,11 +1375,12 @@ describe('Maestro activity history pagination', () => {
     await waitFor(() => expect(releaseSecondPage).toBeTypeOf('function'));
 
     const liveActivity = projectLiveTurnActivity('pipeline_step', {
-      activity_id: 'live-activity',
-      turn_id: 'turn-live',
-      step: 'agent_run',
-      status: 'completed',
-      created_at: '2026-11-25T10:02:00Z',
+      activity: {
+        id: 'live-activity', turn_id: 'turn-live', sequence: 0,
+        event_type: 'progress', status: 'completed',
+        summary: 'Etapa agent_run: completed.', metadata: { step: 'agent_run', status: 'completed' },
+        created_at: '2026-11-25T10:02:00Z',
+      },
     });
     act(() => {
       const thread = useWorkspaceStore.getState().threads.find((item) => item.id === conversationId);

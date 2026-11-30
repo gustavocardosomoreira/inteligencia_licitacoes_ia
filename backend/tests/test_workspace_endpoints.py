@@ -164,6 +164,12 @@ def client(db_session, mock_ingestion):
     app.dependency_overrides.clear()
 
 
+def _public_conversation(client, workspace_id):
+    response = client.get(f"/api/workspace/{workspace_id}/conversations")
+    assert response.status_code == 200
+    return response.json()[0]["id"]
+
+
 def test_candidate_detail_projection_budget_failure_is_not_reported_as_not_found(client):
     class _BudgetFailureDossier:
         def candidate_details(self, *_args, **_kwargs):
@@ -190,11 +196,14 @@ def test_create_and_get_workspace_endpoints(client):
     assert "id" in data
     ws_id = data["id"]
     assert data["descricao_necessidade"] == "Água mineral"
+    private_fields = {"sdk_conversation_id", "sdk_storage_path", "hitl_state_json"}
+    assert not private_fields.intersection(data)
 
     # Get workspace details
     get_res = client.get(f"/api/workspace/{ws_id}")
     assert get_res.status_code == 200
     assert get_res.json()["id"] == ws_id
+    assert not private_fields.intersection(get_res.json())
 
     # Get workspace candidates
     cands_res = client.get(f"/api/workspace/{ws_id}/candidates")
@@ -296,115 +305,8 @@ def test_download_candidate_files_zip_endpoint(client, mock_ingestion):
         assert dl_res.headers["content-type"] == "application/zip"
 
 
-@pytest.mark.parametrize("named_route", [False, True])
-def test_browser_snapshot_cannot_create_an_answer_for_a_running_turn(client, db_session, named_route):
-    workspace_id = client.post("/api/workspace", json={
-        "descricao_necessidade": "Água mineral",
-        "criterios": {"objeto": "água mineral"},
-        "max_pncp_results": 10,
-    }).json()["id"]
-    conversation = WorkspaceCoreService().get_conversation(db_session, workspace_id)
-    turn_id = TurnActivityService(db_session).start_turn(workspace_id, conversation_id=conversation.id)
-    chat_url = f"/api/workspace/{workspace_id}/chat"
-    if named_route:
-        chat_url = f"/api/workspace/{workspace_id}/conversations/{conversation.id}/chat"
-    response = client.put(chat_url, json={
-        "sdk_conversation_id": "a" * 32,
-        "messages": [
-            {"role": "user", "content": "Pesquise", "turn_id": turn_id},
-            {"role": "assistant", "content": "Erro: network disconnected", "turn_id": turn_id},
-        ],
-    })
-    assert response.status_code == 200
-    history = client.get(chat_url).json()
-    assert history["sdk_conversation_id"] == "a" * 32
-    assert [(row["role"], row["content"]) for row in history["messages"]] == [("user", "Pesquise")]
-    turns = client.get(f"/api/workspace/{workspace_id}/activity", params={"conversation_id": conversation.id}).json()["turns"]
-    assert turns[0]["outcome_status"] == "running"
-    assert turns[0]["completed_at"] is None
 
 
-def test_get_and_put_workspace_chat_endpoints(client, db_session):
-    # 1. Create workspace
-    payload = {
-        "descricao_necessidade": "Água mineral",
-        "criterios": {"objeto": "água mineral"},
-        "max_pncp_results": 10
-    }
-    create_res = client.post("/api/workspace", json=payload)
-    assert create_res.status_code == 200
-    ws_id = create_res.json()["id"]
-
-    # Set up a durable turn; only the backend can publish its assistant row.
-    conversation = WorkspaceCoreService().get_conversation(db_session, ws_id)
-    TurnActivityService(db_session).start_turn(
-        ws_id, conversation_id=conversation.id, turn_id="turn-assistant-1"
-    )
-
-    # 2. GET empty chat
-    get_res = client.get(f"/api/workspace/{ws_id}/chat")
-    assert get_res.status_code == 200
-    chat_data = get_res.json()
-    assert chat_data["sdk_conversation_id"] is None
-    assert chat_data["messages"] == []
-
-    # 3. PUT save chat history and sdk_conversation_id
-    put_payload = {
-        "sdk_conversation_id": "a" * 32,
-        "messages": [
-            {"role": "user", "content": "Olá, qual a necessidade?"},
-            {
-                "role": "assistant",
-                "content": "A necessidade é Água mineral.",
-                "reasoning": "Comparei a pergunta com o contexto do workspace.",
-                "turn_id": "turn-assistant-1",
-            }
-        ]
-    }
-    put_res = client.put(f"/api/workspace/{ws_id}/chat", json=put_payload)
-    assert put_res.status_code == 200
-    put_data = put_res.json()
-    assert put_data["sdk_conversation_id"] == "a" * 32
-    assert len(put_data["messages"]) == 1
-    WorkspaceCoreService().upsert_workspace_assistant_turn_message(
-        db_session, ws_id, conversation.id, "turn-assistant-1", "A necessidade é Água mineral."
-    )
-
-    # 4. GET saved chat history
-    get_res2 = client.get(f"/api/workspace/{ws_id}/chat")
-    assert get_res2.status_code == 200
-    chat_data2 = get_res2.json()
-    assert chat_data2["sdk_conversation_id"] == "a" * 32
-    assert len(chat_data2["messages"]) == 2
-    assert chat_data2["messages"][0]["role"] == "user"
-    assert chat_data2["messages"][0]["content"] == "Olá, qual a necessidade?"
-    assert chat_data2["messages"][1]["role"] == "assistant"
-    assert chat_data2["messages"][1]["reasoning"] is None
-    assert chat_data2["messages"][1]["turn_id"] == "turn-assistant-1"
-    assert chat_data2["messages"][0]["reasoning"] is None
-
-    # 5. PUT replace browser-owned chat history while preserving the durable
-    # assistant projection already associated with a real server turn.
-    put_payload_replace = {
-        "sdk_conversation_id": "b" * 32,
-        "messages": [
-            {"role": "user", "content": "Mensagem nova única"},
-            {"role": "assistant", "content": "Erro: network disconnected", "turn_id": "turn-assistant-1"},
-        ]
-    }
-    put_res2 = client.put(f"/api/workspace/{ws_id}/chat", json=put_payload_replace)
-    assert put_res2.status_code == 200
-    
-    get_res3 = client.get(f"/api/workspace/{ws_id}/chat")
-    assert get_res3.status_code == 200
-    chat_data3 = get_res3.json()
-    assert chat_data3["sdk_conversation_id"] == "b" * 32
-    assert len(chat_data3["messages"]) == 2
-    assert chat_data3["messages"][0]["role"] == "assistant"
-    assert chat_data3["messages"][0]["content"] == "A necessidade é Água mineral."
-    assert chat_data3["messages"][0]["turn_id"] == "turn-assistant-1"
-    assert chat_data3["messages"][1]["role"] == "user"
-    assert chat_data3["messages"][1]["content"] == "Mensagem nova única"
 
 
 def test_get_workspace_activity_returns_only_safe_ordered_projection(client, db_session):
@@ -414,7 +316,7 @@ def test_get_workspace_activity_returns_only_safe_ordered_projection(client, db_
         "max_pncp_results": 10,
     }).json()["id"]
     activity = TurnActivityService(db_session)
-    turn_id = activity.start_turn(workspace_id, conversation_id="a" * 32)
+    turn_id = activity.start_turn(workspace_id, conversation_id=_public_conversation(client, workspace_id))
     activity.record_event(
         workspace_id,
         turn_id,
@@ -425,7 +327,7 @@ def test_get_workspace_activity_returns_only_safe_ordered_projection(client, db_
     )
     activity.finish_turn(workspace_id, turn_id)
 
-    response = client.get(f"/api/workspace/{workspace_id}/activity?turn_id={turn_id}")
+    response = client.get(f"/api/workspace/{workspace_id}/activity?turn_id={turn_id}&conversation_id={_public_conversation(client, workspace_id)}")
 
     assert response.status_code == 200
     payload = response.json()
@@ -660,7 +562,7 @@ def test_workspace_activity_rejects_cursor_from_another_conversation(client, db_
     assert response.status_code == 400
 
 
-def test_workspace_activity_includes_legacy_rows_scoped_through_their_turn(client, db_session):
+def test_workspace_activity_projects_safe_conversation_rows(client, db_session):
     workspace_id = client.post("/api/workspace", json={
         "descricao_necessidade": "Atividade legada",
         "criterios": {"objeto": "atividade"},
@@ -678,7 +580,11 @@ def test_workspace_activity_includes_legacy_rows_scoped_through_their_turn(clien
         AgentEvent(AgentEventType.MESSAGE, {"text": "Resposta legada"}),
         conversation_id=conversation_id,
     )
-    row.conversation_id = None
+    # Historical storage is read through today's serializer, not an old API.
+    row.event_type = "reasoning"
+    row.step_id = "raw-sdk-step-legacy"
+    row.summary = "PRIVATE legacy thought"
+    row.metadata_json = json.dumps({"arguments": {"api_key": "PRIVATE"}})
     db_session.commit()
 
     response = client.get(
@@ -690,6 +596,13 @@ def test_workspace_activity_includes_legacy_rows_scoped_through_their_turn(clien
     payload = response.json()
     assert [item["id"] for item in payload["activity"]] == [row.id]
     assert payload["activity"][0]["conversation_id"] == conversation_id
+    assert payload["activity"][0]["event_type"] == "reasoning"
+    assert payload["activity"][0]["status"] == "updated"
+    assert payload["activity"][0]["summary"] == "O agente atualizou o raciocínio."
+    assert payload["activity"][0]["sequence"] == 0
+    assert payload["activity"][0]["metadata"] == {}
+    assert "step_id" not in payload["activity"][0]
+    assert "PRIVATE" not in response.text and "raw-sdk-step-legacy" not in response.text
 
 
 def test_workspace_activity_rejects_invalid_cursor_without_returning_a_partial_page(client):
@@ -701,7 +614,7 @@ def test_workspace_activity_rejects_invalid_cursor_without_returning_a_partial_p
 
     response = client.get(
         f"/api/workspace/{workspace_id}/activity",
-        params={"cursor": "cursor-corrompido"},
+        params={"conversation_id": _public_conversation(client, workspace_id), "cursor": "cursor-corrompido"},
     )
 
     assert response.status_code == 400
@@ -712,187 +625,24 @@ def test_workspace_chat_not_found(client):
     get_res = client.get(f"/api/workspace/{fake_id}/chat")
     assert get_res.status_code == 404
 
-    put_res = client.put(f"/api/workspace/{fake_id}/chat", json={"messages": []})
-    assert put_res.status_code == 404
+    get_res = client.get(f"/api/workspace/{fake_id}/conversations/missing/chat")
+    assert get_res.status_code == 404
 
 
-@pytest.mark.skip(reason="Superseded by the AGY runtime contract tests below.")
-def test_post_workspace_chat_metadata_query(client):
-    # 1. Create workspace
-    create_res = client.post("/api/workspace", json={
-        "descricao_necessidade": "Aquisição de Camisetas",
-        "criterios": {"objeto": "camisetas"},
-        "max_pncp_results": 10
-    })
-    assert create_res.status_code == 200
-    ws_id = create_res.json()["id"]
-
-    # 2. Mock RouterLLM to return stats-aware answer
-    with patch("app.llm.router.RouterLLM.invoke") as mock_invoke:
-        mock_response = MagicMock()
-        mock_response.content = "Foram encontrados 1 candidatos no workspace 'Aquisição de Camisetas'."
-        mock_invoke.return_value = mock_response
-
-        chat_res = client.post(f"/api/workspace/{ws_id}/chat", json={
-            "message": "Quantos editais você achou?"
-        })
-        assert chat_res.status_code == 200
-        data = chat_res.json()
-        assert "response" in data
-        assert "candidatos" in data["response"]
 
 
-@pytest.mark.skip(reason="Superseded by the AGY runtime contract tests below.")
-def test_workspace_chat_stream_forwards_native_provider_deltas(client):
-    create_res = client.post("/api/workspace", json={
-        "descricao_necessidade": "Aquisição de Camisetas",
-        "criterios": {"objeto": "camisetas"},
-        "max_pncp_results": 10,
-    })
-    workspace_id = create_res.json()["id"]
-
-    class StreamingRouter:
-        def invoke(self, _messages):
-            raise AssertionError("The streaming route must not buffer with invoke().")
-
-        async def astream_tokens(self, _messages):
-            yield "Olá"
-            yield " mundo"
-
-    with patch("app.llm.router.RouterLLM", return_value=StreamingRouter()):
-        response = client.post(
-            f"/api/workspace/{workspace_id}/chat/stream",
-            json={"message": "Diga olá"},
-        )
-
-    assert response.status_code == 200
-    assert '"content": "Olá", "delta": true' in response.text
-    assert '"content": " mundo", "delta": true' in response.text
-    assert '"content": "Olá mundo", "delta": false, "complete": true' in response.text
 
 
-@pytest.mark.skip(reason="Superseded by the AGY runtime contract tests below.")
-def test_workspace_chat_stream_forwards_reasoning_without_making_it_a_message(client):
-    create_res = client.post("/api/workspace", json={
-        "descricao_necessidade": "Aquisição de Camisetas",
-        "criterios": {"objeto": "camisetas"},
-        "max_pncp_results": 10,
-    })
-    workspace_id = create_res.json()["id"]
-
-    class StreamingRouter:
-        async def astream_events(self, _messages):
-            yield {"type": "reasoning", "content": "Comparando os critérios."}
-            yield {"type": "text", "content": "Encontrei opções."}
-
-    with patch("app.llm.router.RouterLLM", return_value=StreamingRouter()):
-        response = client.post(
-            f"/api/workspace/{workspace_id}/chat/stream",
-            json={"message": "Pesquise camisetas"},
-        )
-
-    assert 'event: thought' in response.text
-    assert '"content": "Comparando os critérios."' in response.text
-    assert '"content": "Encontrei opções.", "delta": true' in response.text
 
 
-@pytest.mark.skip(reason="Superseded by the AGY runtime contract tests below.")
-@pytest.mark.asyncio
-async def test_workspace_chat_stream_emits_a_delta_before_completion():
-    first_delta_ready = asyncio.Event()
-    allow_completion = asyncio.Event()
-    workspace = MagicMock(descricao_necessidade="Aquisição de Camisetas")
-    service = MagicMock()
-    service.get_workspace.return_value = workspace
-    service.get_workspace_stats.return_value = {}
-
-    class StreamingRouter:
-        async def astream_tokens(self, _messages):
-            first_delta_ready.set()
-            yield "Olá"
-            await allow_completion.wait()
-            yield " mundo"
-
-    def frame_text(frame):
-        if isinstance(frame, dict):
-            return frame["data"]
-        return frame.decode() if isinstance(frame, bytes) else frame
-
-    with patch("app.llm.router.RouterLLM", return_value=StreamingRouter()):
-        response = await workspace_chat_stream(
-            "workspace-id",
-            WorkspaceChatRequest(message="Diga olá"),
-            db=MagicMock(),
-            service=service,
-        )
-        iterator = response.body_iterator
-        frames = []
-        while '"content": "Olá"' not in "".join(frames):
-            frames.append(frame_text(await anext(iterator)))
-
-        assert first_delta_ready.is_set()
-        assert not any(json.loads(frame).get("complete") for frame in frames)
-
-        allow_completion.set()
-        async for frame in iterator:
-            frames.append(frame_text(frame))
-
-    assert '"content": " mundo", "delta": true' in "".join(frames)
-    assert '"complete": true' in "".join(frames)
 
 
-@pytest.mark.skip(reason="Superseded by the AGY runtime contract tests below.")
-@pytest.mark.asyncio
-async def test_workspace_chat_stream_reports_an_empty_provider_response():
-    workspace = MagicMock(descricao_necessidade="Aquisição de Camisetas")
-    service = MagicMock()
-    service.get_workspace.return_value = workspace
-    service.get_workspace_stats.return_value = {}
-
-    class EmptyStreamingRouter:
-        async def astream_tokens(self, _messages):
-            if False:
-                yield "unreachable"
-
-    with patch("app.llm.router.RouterLLM", return_value=EmptyStreamingRouter()):
-        response = await workspace_chat_stream(
-            "workspace-id",
-            WorkspaceChatRequest(message="Oi"),
-            db=MagicMock(),
-            service=service,
-        )
-        events = [event async for event in response.body_iterator]
-
-    assert any(event["event"] == "error" for event in events)
-    assert not any(
-        event["event"] == "message" and json.loads(event["data"]).get("complete")
-        for event in events
-    )
 
 
-def test_workspace_chat_collects_agy_message_events(client):
-    workspace_id = client.post("/api/workspace", json={
-        "descricao_necessidade": "Aquisição de Camisetas",
-        "criterios": {"objeto": "camisetas"},
-        "max_pncp_results": 10,
-    }).json()["id"]
-
-    async def agy_stream(_context, *, db, execution_context=None):
-        yield AgentEvent(AgentEventType.MESSAGE, {"text": "Encontrei "})
-        yield AgentEvent(AgentEventType.MESSAGE, {"text": "opções."})
-        yield AgentEvent(AgentEventType.PIPELINE_STEP, {"step": "agent_run", "status": "completed"})
-
-    with patch("app.services.maestro_agent.MaestroAgentService") as agent_service:
-        agent_service.return_value.stream_run = agy_stream
-        response = client.post(f"/api/workspace/{workspace_id}/chat", json={"message": "Pesquise"})
-
-    assert response.status_code == 200
-    assert response.json() == {"response": "Encontrei opções."}
 
 
-@pytest.mark.parametrize("streaming", [False, True])
 @pytest.mark.parametrize("outcome", ["completed", "stopped", "failed", "exception"])
-def test_chat_routes_own_durable_root_response(client, streaming, outcome):
+def test_chat_stream_owns_durable_root_response(client, outcome):
     workspace_id = client.post("/api/workspace", json={
         "descricao_necessidade": "Manutenção de elevadores",
         "criterios": {"objeto": "elevadores"},
@@ -923,22 +673,22 @@ def test_chat_routes_own_durable_root_response(client, streaming, outcome):
 
     with patch("app.services.maestro_agent.MaestroAgentService") as agent_service:
         agent_service.return_value.stream_run = agy_stream
-        endpoint = f"/api/workspace/{workspace_id}/chat" + ("/stream" if streaming else "")
+        endpoint = f"/api/workspace/{workspace_id}/chat/stream"
         try:
-            response = client.post(endpoint, json={"message": "Pesquise"})
+            response = client.post(endpoint, json={"conversation_id": _public_conversation(client, workspace_id), "client_message_id": "root-client-message", "message": "Pesquise"})
         except (RuntimeError, ExceptionGroup):
             assert outcome == "exception"
         else:
-            if not streaming and outcome == "failed":
-                assert response.status_code == 502
-            elif not streaming:
-                assert response.json() == {"response": "Evidência preservada."}
+            assert response.status_code == 200
+            if outcome == "failed":
+                assert "event: error" in response.text
 
-    history = client.get(f"/api/workspace/{workspace_id}/chat").json()["messages"]
+    history = client.get(f"/api/workspace/{workspace_id}/conversations/{_public_conversation(client, workspace_id)}/chat").json()["messages"]
     assert [(row["role"], row["content"]) for row in history] == [
+        ("user", "Pesquise"),
         ("assistant", "Evidência preservada."),
     ]
-    turns = client.get(f"/api/workspace/{workspace_id}/activity").json()["turns"]
+    turns = client.get(f"/api/workspace/{workspace_id}/activity", params={"conversation_id": _public_conversation(client, workspace_id)}).json()["turns"]
     root = next(turn for turn in turns if not turn.get("parent_turn_id"))
     assert root["outcome_status"] == ("failed" if outcome == "exception" else outcome)
 
@@ -969,7 +719,7 @@ def test_workspace_chat_stream_projects_agy_events_as_sse(client):
         agent_service.return_value.stream_run = agy_stream
         response = client.post(
             f"/api/workspace/{workspace_id}/chat/stream",
-            json={"message": "Pesquise", "conversation_id": conversation_id},
+            json={"client_message_id": "root-client-message", "message": "Pesquise", "conversation_id": conversation_id},
         )
 
     assert response.status_code == 200
@@ -1007,7 +757,7 @@ def test_workspace_chat_stream_uses_authenticated_e2e_agent_boundary(client, mon
             "X-E2E-Token": "test-secret",
             "X-E2E-Scenario": "simple",
         },
-        json={"message": "olá"},
+        json={"conversation_id": _public_conversation(client, workspace_id), "client_message_id": "root-client-message", "message": "olá"},
     )
 
     assert response.status_code == 200
@@ -1056,14 +806,18 @@ def test_e2e_workspace_cleanup_removes_residual_conversation_lease(
     )
 
 
-def test_workspace_chat_stream_projects_app_owned_child_trajectory_ids(client):
+@pytest.mark.parametrize("resume", [False, True], ids=["normal", "resume"])
+def test_workspace_chat_stream_projects_app_owned_child_trajectory_ids(client, resume):
+    from types import SimpleNamespace
+    from app.investigation.models import InvestigationTrajectoryMode
+    from app.services.maestro_agent import WorkspaceAgentRuntime
     workspace_id = client.post("/api/workspace", json={
         "descricao_necessidade": "Aquisição de Camisetas",
         "criterios": {"objeto": "camisetas"},
         "max_pncp_results": 10,
     }).json()["id"]
 
-    async def agy_stream(_context, *, db, execution_context=None):
+    async def provider_events():
         yield AgentEvent(
             AgentEventType.MESSAGE,
             {
@@ -1082,9 +836,30 @@ def test_workspace_chat_stream_projects_app_owned_child_trajectory_ids(client):
             },
         )
 
+    class ContinuationDouble:
+        def can_resume(self, provider_ref):
+            return provider_ref == "private-resume-ref"
+
+        async def resume(self, **_kwargs):
+            async for event in provider_events():
+                yield event
+
+    async def agy_stream(context, *, db, execution_context=None):
+        if resume:
+            context.metadata["investigation_trajectory_plan"] = SimpleNamespace(
+                mode=InvestigationTrajectoryMode.RESUME,
+                provider_trajectory_ref="private-resume-ref",
+            )
+            runtime = WorkspaceAgentRuntime(object(), trajectory_continuation_adapter=ContinuationDouble())
+            async for event in runtime.stream_run(context):
+                yield event
+        else:
+            async for event in provider_events():
+                yield event
+
     with patch("app.services.maestro_agent.MaestroAgentService") as agent_service:
         agent_service.return_value.stream_run = agy_stream
-        response = client.post(f"/api/workspace/{workspace_id}/chat/stream", json={"message": "Pesquise"})
+        response = client.post(f"/api/workspace/{workspace_id}/chat/stream", json={"conversation_id": _public_conversation(client, workspace_id), "client_message_id": "root-client-message", "message": "Pesquise"})
 
     assert response.status_code == 200
     assert "sdk-main" not in response.text
@@ -1092,6 +867,25 @@ def test_workspace_chat_stream_projects_app_owned_child_trajectory_ids(client):
     assert '"trajectory_kind": "child"' in response.text
     assert '"parent_turn_id":' in response.text
     assert '"trajectory_attribution": "verified"' in response.text
+    frames = [json.loads(frame.split("data: ", 1)[1])
+              for frame in response.text.replace("\r\n", "\n").split("\n\n")
+              if frame.startswith("event: message\n")]
+    root, child = frames
+    assert child["turn_id"] == root["turn_id"] == root["activity"]["turn_id"]
+    assert child["activity"]["turn_id"] != root["turn_id"]
+    assert child["activity"]["parent_turn_id"] == root["turn_id"]
+    assert child["activity"]["subagent_id"] == child["trajectory_id"]
+    assert child["activity"]["trajectory_attribution"] == "verified"
+    assert child["activity"]["trajectory_kind"] == "child"
+    assert child["activity"]["event_type"] == child["activity"]["type"] == "message"
+    assert child["activity"]["status"] == "updated"
+    assert child["activity"]["summary"] == "Resposta atualizada."
+    assert child["activity"]["sequence"] == 0
+    assert "private-resume-ref" not in response.text
+    history = client.get(f"/api/workspace/{workspace_id}/activity", params={"conversation_id": _public_conversation(client, workspace_id)}).json()["activity"]
+    by_id = {item["id"]: item for item in history}
+    for frame in frames:
+        assert frame["activity"] == by_id[frame["activity_id"]]
 
 
 @pytest.mark.parametrize("outcome", ["stopped", "failed", "exception"])
@@ -1117,20 +911,21 @@ def test_workspace_chat_stream_preserves_useful_partial_answer_on_noncompleted_r
         agent_service.return_value.stream_run = agy_stream
         if outcome == "exception":
             with pytest.raises(RuntimeError, match="runtime unavailable"):
-                client.post(f"/api/workspace/{workspace_id}/chat/stream", json={"message": "Pesquise"})
+                client.post(f"/api/workspace/{workspace_id}/chat/stream", json={"conversation_id": _public_conversation(client, workspace_id), "client_message_id": "root-client-message", "message": "Pesquise"})
         else:
-            response = client.post(f"/api/workspace/{workspace_id}/chat/stream", json={"message": "Pesquise"})
+            response = client.post(f"/api/workspace/{workspace_id}/chat/stream", json={"conversation_id": _public_conversation(client, workspace_id), "client_message_id": "root-client-message", "message": "Pesquise"})
             assert response.status_code == 200
             if outcome == "failed":
                 assert "event: error" in response.text
 
-    history = client.get(f"/api/workspace/{workspace_id}/chat").json()["messages"]
+    history = client.get(f"/api/workspace/{workspace_id}/conversations/{_public_conversation(client, workspace_id)}/chat").json()["messages"]
     assert [(row["role"], row["content"]) for row in history] == [
+        ("user", "Pesquise"),
         ("assistant", "Dois preços verificados; falta o terceiro."),
     ]
-    turns = client.get(f"/api/workspace/{workspace_id}/activity").json()["turns"]
+    turns = client.get(f"/api/workspace/{workspace_id}/activity", params={"conversation_id": _public_conversation(client, workspace_id)}).json()["turns"]
     assert turns[0]["outcome_status"] == ("failed" if outcome == "exception" else outcome)
-    assert history[0]["turn_id"] == turns[0]["id"]
+    assert history[-1]["turn_id"] == turns[0]["id"]
 
 
 def test_workspace_chat_stream_does_not_infer_child_from_unrelated_sdk_id(client):
@@ -1148,7 +943,7 @@ def test_workspace_chat_stream_does_not_infer_child_from_unrelated_sdk_id(client
 
     with patch("app.services.maestro_agent.MaestroAgentService") as agent_service:
         agent_service.return_value.stream_run = agy_stream
-        response = client.post(f"/api/workspace/{workspace_id}/chat/stream", json={"message": "Pesquise"})
+        response = client.post(f"/api/workspace/{workspace_id}/chat/stream", json={"conversation_id": _public_conversation(client, workspace_id), "client_message_id": "root-client-message", "message": "Pesquise"})
 
     assert response.status_code == 200
     assert '"trajectory_kind": "child"' not in response.text
@@ -1222,6 +1017,7 @@ async def test_workspace_chat_stream_closing_client_iterator_keeps_turn_running_
             WorkspaceChatRequest(
                 message="Pesquise",
                 conversation_id=conversation.id,
+                client_message_id="disconnect-message",
             ),
             request=request,
             db=db_session,
@@ -1282,25 +1078,64 @@ def test_workspace_chat_stream_redacts_thoughts_and_tool_payloads(client):
     }).json()["id"]
 
     async def agy_stream(_context, *, db, execution_context=None):
-        yield AgentEvent(AgentEventType.THOUGHT, {"text": "segredo interno"})
+        yield AgentEvent(AgentEventType.THOUGHT, {
+            "text": "segredo interno", "trajectory_id": "sdk-main-checkpoint", "trajectory_kind": "main",
+        })
         yield AgentEvent(
             AgentEventType.TOOL_CALL,
             {"tool_name": "buscar_pncp", "call_id": "provider-signature", "arguments": {"api_key": "secret"}},
         )
-        yield AgentEvent(AgentEventType.TOOL_RESULT, {"tool_name": "buscar_pncp", "result": {"secret": "secret"}})
+        yield AgentEvent(AgentEventType.TOOL_RESULT, {"tool_name": "buscar_pncp", "call_id": "provider-signature", "result": {"secret": "secret"}})
+        yield AgentEvent(AgentEventType.CHECKPOINT, {
+            "checkpoint_id": "public-input", "pergunta": "Qual escopo?",
+            "opcoes": [{"id": "full", "label": "Completo", "secret": "secret"}],
+            "interaction": {"private": "secret"},
+            "trajectory_id": "sdk-child-checkpoint", "trajectory_kind": "child",
+            "parent_trajectory_id": "sdk-main-checkpoint",
+        })
 
     with patch("app.services.maestro_agent.MaestroAgentService") as agent_service:
         agent_service.return_value.stream_run = agy_stream
         response = client.post(
             f"/api/workspace/{workspace_id}/chat/stream",
-            json={"message": "Pesquise"},
+            json={"conversation_id": _public_conversation(client, workspace_id), "client_message_id": "root-client-message", "message": "Pesquise"},
         )
 
     assert response.status_code == 200
     assert "segredo interno" not in response.text
     assert "provider-signature" not in response.text
     assert "api_key" not in response.text
-    assert '"event_type": "reasoning"' not in response.text
+    assert '"secret"' not in response.text
+    frames = [json.loads(frame.split("data: ", 1)[1])
+              for frame in response.text.replace("\r\n", "\n").split("\n\n")
+              if frame.startswith(("event: thought\n", "event: tool_call\n", "event: tool_result\n"))]
+    thought, started, completed = frames
+    # Reasoning is now classified in the public envelope, while its private
+    # text stays absent by default. Assert content safety, not the old shape.
+    assert "text" not in thought
+    assert thought["activity"]["event_type"] == "reasoning"
+    assert thought["activity"]["summary"] == "O agente atualizou o raciocínio."
+    assert thought["activity"]["metadata"] == {"trajectory_attribution": "verified"}
+    assert [frame["activity"]["status"] for frame in (started, completed)] == ["started", "completed"]
+    assert started["activity"]["id"] == completed["activity"]["id"]
+    assert started["activity"]["sequence"] == completed["activity"]["sequence"] == 1
+    assert all("step_id" not in frame["activity"] for frame in frames)
+    history = client.get(f"/api/workspace/{workspace_id}/activity", params={"conversation_id": _public_conversation(client, workspace_id)}).json()["activity"]
+    assert next(item for item in history if item["id"] == completed["activity_id"]) == completed["activity"]
+    checkpoint = next(json.loads(frame.split("data: ", 1)[1])
+                      for frame in response.text.replace("\r\n", "\n").split("\n\n")
+                      if frame.startswith("event: checkpoint\n"))
+    assert checkpoint["pergunta"] == checkpoint["activity"]["summary"] == "Qual escopo?"
+    assert checkpoint["checkpoint_id"] == "public-input"
+    assert checkpoint["opcoes"] == [{"id": "full", "label": "Completo"}]
+    assert checkpoint["activity"]["metadata"] == {
+        "checkpoint_id": "public-input", "options": [{"id": "full", "label": "Completo"}],
+        "trajectory_attribution": "verified",
+    }
+    assert checkpoint["activity"]["status"] == "awaiting_input"
+    assert checkpoint["activity"]["parent_turn_id"] == checkpoint["turn_id"]
+    assert "sdk-child-checkpoint" not in response.text
+    assert next(item for item in history if item["id"] == checkpoint["activity_id"]) == checkpoint["activity"]
 
 
 def test_workspace_chat_stream_exposes_bounded_provider_reasoning_only_when_requested(client):
@@ -1327,7 +1162,7 @@ def test_workspace_chat_stream_exposes_bounded_provider_reasoning_only_when_requ
         agent_service.return_value.stream_run = agy_stream
         response = client.post(
             f"/api/workspace/{workspace_id}/chat/stream",
-            json={
+            json={"client_message_id": "root-client-message",
                 "message": "Pesquise",
                 "conversation_id": conversation_id,
                 "show_reasoning": True,
@@ -1392,7 +1227,7 @@ def test_workspace_chat_stream_preserves_thinking_steps_around_a_tool(client, wi
 
     with patch("app.services.maestro_agent.MaestroAgentService") as agent_service:
         agent_service.return_value.stream_run = agy_stream
-        response = client.post(f"/api/workspace/{workspace_id}/chat/stream", json={
+        response = client.post(f"/api/workspace/{workspace_id}/chat/stream", json={"client_message_id": "root-client-message",
             "message": "Pesquise", "conversation_id": conversation_id, "show_reasoning": True,
         })
 
@@ -1412,18 +1247,31 @@ def test_workspace_chat_stream_preserves_thinking_steps_around_a_tool(client, wi
     assert frames[0]["sequence"] < frames[2]["sequence"] < frames[3]["sequence"]
     assert "PRIVATE" not in response.text and "private-call" not in response.text
 
+    assert [(frame["activity"]["event_type"], frame["activity"]["status"],
+             frame["activity"]["summary"], frame["activity"]["sequence"])
+            for frame in frames] == [
+        ("reasoning", "progress", "O agente atualizou o raciocínio.", 0),
+        ("reasoning", "progress", "O agente atualizou o raciocínio.", 0),
+        ("tool", "started", "listar_candidatos em execução.", 1),
+        ("reasoning", "progress", "O agente atualizou o raciocínio.", 2),
+        ("reasoning", "progress", "O agente atualizou o raciocínio.", 2),
+    ]
+
     activity = client.get(f"/api/workspace/{workspace_id}/activity", params={
         "conversation_id": conversation_id,
     }).json()["activity"]
     segments = [item for item in activity if item["event_type"] in {"reasoning", "tool"}]
     assert [item["event_type"] for item in segments] == ["reasoning", "tool", "reasoning"]
     assert [item["id"] for item in segments] == [frames[index]["activity_id"] for index in (0, 2, 3)]
+    by_id = {item["id"]: item for item in activity}
+    for frame in frames:
+        assert frame["activity"] == by_id[frame["activity_id"]]
     assert all("step_id" not in item for item in activity)
     assert "agy:sdk-main:" not in json.dumps(activity)
     assert "Texto A" not in json.dumps(activity) and "Texto B" not in json.dumps(activity)
     history = client.get(f"/api/workspace/{workspace_id}/conversations/{conversation_id}/chat").json()
     assert history["messages"][-1]["content"] == "Resposta final"
-    assert history["messages"][-1]["reasoning"] is None
+    assert "reasoning" not in history["messages"][-1]
 
 
 def test_workspace_chat_stream_persists_reasoning_once_while_streaming_every_delta(
@@ -1470,7 +1318,7 @@ def test_workspace_chat_stream_persists_reasoning_once_while_streaming_every_del
         agent_service.return_value.stream_run = agy_stream
         response = client.post(
             f"/api/workspace/{workspace_id}/chat/stream",
-            json={
+            json={"client_message_id": "root-client-message",
                 "message": "Pesquise",
                 "conversation_id": conversation_id,
                 "show_reasoning": True,
@@ -1492,30 +1340,6 @@ def test_workspace_chat_stream_persists_reasoning_once_while_streaming_every_del
     assert not any(fragment in json.dumps(reasoning_rows, ensure_ascii=False) for fragment in fragments)
 
 
-def test_workspace_chat_rejects_a_concurrent_default_conversation(client, db_session):
-    workspace_id = client.post("/api/workspace", json={
-        "descricao_necessidade": "Aquisição de Camisetas",
-        "criterios": {"objeto": "camisetas"},
-        "max_pncp_results": 10,
-    }).json()["id"]
-    conversation = WorkspaceCoreService().ensure_default_conversation(db_session, workspace_id)
-    db_session.commit()
-    db_session.add(WorkspaceConversationLease(
-        workspace_id=workspace_id,
-        conversation_id=conversation.id,
-        lease_token="other-turn",
-        acquired_at=datetime.now(timezone.utc),
-        expires_at=datetime.now(timezone.utc) + timedelta(minutes=5),
-    ))
-    db_session.commit()
-
-    response = client.post(
-        f"/api/workspace/{workspace_id}/chat",
-        json={"message": "Pesquise"},
-    )
-
-    assert response.status_code == 409
-    assert response.json() == {"detail": "Já existe um turno ativo nesta conversa."}
 
 
 def test_workspace_chat_stream_rejects_a_concurrent_default_conversation(client, db_session):
@@ -1524,7 +1348,7 @@ def test_workspace_chat_stream_rejects_a_concurrent_default_conversation(client,
         "criterios": {"objeto": "camisetas"},
         "max_pncp_results": 10,
     }).json()["id"]
-    conversation = WorkspaceCoreService().ensure_default_conversation(db_session, workspace_id)
+    conversation = WorkspaceCoreService().ensure_initial_conversation(db_session, workspace_id)
     db_session.commit()
     db_session.add(WorkspaceConversationLease(
         workspace_id=workspace_id,
@@ -1537,7 +1361,7 @@ def test_workspace_chat_stream_rejects_a_concurrent_default_conversation(client,
 
     response = client.post(
         f"/api/workspace/{workspace_id}/chat/stream",
-        json={"message": "Esta mensagem é concorrente."},
+        json={"conversation_id": _public_conversation(client, workspace_id), "client_message_id": "root-client-message", "message": "Esta mensagem é concorrente."},
     )
 
     assert response.status_code == 409
@@ -1550,7 +1374,7 @@ def test_workspace_chat_does_not_reclaim_terminal_turn_lease_before_release(clie
         "criterios": {"objeto": "camisetas"},
         "max_pncp_results": 10,
     }).json()["id"]
-    conversation = WorkspaceCoreService().ensure_default_conversation(db_session, workspace_id)
+    conversation = WorkspaceCoreService().ensure_initial_conversation(db_session, workspace_id)
     terminal_turn = WorkspaceTurn(
         id="terminal-turn-awaiting-lease-release",
         workspace_id=workspace_id,
@@ -1575,8 +1399,8 @@ def test_workspace_chat_does_not_reclaim_terminal_turn_lease_before_release(clie
     with patch("app.services.maestro_agent.MaestroAgentService") as agent_service:
         agent_service.return_value.stream_run = agy_stream
         response = client.post(
-            f"/api/workspace/{workspace_id}/chat",
-            json={"message": "Continue no turno sucessor."},
+            f"/api/workspace/{workspace_id}/chat/stream",
+            json={"conversation_id": _public_conversation(client, workspace_id), "client_message_id": "root-client-message", "message": "Continue no turno sucessor."},
         )
 
     assert response.status_code == 409
@@ -1614,12 +1438,12 @@ def test_workspace_chat_allows_a_different_conversation_while_first_is_active(cl
         with patch("app.services.maestro_agent.MaestroAgentService") as agent_service:
             agent_service.return_value.stream_run = agy_stream
             response = client.post(
-                f"/api/workspace/{workspace_id}/chat",
-                json={"message": "Execute B", "conversation_id": second["id"]},
+                f"/api/workspace/{workspace_id}/chat/stream",
+                json={"client_message_id": "root-client-message", "message": "Execute B", "conversation_id": second["id"]},
             )
 
         assert response.status_code == 200
-        assert response.json() == {"response": "B concluída"}
+        assert '"text": "B concluída"' in response.text
         assert db_session.query(WorkspaceTurn).filter_by(
             workspace_id=workspace_id,
             conversation_id=first.id,
@@ -1653,8 +1477,8 @@ def test_workspace_chat_releases_its_lease_after_completion(client, db_session):
     with patch("app.services.maestro_agent.MaestroAgentService") as agent_service:
         agent_service.return_value.stream_run = agy_stream
         response = client.post(
-            f"/api/workspace/{workspace_id}/chat",
-            json={"message": "Pesquise"},
+            f"/api/workspace/{workspace_id}/chat/stream",
+            json={"conversation_id": _public_conversation(client, workspace_id), "client_message_id": "root-client-message", "message": "Pesquise"},
         )
 
     assert response.status_code == 200
@@ -1665,51 +1489,9 @@ def test_workspace_chat_releases_its_lease_after_completion(client, db_session):
     assert turn.execution_ready_at is not None
 
 
-@pytest.mark.parametrize("endpoint", ["chat", "agent-task"])
-def test_workspace_non_sse_keeps_lease_until_durable_turn_finalization(
-    client, db_session, endpoint
-):
-    workspace_id = client.post("/api/workspace", json={
-        "descricao_necessidade": "Aquisição de Camisetas",
-        "criterios": {"objeto": "camisetas"},
-        "max_pncp_results": 10,
-    }).json()["id"]
-    sessions = sessionmaker(bind=db_session.get_bind())
-    core = WorkspaceCoreService()
-    competing_acquisitions = []
-    original_finish = TurnActivityService.finish_turn
-
-    def finish_with_competing_acquisition(activity, ws_id, turn_id, **kwargs):
-        with sessions() as competing_db:
-            acquired = core.acquire_conversation_lease(
-                competing_db, ws_id, "competing-owner", kwargs["conversation_id"]
-            )
-            competing_acquisitions.append(acquired)
-            if acquired:
-                core.release_conversation_lease(
-                    competing_db, ws_id, "competing-owner", kwargs["conversation_id"]
-                )
-        return original_finish(activity, ws_id, turn_id, **kwargs)
-
-    async def agy_stream(_context, *, db, execution_context=None):
-        yield AgentEvent(AgentEventType.MESSAGE, {"text": "ok"})
-
-    with patch("app.services.maestro_agent.MaestroAgentService") as agent_service, patch.object(
-        TurnActivityService, "finish_turn", finish_with_competing_acquisition
-    ):
-        agent_service.return_value.stream_run = agy_stream
-        payload = {"message": "Pesquise"} if endpoint == "chat" else {"instruction": "Pesquise"}
-        response = client.post(f"/api/workspace/{workspace_id}/{endpoint}", json=payload)
-
-    assert response.status_code == 200
-    assert competing_acquisitions == [False]
-    turn = db_session.query(WorkspaceTurn).filter_by(workspace_id=workspace_id).one()
-    assert turn.execution_ready_at is not None
-    assert core.acquire_conversation_lease(db_session, workspace_id, "next-owner")
-    core.release_conversation_lease(db_session, workspace_id, "next-owner")
 
 
-def test_agent_task_provider_exception_is_finalized_as_failed_and_releases_readiness(
+def test_stream_provider_exception_is_finalized_as_failed_and_releases_readiness(
     client, db_session
 ):
     workspace_id = client.post("/api/workspace", json={
@@ -1726,8 +1508,8 @@ def test_agent_task_provider_exception_is_finalized_as_failed_and_releases_readi
         agent_service.return_value.stream_run = agy_stream
         with pytest.raises(RuntimeError, match="provider stream failed"):
             client.post(
-                f"/api/workspace/{workspace_id}/agent-task",
-                json={"instruction": "Pesquise"},
+                f"/api/workspace/{workspace_id}/chat/stream",
+                json={"conversation_id": _public_conversation(client, workspace_id), "client_message_id": "root-client-message", "message": "Pesquise"},
             )
 
     turn = db_session.query(WorkspaceTurn).filter_by(workspace_id=workspace_id).one()
@@ -1744,10 +1526,9 @@ def test_workspace_chat_surfaces_missing_sdk_state_and_releases_lease(client, db
         "criterios": {"objeto": "camisetas"},
         "max_pncp_results": 10,
     }).json()["id"]
-    client.put(
-        f"/api/workspace/{workspace_id}/chat",
-        json={"sdk_conversation_id": "f" * 32, "messages": []},
-    )
+    conversation_id = _public_conversation(client, workspace_id)
+    db_session.query(WorkspaceConversation).filter_by(id=conversation_id).one().sdk_conversation_id = "f" * 32
+    db_session.commit()
 
     async def agy_stream(_context, *, db, execution_context=None):
         yield AgentEvent(AgentEventType.ERROR, {"mensagem": "Sessão AGY não encontrada."})
@@ -1755,12 +1536,14 @@ def test_workspace_chat_surfaces_missing_sdk_state_and_releases_lease(client, db
     with patch("app.services.maestro_agent.MaestroAgentService") as agent_service:
         agent_service.return_value.stream_run = agy_stream
         response = client.post(
-            f"/api/workspace/{workspace_id}/chat",
-            json={"message": "Retome"},
+            f"/api/workspace/{workspace_id}/chat/stream",
+            json={"conversation_id": _public_conversation(client, workspace_id), "client_message_id": "root-client-message", "message": "Retome"},
         )
 
-    assert response.status_code == 502
-    assert response.json() == {"detail": "Sessão AGY não encontrada."}
+    assert response.status_code == 200
+    assert "event: error" in response.text
+    assert "A execução encontrou um erro." in response.text
+    assert "Sessão AGY não encontrada." not in response.text
     assert (
         db_session.query(WorkspaceTurn)
         .filter_by(workspace_id=workspace_id)
@@ -1776,42 +1559,8 @@ def test_workspace_chat_surfaces_missing_sdk_state_and_releases_lease(client, db
     ).one_or_none() is None
 
 
-def test_workspace_chat_rejects_an_invalid_saved_agent_conversation(client, db_session):
-    workspace_id = client.post("/api/workspace", json={
-        "descricao_necessidade": "Aquisição de Camisetas",
-        "criterios": {"objeto": "camisetas"},
-        "max_pncp_results": 10,
-    }).json()["id"]
-    # Simulate an ID written by the legacy backend directly in durable storage.
-    # New writes are rejected by the request validator below.
-    db_session.query(Workspace).filter_by(id=workspace_id).one().sdk_conversation_id = "legacy-id"
-    db_session.commit()
-
-    response = client.post(
-        f"/api/workspace/{workspace_id}/chat",
-        json={"message": "Pesquise"},
-    )
-
-    assert response.status_code == 409
-    assert response.json() == {
-        "detail": "A conversa salva do agente é inválida e não pode ser retomada."
-    }
 
 
-def test_workspace_chat_does_not_persist_an_id_outside_the_sdk_contract(client, db_session):
-    workspace_id = client.post("/api/workspace", json={
-        "descricao_necessidade": "Aquisição de Camisetas",
-        "criterios": {"objeto": "camisetas"},
-        "max_pncp_results": 10,
-    }).json()["id"]
-
-    response = client.put(
-        f"/api/workspace/{workspace_id}/chat",
-        json={"sdk_conversation_id": "x" * 31 + "_", "messages": []},
-    )
-
-    assert response.status_code == 422
-    assert db_session.query(Workspace).filter_by(id=workspace_id).one().sdk_conversation_id is None
 
 
 def test_workspace_chat_stream_rejects_an_invalid_saved_agent_conversation(client, db_session):
@@ -1820,12 +1569,12 @@ def test_workspace_chat_stream_rejects_an_invalid_saved_agent_conversation(clien
         "criterios": {"objeto": "camisetas"},
         "max_pncp_results": 10,
     }).json()["id"]
-    db_session.query(Workspace).filter_by(id=workspace_id).one().sdk_conversation_id = "legacy-id"
+    db_session.query(WorkspaceConversation).filter_by(id=_public_conversation(client, workspace_id)).one().sdk_conversation_id = "legacy-id"
     db_session.commit()
 
     response = client.post(
         f"/api/workspace/{workspace_id}/chat/stream",
-        json={"message": "Pesquise"},
+        json={"conversation_id": _public_conversation(client, workspace_id), "client_message_id": "root-client-message", "message": "Pesquise"},
     )
 
     assert response.status_code == 409
@@ -1840,7 +1589,7 @@ def test_turn_cancel_endpoint_invokes_live_control(client, db_session):
         "criterios": {"objeto": "camisetas"},
         "max_pncp_results": 10,
     }).json()["id"]
-    client.get(f"/api/workspace/{workspace_id}/chat")
+    client.get(f"/api/workspace/{workspace_id}/conversations")
     conversation = db_session.query(WorkspaceConversation).filter_by(
         workspace_id=workspace_id
     ).one()
@@ -1873,7 +1622,7 @@ async def test_stream_readiness_waits_for_consumer_finalization_and_lease_releas
         "criterios": {"objeto": "camisetas"},
         "max_pncp_results": 10,
     }).json()["id"]
-    conversation = WorkspaceCoreService().ensure_default_conversation(db_session, workspace_id)
+    conversation = WorkspaceCoreService().ensure_initial_conversation(db_session, workspace_id)
     db_session.commit()
     cases = ConversationCases(
         WorkspaceCoreService(),
@@ -1955,7 +1704,7 @@ async def test_stream_readiness_waits_for_consumer_finalization_and_lease_releas
             conversation_id=conversation.id,
         ).one_or_none() is None
     activity_response = client.get(
-        f"/api/workspace/{workspace_id}/activity?turn_id={lease.token}"
+        f"/api/workspace/{workspace_id}/activity?turn_id={lease.token}&conversation_id={conversation.id}"
     )
     assert activity_response.status_code == 200
     public_turn = activity_response.json()["turns"][0]
@@ -1992,7 +1741,7 @@ def test_turn_input_endpoint_explains_process_restart_limitation(client, db_sess
         "criterios": {"objeto": "camisetas"},
         "max_pncp_results": 10,
     }).json()["id"]
-    client.get(f"/api/workspace/{workspace_id}/chat")
+    client.get(f"/api/workspace/{workspace_id}/conversations")
     conversation = db_session.query(WorkspaceConversation).filter_by(
         workspace_id=workspace_id
     ).one()
@@ -2021,7 +1770,7 @@ def test_turn_input_endpoint_answers_the_live_generic_interaction(client, db_ses
         "criterios": {"objeto": "camisetas"},
         "max_pncp_results": 10,
     }).json()["id"]
-    client.get(f"/api/workspace/{workspace_id}/chat")
+    client.get(f"/api/workspace/{workspace_id}/conversations")
     conversation = db_session.query(WorkspaceConversation).filter_by(
         workspace_id=workspace_id
     ).one()
@@ -2061,7 +1810,7 @@ def test_legacy_turn_steering_endpoint_is_retired_without_queue_or_turn_side_eff
         "criterios": {"objeto": "camisetas"},
         "max_pncp_results": 10,
     }).json()["id"]
-    client.get(f"/api/workspace/{workspace_id}/chat")
+    client.get(f"/api/workspace/{workspace_id}/conversations")
     conversation = db_session.query(WorkspaceConversation).filter_by(
         workspace_id=workspace_id
     ).one()
@@ -2084,8 +1833,7 @@ def test_legacy_turn_steering_endpoint_is_retired_without_queue_or_turn_side_eff
         },
     )
 
-    assert response.status_code == 410
-    assert "fila da conversa" in response.json()["detail"]
+    assert response.status_code == 404
     assert db_session.query(WorkspaceTurn).filter_by(
         workspace_id=workspace_id,
         conversation_id=conversation.id,
@@ -2096,3 +1844,63 @@ def test_legacy_turn_steering_endpoint_is_retired_without_queue_or_turn_side_eff
     ).all()
     assert len(leases) == 1
     assert leases[0].lease_token == turn_id
+
+def test_workspace_get_omits_stored_reasoning_preserving_child_activity(client, db_session):
+    """A pre-server-owned assistant row is still readable alongside child activity."""
+    workspace_id = client.post("/api/workspace", json={
+        "descricao_necessidade": "Atividade legada",
+        "criterios": {"objeto": "atividade"},
+        "max_pncp_results": 10,
+    }).json()["id"]
+
+    async def agy_stream(_context, *, db, execution_context=None):
+        yield AgentEvent(AgentEventType.MESSAGE, {
+            "text": "Resposta legada", "trajectory_id": "sdk-main", "trajectory_kind": "main",
+        })
+        yield AgentEvent(AgentEventType.THOUGHT, {
+            "text": "Raciocínio da filha", "trajectory_id": "sdk-child",
+            "trajectory_kind": "child", "parent_trajectory_id": "sdk-main",
+        })
+        yield AgentEvent(AgentEventType.THOUGHT, {
+            "text": "Raciocínio da raiz", "trajectory_id": "sdk-main", "trajectory_kind": "main",
+        })
+
+    with patch("app.services.maestro_agent.MaestroAgentService") as agent_service:
+        agent_service.return_value.stream_run = agy_stream
+        response = client.post(f"/api/workspace/{workspace_id}/chat/stream", json={"conversation_id": _public_conversation(client, workspace_id), "client_message_id": "root-client-message", "message": "Pesquise"})
+    assert response.status_code == 200
+    # Historical writer (before f6ff3a1) saved both turn_id and reasoning on WorkspaceChat.
+    # Model that retained row in the test database; today's writer does not save thoughts.
+    row = db_session.query(WorkspaceChat).filter_by(workspace_id=workspace_id, role="assistant").one()
+    row.reasoning = "Comparei os critérios."
+    db_session.commit()
+    chat = client.get(f"/api/workspace/{workspace_id}/conversations/{_public_conversation(client, workspace_id)}/chat").json()
+    timeline = client.get(f"/api/workspace/{workspace_id}/activity", params={"conversation_id": _public_conversation(client, workspace_id)}).json()
+    assistant = next(message for message in chat["messages"] if message["role"] == "assistant")
+    child, root = [item for item in timeline["activity"] if item["event_type"] == "reasoning"]
+    assert "reasoning" not in assistant
+    assert child["trajectory_kind"] == "child"
+    assert child["trajectory_attribution"] == "verified"
+    assert child["parent_turn_id"] == root["turn_id"] == assistant["turn_id"]
+    assert child["turn_id"] != root["turn_id"]
+    assert child["summary"] == root["summary"] == "O agente atualizou o raciocínio."
+    assert "step_id" not in child and "step_id" not in root
+
+
+def test_public_conversation_contract_requires_real_ids(client):
+    workspace_id = client.post("/api/workspace", json={"descricao_necessidade": "Objeto", "criterios": {"objeto": "objeto"}, "max_pncp_results": 10}).json()["id"]
+    base = f"/api/workspace/{workspace_id}"
+    conversation_id = _public_conversation(client, workspace_id)
+    assert conversation_id != "default"
+    assert client.get(f"{base}/activity").status_code == 422
+    assert client.get(f"{base}/activity", params={"conversation_id": "default"}).status_code == 404
+    assert client.get(f"{base}/conversations/default/chat").status_code == 404
+    assert client.post(f"{base}/chat/stream", json={"message": "x", "conversation_id": conversation_id}).status_code == 422
+    assert client.post(f"{base}/chat/stream", json={"message": "x", "client_message_id": "x"}).status_code == 422
+    assert client.post(f"{base}/chat/stream", json={"message": "x", "client_message_id": "x", "conversation_id": "default"}).status_code == 404
+    assert client.get(f"{base}/chat").status_code == 404
+    assert client.post(f"{base}/chat", json={}).status_code == 404
+    assert client.post(f"{base}/agent-task", json={}).status_code == 404
+    assert client.put(f"{base}/conversations/{conversation_id}/chat", json={}).status_code == 405
+    history = client.get(f"{base}/conversations/{conversation_id}/chat").json()
+    assert history == {"conversation_id": conversation_id, "messages": []}

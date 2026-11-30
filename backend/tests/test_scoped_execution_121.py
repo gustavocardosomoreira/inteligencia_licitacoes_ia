@@ -23,6 +23,7 @@ from app.workspace_core import (
     AuthorizationDenied,
     ExecutionContext,
     ExecutionOrigin,
+    WorkspaceCoreService,
 )
 
 
@@ -73,8 +74,7 @@ def database(tmp_path):
 @pytest.mark.parametrize(
     ("method", "path", "payload"),
     [
-        ("POST", "/api/workspace/ws-121-deny/chat", {"message": "pesquise"}),
-        ("POST", "/api/workspace/ws-121-deny/chat/stream", {"message": "pesquise"}),
+        ("POST", "/api/workspace/ws-121-deny/chat/stream", {"message": "pesquise", "conversation_id": "conversation-121-deny", "client_message_id": "message-121"}),
         ("POST", "/api/workspace/ws-121-deny/turns/missing/cancel", {}),
         (
             "POST",
@@ -86,7 +86,7 @@ def database(tmp_path):
             "/api/workspace/ws-121-deny/turns/missing/input",
             {"checkpoint_id": "checkpoint-121", "answer": "sim"},
         ),
-        ("GET", "/api/workspace/ws-121-deny/activity", None),
+        ("GET", "/api/workspace/ws-121-deny/activity?conversation_id=conversation-121-deny", None),
     ],
 )
 def test_http_and_sse_turn_entry_deny_before_effects(database, method, path, payload):
@@ -299,6 +299,7 @@ async def test_maestro_releases_request_transaction_before_runtime_wait(database
             )
         )
         db.commit()
+        conversation_id = WorkspaceCoreService().list_conversations(db, "ws-runtime-121")[0].id
         db.query(Workspace).filter_by(id="ws-runtime-121").one()
         assert db.in_transaction()
 
@@ -323,6 +324,7 @@ async def test_maestro_releases_request_transaction_before_runtime_wait(database
             criterios={},
             maestro_instructions="",
             user_message="pesquise",
+            metadata={"conversation_id": conversation_id},
         )
         events = [
             event

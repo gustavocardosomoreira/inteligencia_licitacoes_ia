@@ -29,7 +29,6 @@ export function MaestroConversationSurface({
   onLoadMoreActivity,
   showThinking,
   isRunning,
-  activeStreamTurnId,
   analysisStatus,
   analysisMessage,
   sendError,
@@ -79,7 +78,6 @@ export function MaestroConversationSurface({
       onLoadMoreActivity={onLoadMoreActivity}
       showThinking={showThinking}
       isRunning={isRunning}
-      activeStreamTurnId={activeStreamTurnId}
       onInspectSubagent={onInspectSubagent}
     >
       {analysisStatus === 'erro' && analysisMessage && (
@@ -110,6 +108,7 @@ export function MaestroConversationSurface({
             <span>Decisão Pendente (HITL)</span>
           </div>
           <button
+            disabled={!onOpenCheckpoint}
             onClick={onOpenCheckpoint}
             className="codex-pill-btn interactive-btn"
             style={{ padding: '8px 14px', minHeight: '36px', fontSize: '11px', backgroundColor: '#eab308', color: '#000', fontWeight: '700', border: 'none' }}

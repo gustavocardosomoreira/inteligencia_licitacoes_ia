@@ -2,12 +2,6 @@ import React, { useRef, useState } from 'react';
 import { HelpCircle, X } from 'lucide-react';
 import { useDialogFocusTrap } from '../hooks/useDialogFocusTrap';
 
-const DEFAULT_OPTIONS = [
-  { id: 'expandir', label: 'Aceitar Parciais (50%+)', desc: 'Inclui itens análogos na amostragem legal do Art. 23' },
-  { id: 'apenas_100', label: 'Manter Apenas MATCH 100%', desc: 'Descarta parciais e restringe a candidatos idênticos' },
-  { id: 'redirecionar', label: 'Redirecionar Foco da Pesquisa', desc: 'Especificar critérios ou filtros adicionais por texto livre' },
-];
-
 // Reduced Option List composition (assistant-ui Elements): option rows and a
 // separate confirmation. Native radios preserve staged single-choice HITL;
 // the catalog's immediate single-pick commit would change this protocol.
@@ -26,28 +20,26 @@ function OptionList({ options, value, onChange }) {
 }
 
 function CheckpointChoice({ checkpoint, onClose, onAction }) {
-  const options = Array.isArray(checkpoint?.opcoes) && checkpoint.opcoes.length
-    ? checkpoint.opcoes.map((option, index) => typeof option === 'string'
-      ? { id: option, label: option }
-      : { ...option, id: option?.id || option?.value || `option-${index}`,
-          label: option?.label || option?.text || option?.value || option?.id || `Opção ${index + 1}` })
-    : DEFAULT_OPTIONS;
-  const [selected, setSelected] = useState(options[0]?.id || 'expandir');
+  const options = (checkpoint.opcoes || []).map((option) => typeof option === 'string'
+    ? { id: option, label: option }
+    : { ...option, id: option.id || option.value, label: option.label || option.value || option.id })
+    .filter((option) => option.id && option.label);
+  const [selected, setSelected] = useState(options[0]?.id || '');
   const [customText, setCustomText] = useState('');
   return (
     <>
       <div className="maestro-decision-body">
-        <p>{checkpoint?.mensagem || checkpoint?.pergunta || checkpoint?.question || 'Há dúvidas de compatibilidade em itens parciais para fechar o quórum legal. Como deseja prosseguir?'}</p>
+        <p>{checkpoint.pergunta}</p>
         <OptionList options={options} value={selected} onChange={setSelected} />
-        {selected === 'redirecionar' && (
+        {
           <input className="maestro-decision-custom" type="text" aria-label="Critérios adicionais"
             placeholder="Ex: Priorize modelos 4x4 ou editais da região Sul..."
-            value={customText} onChange={(event) => setCustomText(event.target.value)} autoFocus />
-        )}
+            value={customText} onChange={(event) => setCustomText(event.target.value)} />
+        }
       </div>
       <div className="maestro-decision-footer">
         <button onClick={onClose} className="codex-pill-btn codex-pill-btn-secondary interactive-btn">Pular</button>
-        <button onClick={() => onAction(selected, selected === 'apenas_100' ? 'ALTO' : null, customText, checkpoint)}
+        <button disabled={!selected && !customText.trim()} onClick={() => onAction(selected, customText, checkpoint)}
           className="codex-pill-btn interactive-btn maestro-decision-confirm">Confirmar Decisão</button>
       </div>
     </>
@@ -56,11 +48,11 @@ function CheckpointChoice({ checkpoint, onClose, onAction }) {
 
 export function MaestroCheckpointDialog({ isOpen, checkpointData, onClose, onAction }) {
   const renderedCheckpointRef = useRef(null);
-  if (checkpointData) renderedCheckpointRef.current = checkpointData;
-  else if (!isOpen) renderedCheckpointRef.current = null;
-  const checkpoint = checkpointData || renderedCheckpointRef.current;
+  if (!isOpen) renderedCheckpointRef.current = null;
+  else if (!renderedCheckpointRef.current && checkpointData) renderedCheckpointRef.current = checkpointData;
+  const checkpoint = renderedCheckpointRef.current;
   const dialogRef = useDialogFocusTrap(isOpen, onClose);
-  if (!isOpen) return null;
+  if (!isOpen || !checkpoint) return null;
   return (
     <div data-testid="agy-question-modal-overlay" className="maestro-question-overlay">
       <div ref={dialogRef} className="maestro-question-dialog" role="dialog" aria-modal="true"
@@ -70,7 +62,7 @@ export function MaestroCheckpointDialog({ isOpen, checkpointData, onClose, onAct
           <span id="maestro-question-title">AGY 2.0 • Decisão do Usuário (HITL)</span>
           <button onClick={onClose} className="interactive-btn" aria-label="Fechar modal de decisão"><X size={16} /></button>
         </div>
-        <CheckpointChoice key={checkpoint?.checkpoint_id || 'default'} checkpoint={checkpoint} onClose={onClose} onAction={onAction} />
+        <CheckpointChoice key={checkpoint.checkpoint_id} checkpoint={checkpoint} onClose={onClose} onAction={onAction} />
       </div>
     </div>
   );

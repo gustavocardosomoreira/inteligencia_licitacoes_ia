@@ -285,7 +285,6 @@ def test_cross_workspace_children_are_rejected_by_scoped_cases(db_session):
         first_context,
         first.id,
         conversation.id,
-        create_default=False,
     ) is None
 
     cohort = cohorts.create(
@@ -322,7 +321,7 @@ def test_conversation_deletion_preserves_workspace_referential_and_research_outp
         [501],
         referential_revision="rev-1",
     )
-    default = conversations.get(db_session, context, workspace.id)
+    default = conversations.list(db_session, context, workspace.id)[0]
     other = conversations.create(db_session, context, workspace.id, "Outra")
 
     result = conversations.delete(db_session, context, workspace.id, other.id)

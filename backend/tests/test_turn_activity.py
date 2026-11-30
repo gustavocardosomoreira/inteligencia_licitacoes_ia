@@ -1,3 +1,4 @@
+from app.workspace_core import WorkspaceCoreService
 import json
 from datetime import datetime, timedelta, timezone
 
@@ -289,7 +290,7 @@ def test_repeated_same_tool_calls_keep_distinct_safe_activity_rows(db_session):
     db_session.commit()
 
     service = TurnActivityService(db_session)
-    turn_id = service.start_turn("repeated-tool-workspace")
+    turn_id = service.start_turn("repeated-tool-workspace", conversation_id=WorkspaceCoreService().list_conversations(db_session, "repeated-tool-workspace")[0].id)
 
     for call_id in ("provider-call-one", "provider-call-two"):
         service.record_event(
@@ -374,7 +375,7 @@ def test_checkpoint_activity_keeps_safe_resume_handle_and_options(db_session):
     db_session.add(workspace)
     db_session.commit()
     service = TurnActivityService(db_session)
-    turn_id = service.start_turn("checkpoint-activity-workspace")
+    turn_id = service.start_turn("checkpoint-activity-workspace", conversation_id=WorkspaceCoreService().list_conversations(db_session, "checkpoint-activity-workspace")[0].id)
 
     row = service.record_event(
         "checkpoint-activity-workspace",
@@ -408,7 +409,7 @@ def test_distinct_checkpoints_in_one_turn_keep_distinct_ordered_activity_rows(db
     db_session.add(workspace)
     db_session.commit()
     service = TurnActivityService(db_session)
-    turn_id = service.start_turn("multi-checkpoint-workspace")
+    turn_id = service.start_turn("multi-checkpoint-workspace", conversation_id=WorkspaceCoreService().list_conversations(db_session, "multi-checkpoint-workspace")[0].id)
 
     for checkpoint_id, question in (
         ("input-priority", "Qual prioridade?"),
@@ -474,7 +475,7 @@ def test_activity_service_assigns_ordered_turn_events_and_safe_metadata(db_sessi
     db_session.commit()
 
     service = TurnActivityService(db_session)
-    turn_id = service.start_turn("activity-workspace", conversation_id="c" * 32)
+    turn_id = service.start_turn("activity-workspace", conversation_id=WorkspaceCoreService().list_conversations(db_session, "activity-workspace")[0].id)
     service.record_event(
         "activity-workspace",
         turn_id,
@@ -528,8 +529,8 @@ def test_activity_rows_are_scoped_by_workspace_and_turn(db_session):
         )
     db_session.commit()
     service = TurnActivityService(db_session)
-    turn_a = service.start_turn("activity-a")
-    turn_b = service.start_turn("activity-b")
+    turn_a = service.start_turn("activity-a", conversation_id=WorkspaceCoreService().list_conversations(db_session, "activity-a")[0].id)
+    turn_b = service.start_turn("activity-b", conversation_id=WorkspaceCoreService().list_conversations(db_session, "activity-b")[0].id)
     service.record_event("activity-a", turn_a, AgentEvent(AgentEventType.MESSAGE, {"text": "A"}))
     service.record_event("activity-b", turn_b, AgentEvent(AgentEventType.MESSAGE, {"text": "B"}))
 

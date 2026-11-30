@@ -999,7 +999,20 @@ async def test_product_eval_executes_human_maestro_strategy_flow_and_scores_cano
         idempotency_key="steering-product-151",
         investigation_id=focused.id,
     )
-    applied = steering_service.mark_applied([steering.id])
+    successor = WorkspaceTurn(
+        id="turn-steering-successor-151",
+        workspace_id=workspace_id,
+        conversation_id=steering_conversation.id,
+        outcome_status="running",
+    )
+    db.add(successor)
+    db.commit()
+    steering_service.bind_root_message(
+        workspace_id, steering_conversation.id, successor.id,
+        content= "Priorize prazo de entrega e assistência no Rio.",
+        client_message_id="steering-product-151",
+    )
+    db.refresh(steering)
 
     wide = cases.start(
         db,
@@ -1109,7 +1122,7 @@ async def test_product_eval_executes_human_maestro_strategy_flow_and_scores_cano
         CanonicalNarrativeTrace(
             name="steering",
             steering_received=1 if steering.status in {"pending", "applied"} else 0,
-            steering_applied=len(applied),
+            steering_applied=int(steering.status == "applied"),
         ),
         CanonicalNarrativeTrace(
             name="independent_verification",

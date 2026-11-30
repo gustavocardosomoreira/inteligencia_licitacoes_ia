@@ -19,7 +19,7 @@ function RuntimeComposer(props) {
   });
   return (
     <AssistantRuntimeProvider runtime={runtime}>
-      <ChatComposer {...props} />
+      {props.visible !== false && <ChatComposer {...props} />}
     </AssistantRuntimeProvider>
   );
 }
@@ -53,20 +53,14 @@ describe('ChatComposer draft seam', () => {
     expect(input.value).toBe('');
   });
 
-  it('restores a draft retained by the shell when the composer remounts', async () => {
-    const draftRef = { current: 'continuar pesquisa' };
-
-    render(
-      <RuntimeComposer
-        handleSendMessage={vi.fn()}
-        isRunning={false}
-        analysisStatus="idle"
-        draftRef={draftRef}
-      />
-    );
-
-    await waitFor(() => expect(screen.getByPlaceholderText('Digite sua instrução para o Agente Maestro... (@ ou /)').value)
-      .toBe('continuar pesquisa'));
+  it('restores the native composer draft after the composer remounts', async () => {
+    const props = { handleSendMessage: vi.fn(), isRunning: false };
+    const view = render(<RuntimeComposer {...props} />);
+    const input = screen.getByTestId('chat-composer-input');
+    await act(async () => fireEvent.change(input, { target: { value: 'continuar pesquisa' } }));
+    view.rerender(<RuntimeComposer {...props} visible={false} />);
+    view.rerender(<RuntimeComposer {...props} />);
+    await waitFor(() => expect(screen.getByTestId('chat-composer-input').value).toBe('continuar pesquisa'));
   });
 
   it('does not rerender the shell when the user types', async () => {

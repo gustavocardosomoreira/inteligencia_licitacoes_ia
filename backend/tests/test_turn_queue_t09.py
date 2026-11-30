@@ -15,7 +15,7 @@ def _workspace_and_conversation(client, db_session):
         "criterios": {"objeto": "camisetas"},
         "max_pncp_results": 10,
     }).json()["id"]
-    client.get(f"/api/workspace/{workspace_id}/chat")
+    client.get(f"/api/workspace/{workspace_id}/conversations")
     conversation = db_session.query(WorkspaceConversation).filter_by(workspace_id=workspace_id).one()
     return workspace_id, conversation
 

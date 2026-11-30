@@ -64,7 +64,6 @@ class TurnControl:
         self._answer_future: asyncio.Future[agy_types.QuestionHookResult] | None = None
         self._answered_interactions: dict[_InteractionKey, _AnsweredInteraction] = {}
         self._last_answered_interaction_key: _InteractionKey | None = None
-        self._interaction_call_counts: dict[_InteractionKey, int] = {}
 
     @property
     def pending_input(self) -> PendingTurnInput | None:
@@ -91,18 +90,6 @@ class TurnControl:
             "selected_option_indexes": list(answered.selected_option_indexes),
             "freeform_response": answered.freeform_response,
         }
-
-    def answered_interaction_questions(self) -> list[str]:
-        """Return distinct HITL questions already answered in this live turn."""
-        return [question for question, _is_multi, _options in self._answered_interactions]
-
-    def interaction_call_count(self, question: str) -> int:
-        """Return how many real HITL calls used the given question in this turn."""
-        return sum(
-            count
-            for (candidate, _is_multi, _options), count in self._interaction_call_counts.items()
-            if candidate == question
-        )
 
     async def input_ready(self) -> dict[str, Any]:
         """Wait until AGY asks a supported user interaction."""
@@ -225,9 +212,6 @@ class TurnControl:
             question,
             bool(getattr(first, "is_multi_select", False)),
             tuple(option["label"] for option in options),
-        )
-        self._interaction_call_counts[interaction_key] = (
-            self._interaction_call_counts.get(interaction_key, 0) + 1
         )
         answered = self._answered_interactions.get(interaction_key)
         if answered is not None:

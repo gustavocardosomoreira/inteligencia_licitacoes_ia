@@ -33,7 +33,7 @@ export function WorkspacePage() {
   const isDownloadingZip = useWorkspaceStore((state) => state.isDownloadingZip);
 
   // Deep Analysis Store State & Actions
-  const analysisStatus = useWorkspaceStore((state) => state.analysisStatus);
+  const analysisStatus = useWorkspaceStore((state) => state.threads.find((thread) => thread.id === state.activeThreadId)?.analysisStatus);
   const startDeepAnalysis = useWorkspaceStore((state) => state.startDeepAnalysis);
 
   const [isPanelsCollapsed, setIsPanelsCollapsed] = useState(true);
