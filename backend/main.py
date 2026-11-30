@@ -10,6 +10,8 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.api.endpoints import router as api_router
 from app.api.hydration_endpoints import router as hydration_router
 from app.api.workspace_endpoints import router as workspace_router
+from app.api.agui_endpoints import create_product_agui_router
+from app.services.maestro_agui_runtime import MaestroAguiRuntime
 from app.api.price_evidence_endpoints import router as price_evidence_router
 from app.api.e2e_endpoints import router as e2e_router
 from app.api.entry_preparation_endpoints import router as entry_preparation_router
@@ -77,6 +79,9 @@ def startup_event():
 app.include_router(api_router)
 app.include_router(hydration_router)
 app.include_router(workspace_router)
+maestro_agui_runtime = MaestroAguiRuntime()
+app.include_router(create_product_agui_router(maestro_agui_runtime))
+app.router.add_event_handler("shutdown", maestro_agui_runtime.close)
 app.include_router(price_evidence_router)
 app.include_router(e2e_router)
 app.include_router(entry_preparation_router)

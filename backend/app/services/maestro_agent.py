@@ -158,7 +158,7 @@ try:
 except PackageNotFoundError:
     _AGY_SDK_VERSION = ""
 
-_AGY_BRIDGE_REASONING_FALLBACK_VERSIONS = frozenset({"0.1.8", "0.1.23"})
+_AGY_BRIDGE_REASONING_FALLBACK_VERSIONS = frozenset({"0.1.8", "0.1.23", "0.1.24"})
 
 
 def _requires_bridge_reasoning_fallback() -> bool:
@@ -1517,6 +1517,9 @@ class WorkspaceAgentRuntime:
                                                     continue
                                                 if event.event_type is AgentEventType.MESSAGE:
                                                     if synthesis_pending():
+                                                        if (withheld is not None
+                                                                and withheld.payload.get("step_id") != event.payload.get("step_id")):
+                                                            withheld_text = ""
                                                         withheld = event
                                                         fragment = event.payload.get("text", "")
                                                         withheld_text = (fragment if event.payload.get("delta") is False
@@ -1550,17 +1553,20 @@ class WorkspaceAgentRuntime:
                                 nonlocal response, agent, root_system_error, stop_failure
                                 recovery_agent_context = None
                                 withheld_main_text = ""
+                                withheld_main_step_id = None
 
                                 def remember_withheld_main_message(event: AgentEvent) -> None:
                                     """Keep useful root text while a required durable write is pending."""
-                                    nonlocal withheld_main_text
+                                    nonlocal withheld_main_text, withheld_main_step_id
                                     fragment = event.payload.get("text")
                                     if not isinstance(fragment, str) or not fragment:
                                         return
-                                    if event.payload.get("delta") is False:
+                                    step_id = event.payload.get("step_id")
+                                    if event.payload.get("delta") is False or step_id != withheld_main_step_id:
                                         withheld_main_text = fragment
                                     else:
                                         withheld_main_text += fragment
+                                    withheld_main_step_id = step_id
 
                                 async def publish_withheld_main_message() -> None:
                                     """Expose useful text if the turn cannot replace it with a final answer."""
