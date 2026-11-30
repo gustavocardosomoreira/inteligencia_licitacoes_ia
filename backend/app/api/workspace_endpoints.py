@@ -63,7 +63,10 @@ from app.services.turn_activity import (
     serialize_turn,
 )
 from app.services.turn_control import turn_execution_registry
-from app.services.turn_steering import TurnSteeringService, serialize_steering
+from app.services.turn_steering import (
+    TurnSteeringService,
+    serialize_queue_admission,
+)
 from app.services.workspace_trajectory import (
     event_sdk_trajectory_id,
     event_trajectory_relation,
@@ -1580,14 +1583,17 @@ class TurnInputRequest(BaseModel):
         return self.resposta if self.resposta is not None else self.freeform_response
 
 
-class TurnSteeringRequest(BaseModel):
-    """Durable user guidance addressed to an already active root turn."""
+class TurnQueueRequest(BaseModel):
+    """Durable NORMAL admission for the browser-owned assistant-ui queue."""
 
     message: str = Field(..., min_length=1, max_length=20_000)
     client_message_id: str = Field(..., min_length=1, max_length=160)
     idempotency_key: Optional[str] = Field(default=None, min_length=1, max_length=160)
+    candidate_id: Optional[int] = None
+    candidate_ids: List[int] = Field(default_factory=list, max_length=20)
+    autonomous_candidate_id: Optional[int] = None
     investigation_id: Optional[str] = Field(default=None, max_length=160)
-    checkpoint_id: Optional[str] = Field(default=None, min_length=1, max_length=200)
+    show_reasoning: bool = False
 
 
 def _workspace_turn_or_404(
@@ -1601,28 +1607,6 @@ def _workspace_turn_or_404(
     if turn is None:
         raise HTTPException(status_code=404, detail="Turn não encontrado")
     return turn
-
-
-def _promote_unapplied_steering(
-    db: Session,
-    workspace_id: str,
-    turn_id: str,
-    conversation_id: str | None,
-) -> list:
-    """Move any guidance that missed the last safe boundary to successor state."""
-    rows = TurnSteeringService(db).promote_pending(turn_id)
-    if not rows:
-        return []
-    activity = TurnActivityService(db)
-    for row in rows:
-        activity.record_steering(
-            workspace_id,
-            turn_id,
-            row.id,
-            status="successor",
-            conversation_id=conversation_id,
-        )
-    return rows
 
 
 def _restart_limited_detail() -> str:
@@ -1645,6 +1629,9 @@ async def _cancel_workspace_turn(
     control = turn_execution_registry.get(turn_id)
     if control is None:
         raise HTTPException(status_code=409, detail=_restart_limited_detail())
+    conversation_id = turn.get("conversation_id")
+    if conversation_id:
+        TurnSteeringService(db).pause_pending(conversation_id)
     await control.cancel()
     return {
         "turn_id": turn_id,
@@ -1717,125 +1704,120 @@ async def answer_workspace_turn(
         raise HTTPException(status_code=403, detail=str(exc) or "Acesso negado") from exc
 
 
-@router.post("/{workspace_id}/turns/{turn_id}/steering", summary="Orientar um turno ativo")
-async def steer_workspace_turn(
+@router.post(
+    "/{workspace_id}/conversations/{conversation_id}/queue",
+    summary="Persistir mensagem NORMAL na fila da conversa",
+)
+def enqueue_workspace_conversation_message(
     workspace_id: str,
-    turn_id: str,
-    req: TurnSteeringRequest,
+    conversation_id: str,
+    req: TurnQueueRequest,
     db: Session = Depends(get_db),
     context: ExecutionContext = Depends(get_execution_context),
-    cases: AgentTurnCases = Depends(get_agent_turn_cases),
-    investigations: InvestigationCases = Depends(get_investigation_cases),
+    conversation_cases: ConversationCases = Depends(get_conversation_cases),
 ):
     try:
-        turn = _workspace_turn_or_404(cases, db, context, workspace_id, turn_id)
-    except AuthorizationDenied as exc:
-        raise HTTPException(status_code=403, detail=str(exc) or "Acesso negado") from exc
-
-    conversation_id = turn.get("conversation_id")
-    if not conversation_id:
-        raise HTTPException(status_code=409, detail="O turno não possui conversa durável associada.")
-
-    if req.investigation_id:
-        try:
-            investigation = investigations.get(
-                db,
-                context,
-                workspace_id,
-                req.investigation_id,
-            )
-        except AuthorizationDenied as exc:
-            raise HTTPException(status_code=403, detail=str(exc) or "Acesso negado") from exc
-        except ValueError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
-        if investigation is None:
-            raise HTTPException(status_code=404, detail="Investigation não encontrada")
-
-    if req.checkpoint_id:
-        accepted = await _answer_workspace_turn(
-            workspace_id,
-            turn_id,
-            TurnInputRequest(
-                checkpoint_id=req.checkpoint_id,
-                freeform_response=req.message.strip(),
-            ),
+        conversation = conversation_cases.get(
             db,
             context,
-            cases,
-        )
-        return {
-            **accepted,
-            "delivery_mode": "hitl",
-            "checkpoint_id": req.checkpoint_id,
-        }
-
-    service = TurnSteeringService(db)
-    try:
-        steering = service.enqueue(
             workspace_id,
             conversation_id,
-            turn_id,
+            create_default=False,
+        )
+    except AuthorizationDenied as exc:
+        raise HTTPException(status_code=403, detail=str(exc) or "Acesso negado") from exc
+    if conversation is None:
+        raise HTTPException(status_code=404, detail="Conversa não encontrada")
+
+    blocking_turn = TurnActivityService(db).latest_root_turn(workspace_id, conversation_id)
+    if blocking_turn is None:
+        raise HTTPException(status_code=409, detail="A conversa ainda não possui turno para enfileirar.")
+
+    envelope = {
+        "message": req.message.strip(),
+        "candidate_ids": list(req.candidate_ids),
+    }
+    if req.candidate_id is not None:
+        envelope["candidate_id"] = req.candidate_id
+    if req.autonomous_candidate_id is not None:
+        envelope["autonomous_candidate_id"] = req.autonomous_candidate_id
+    if req.investigation_id:
+        envelope["investigation_id"] = req.investigation_id
+    if req.show_reasoning:
+        envelope["show_reasoning"] = True
+
+    try:
+        admission = TurnSteeringService(db).enqueue(
+            workspace_id,
+            conversation_id,
+            blocking_turn.id,
             content=req.message.strip(),
             client_message_id=req.client_message_id,
             idempotency_key=req.idempotency_key or req.client_message_id,
             investigation_id=req.investigation_id,
+            envelope=envelope,
         )
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return serialize_queue_admission(admission)
 
-    activity = TurnActivityService(db)
-    if steering.status == "promoted":
-        activity.record_steering(
+
+@router.get(
+    "/{workspace_id}/conversations/{conversation_id}/queue",
+    summary="Recuperar fila NORMAL durável da conversa",
+)
+def get_workspace_conversation_queue(
+    workspace_id: str,
+    conversation_id: str,
+    db: Session = Depends(get_db),
+    context: ExecutionContext = Depends(get_execution_context),
+    conversation_cases: ConversationCases = Depends(get_conversation_cases),
+):
+    try:
+        conversation = conversation_cases.get(
+            db,
+            context,
             workspace_id,
-            turn_id,
-            steering.id,
-            status="successor",
-            conversation_id=conversation_id,
+            conversation_id,
+            create_default=False,
         )
-        return serialize_steering(steering)
-    if steering.status == "applied":
-        return serialize_steering(steering)
+    except AuthorizationDenied as exc:
+        raise HTTPException(status_code=403, detail=str(exc) or "Acesso negado") from exc
+    if conversation is None:
+        raise HTTPException(status_code=404, detail="Conversa não encontrada")
 
-    activity.record_steering(
-        workspace_id,
-        turn_id,
-        steering.id,
-        status="received",
-        conversation_id=conversation_id,
+    rows = TurnSteeringService(db).list_pending_for_conversation(conversation_id)
+    blocking_turn = TurnActivityService(db).latest_root_turn(workspace_id, conversation_id)
+    return {
+        "paused": any(row.status == "paused" for row in rows),
+        "blocking_turn": serialize_turn(blocking_turn) if blocking_turn is not None else None,
+        "items": [serialize_queue_admission(row) for row in rows],
+    }
+
+
+@router.post(
+    "/{workspace_id}/turns/{turn_id}/steering",
+    summary="Endpoint legado de steering (aposentado)",
+    include_in_schema=False,
+)
+async def steer_workspace_turn(
+    workspace_id: str,
+    turn_id: str,
+    db: Session = Depends(get_db),
+    context: ExecutionContext = Depends(get_execution_context),
+    cases: AgentTurnCases = Depends(get_agent_turn_cases),
+):
+    try:
+        _workspace_turn_or_404(cases, db, context, workspace_id, turn_id)
+    except AuthorizationDenied as exc:
+        raise HTTPException(status_code=403, detail=str(exc) or "Acesso negado") from exc
+    raise HTTPException(
+        status_code=410,
+        detail=(
+            "Steering de turno ativo foi aposentado. "
+            "Mensagens NORMAL usam a fila da conversa e respostas HITL usam /input."
+        ),
     )
-    control = turn_execution_registry.get(turn_id)
-    if control is None:
-        service.promote_pending(turn_id)
-        steering = next(
-            row for row in service.list_for_turn(turn_id) if row.id == steering.id
-        )
-        activity.record_steering(
-            workspace_id,
-            turn_id,
-            steering.id,
-            status="successor",
-            conversation_id=conversation_id,
-        )
-        return serialize_steering(steering)
-
-    queued = await control.queue_steering(
-        steering.id,
-        steering.sequence,
-        req.message.strip(),
-    )
-    if not queued and control.steering_closed:
-        service.promote_pending(turn_id, steering_ids=[steering.id])
-        steering = next(
-            row for row in service.list_for_turn(turn_id) if row.id == steering.id
-        )
-        activity.record_steering(
-            workspace_id,
-            turn_id,
-            steering.id,
-            status="successor",
-            conversation_id=conversation_id,
-        )
-    return serialize_steering(steering)
 
 
 # Short aliases keep the generic turn controls usable by older clients.
@@ -2015,12 +1997,6 @@ async def run_agent_task(
                         status=turn_status,
                         conversation_id=conversation_id,
                     )
-                    _promote_unapplied_steering(
-                        activity_db,
-                        workspace_id,
-                        turn_id,
-                        conversation_id,
-                    )
                 finalization_succeeded = True
             finally:
                 try:
@@ -2177,12 +2153,6 @@ def _finalize_workspace_chat_turn(
         turn_id,
         status=turn_status,
         conversation_id=conversation_id,
-    )
-    _promote_unapplied_steering(
-        activity_db,
-        workspace_id,
-        turn_id,
-        conversation_id,
     )
 
 
