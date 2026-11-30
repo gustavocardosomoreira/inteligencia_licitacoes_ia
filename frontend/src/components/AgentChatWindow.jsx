@@ -1,7 +1,8 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useWorkspaceStore } from '../store/workspaceStore';
-import { useMaestroRuntimeAdapter } from '../adapters/MaestroRuntimeAdapter';
-import { AssistantRuntimeProvider, ThreadPrimitive } from '@assistant-ui/react';
+import { MaestroWorkspaceRuntimes } from './MaestroWorkspaceRuntimes';
+import { ThreadPrimitive, useAuiState } from '@assistant-ui/react';
+import { useAgUiInterrupts, useAgUiSubmitInterruptResponses } from '@assistant-ui/react-ag-ui';
 import { MaestroCheckpointDialog } from './MaestroCheckpointDialog';
 import { MaestroConversationSurface } from './MaestroConversationSurface';
 import { MaestroThreadSwitcher } from './MaestroThreadSwitcher';
@@ -28,33 +29,35 @@ import styles from './AgentChatWindow.module.css';
  * @param {boolean} isOpen - Whether the chat window is visible
  * @param {Function} onClose - Callback when window is closed
  */
-export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
+export function AgentChatWindow({ displayMode, isOpen = true, onClose, transport }) {
+  const workspaceId = useWorkspaceStore((state) => state.currentWorkspace?.id);
+  return (
+    <MaestroWorkspaceRuntimes workspaceId={workspaceId} transport={transport}>
+      {adapter => <AgentChatWindowBody adapter={adapter} displayMode={displayMode} isOpen={isOpen} onClose={onClose} />}
+    </MaestroWorkspaceRuntimes>
+  );
+}
+
+function AgentChatWindowBody({ adapter, displayMode, isOpen, onClose }) {
   const currentWorkspace = useWorkspaceStore((state) => state.currentWorkspace);
-  const respondCheckpoint = useWorkspaceStore((state) => state.respondCheckpoint);
-  const cancelDeepAnalysis = useWorkspaceStore((state) => state.cancelDeepAnalysis);
   const pendingMaestroIntent = useWorkspaceStore((state) => state.pendingMaestroIntent);
   const consumeMaestroIntent = useWorkspaceStore((state) => state.consumeMaestroIntent);
 
   const activeThreadId = useWorkspaceStore((state) => state.activeThreadId);
   const activeThread = useWorkspaceStore((state) => state.threads.find(t => t.id === activeThreadId));
 
-  const globalAnalysisStatus = useWorkspaceStore((state) => state.analysisStatus);
-  const globalAnalysisProgress = useWorkspaceStore((state) => state.analysisProgress);
-  const globalAnalysisMessage = useWorkspaceStore((state) => state.analysisMessage);
-  const globalCheckpointData = useWorkspaceStore((state) => state.checkpointData);
-
-  const analysisStatus = activeThread?.analysisStatus || globalAnalysisStatus;
-  const analysisProgress = activeThread?.analysisProgress || globalAnalysisProgress;
-  const analysisMessage = activeThread?.analysisMessage || globalAnalysisMessage;
-  const projectedCheckpointData = activeThread?.checkpointData || globalCheckpointData;
+  const native = adapter.transport === 'agui';
+  const interrupts = useAgUiInterrupts();
+  const submitInterrupts = useAgUiSubmitInterruptResponses();
+  const runtimeConversationId = useAuiState(state => state.threadListItem.remoteId);
+  const analysisStatus = native ? (interrupts.length ? 'checkpoint' : 'idle') : activeThread?.analysisStatus || 'idle';
+  const analysisMessage = native ? undefined : activeThread?.analysisMessage;
+  const projectedCheckpointData = activeThread?.checkpointData;
 
   const showThinking = useWorkspaceStore((state) => state.showThinking);
   const defaultChatLayout = useWorkspaceStore((state) => state.defaultChatLayout);
 
-  const adapter = useMaestroRuntimeAdapter({ workspaceId: currentWorkspace?.id });
   const {
-    runtime,
-    messages,
     activity,
     turns,
     activityHistoryHasMore,
@@ -64,7 +67,7 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
     loadMoreActivity,
     isRunning,
     sendError,
-    activeStreamTurnId,
+    pendingQueue,
     prepareNewThread,
     onNewMessage,
     cancelTurn,
@@ -76,7 +79,7 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
     : null;
   const turnStatus = latestRootTurn?.outcome_status;
   const hasActiveRun = turnStatus === 'running' || ['analisando', 'iniciando'].includes(analysisStatus);
-  const presentationState = analysisStatus === 'checkpoint' || ['awaiting_input', 'waiting_for_input'].includes(turnStatus)
+  const presentationState = analysisStatus === 'checkpoint' || ['awaiting_input'].includes(turnStatus)
     ? 'needs-input'
     : sendError || analysisStatus === 'erro' || turnStatus === 'failed'
       ? 'error'
@@ -96,20 +99,13 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
       : presentationState === 'error' || presentationState === 'stopped' ? AlertCircle
         : presentationState === 'completed' ? CheckCircle2 : Sparkles;
 
-  const handleCancelTurn = () => {
-    if (typeof cancelTurn === 'function') {
-      void cancelTurn();
-    } else {
-      void cancelDeepAnalysis();
-    }
-  };
+  const handleCancelTurn = () => { void cancelTurn(); };
 
   const [isMinimized, setIsMinimized] = useState(true);
   const [hasPresented, setHasPresented] = useState(false);
   const launcherRef = useRef(null);
   const lastPanelFocusRef = useRef(null);
   const wasVisibleRef = useRef(false);
-  const draftRef = useRef('');
   const layoutMode = displayMode || defaultChatLayout || 'floating';
   const [isMobile, setIsMobile] = useState(typeof window !== 'undefined' ? window.innerWidth < 768 : false);
   const [inspectingSubagent, setInspectingSubagent] = useState(null);
@@ -129,15 +125,29 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
   const panelVisible = isOpen && !isMinimized && Boolean(currentWorkspace);
   const maestroUiVariant = useMaestroUiVariant();
   const { keyboardOpen, keyboardInset, visualHeight } = useVisualViewportKeyboard(isMobile && panelVisible);
-  const { checkpointData, handleHitlAction } = useMaestroCheckpointController({
+  const legacyCheckpoint = useMaestroCheckpointController({
     workspaceId: currentWorkspace?.id,
     activeThreadId,
-    projectedCheckpointData,
+    projectedCheckpointData: native ? null : projectedCheckpointData,
     activity,
+    turns,
+    activityHistoryHasMore,
     resumeCheckpoint,
-    respondCheckpoint,
     onResolved: closeQuestionModal,
   });
+
+  // A question is a native interrupt, not a tool result or a projected turn.
+  const questionInterrupts = interrupts.filter(i => i.reason === 'ask_question');
+  const nativeCheckpoint = native && questionInterrupts.length && questionInterrupts.length === interrupts.length
+    ? { checkpoint_id: JSON.stringify([runtimeConversationId, ...questionInterrupts.map(i => i.id)]),
+        conversationId: runtimeConversationId, interrupts: questionInterrupts }
+    : null;
+  const checkpointData = native ? nativeCheckpoint : legacyCheckpoint.checkpointData;
+  const handleHitlAction = native ? async (responses, _unused, checkpoint) => {
+    if (checkpoint?.checkpoint_id !== nativeCheckpoint?.checkpoint_id) return;
+    await submitInterrupts(responses);
+    closeQuestionModal();
+  } : legacyCheckpoint.handleHitlAction;
 
   useEffect(() => {
     const opening = panelVisible && !wasVisibleRef.current;
@@ -165,12 +175,13 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
     const intent = consumeMaestroIntent();
     if (!intent?.message) return;
     setIsMinimized(false);
-    void onNewMessage(intent.message);
+    void onNewMessage(native ? { text: intent.message, candidateIds: intent.candidateIds } : intent.message);
   }, [
     pendingMaestroIntent?.id,
     currentWorkspace?.id,
     consumeMaestroIntent,
     onNewMessage,
+    native,
   ]);
 
   const handleTouchStart = (e) => {
@@ -232,10 +243,9 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
 
   // Open question modal automatically when checkpoint status is reached
   useEffect(() => {
-    if (analysisStatus === 'checkpoint') {
-      setIsQuestionModalOpen(true);
-    }
-  }, [analysisStatus]);
+    if (checkpointData?.checkpoint_id) setIsQuestionModalOpen(true);
+    else if (native) setIsQuestionModalOpen(false);
+  }, [checkpointData?.checkpoint_id, native]);
 
   // Keyboard shortcut: Escape to minimize/close
   useEffect(() => {
@@ -317,7 +327,7 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
 
   // Keep one conversation/composer tree alive through presentation transitions.
   return (
-    <AssistantRuntimeProvider runtime={runtime}>
+    <>
       {isOpen && isMinimized && (
       <button
         ref={launcherRef}
@@ -438,12 +448,13 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
         }}
       >
         <MaestroCheckpointDialog
-          isOpen={isQuestionModalOpen && panelVisible}
+          key={native ? checkpointData?.checkpoint_id : undefined}
+          isOpen={isQuestionModalOpen && panelVisible && (!native || !!checkpointData)}
           checkpointData={checkpointData}
           onClose={closeQuestionModal}
           onAction={handleHitlAction}
         />
-        <ThreadPrimitive.Root className={styles.content} inert={isQuestionModalOpen && panelVisible}>
+        <ThreadPrimitive.Root className={styles.content} inert={isQuestionModalOpen && panelVisible && (!native || !!checkpointData)}>
         {/* Mobile Top Drag Handle Bar with Swipe-down Gesture */}
         {isMobile && !keyboardOpen && (
           <div
@@ -520,12 +531,6 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
 
             <MaestroThreadSwitcher onNewThreadIntent={prepareNewThread} />
 
-            {analysisProgress?.total > 0 && (
-              <span style={{ fontSize: '11px', fontFamily: 'var(--font-mono)', fontWeight: '600', color: '#94a3b8', backgroundColor: 'rgba(255, 255, 255, 0.08)', padding: '1px 6px', borderRadius: '4px' }}>
-                [{analysisProgress.atual || 0}/{analysisProgress.total}]
-              </span>
-            )}
-
             {(isRunning || (analysisStatus && analysisStatus !== 'idle')) && (
               <span style={{ fontSize: '10.5px', color: getStatusColor(), display: 'flex', alignItems: 'center', gap: '4px', fontWeight: '600' }}>
                 {analysisStatus === 'checkpoint' ? (
@@ -597,20 +602,6 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
           </div>
         </div>
 
-        {/* Integrated Progress Bar */}
-        {analysisProgress?.total > 0 && (
-          <div style={{ width: '100%', height: '3px', backgroundColor: 'var(--maestro-divider)', overflow: 'hidden' }}>
-            <div
-              style={{
-                height: '100%',
-                width: `${Math.min(100, ((analysisProgress.atual || 0) / analysisProgress.total) * 100)}%`,
-                backgroundColor: getStatusColor(),
-                transition: 'width 0.4s ease'
-              }}
-            />
-          </div>
-        )}
-
         <MaestroConversationSurface
           workspaceId={currentWorkspace.id}
           artifactInvestigationId={artifactInvestigationId}
@@ -622,7 +613,6 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
           isInvestigationIndexOpen={isInvestigationIndexOpen}
           onCloseInvestigations={() => setIsInvestigationIndexOpen(false)}
           activeThreadId={activeThreadId}
-          messages={messages}
           activity={activity}
           turns={turns}
           activityHistoryHasMore={activityHistoryHasMore}
@@ -632,23 +622,22 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
           onLoadMoreActivity={loadMoreActivity}
           showThinking={showThinking}
           isRunning={isRunning}
-          activeStreamTurnId={activeStreamTurnId}
           analysisStatus={analysisStatus}
           analysisMessage={analysisMessage}
           sendError={sendError}
-          onOpenCheckpoint={() => setIsQuestionModalOpen(true)}
+          onOpenCheckpoint={checkpointData ? () => setIsQuestionModalOpen(true) : undefined}
         />
 
         {/* Input Composer */}
         <ChatComposer
+          pendingQueue={pendingQueue}
           handleSendMessage={handleSendMessage}
           isRunning={isRunning}
-          draftRef={draftRef}
           keyboardOpen={keyboardOpen}
         />
         </ThreadPrimitive.Root>
       </div>
       )}
-    </AssistantRuntimeProvider>
+    </>
   );
 }

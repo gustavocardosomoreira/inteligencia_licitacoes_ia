@@ -147,7 +147,7 @@ export function MaestroThreadSwitcher({ onNewThreadIntent }) {
         <ThreadListPrimitive.New
           className="maestro-thread-new interactive-btn"
           onClick={(event) => {
-            onNewThreadIntent?.();
+            onNewThreadIntent?.(event);
             event.currentTarget.closest('details')?.removeAttribute('open');
           }}
         >
