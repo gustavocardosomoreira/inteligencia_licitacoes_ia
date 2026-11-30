@@ -73,6 +73,24 @@ function extractCandidateIds(userContent) {
   return ids;
 }
 
+// Keep the durable Maestro format at the transport boundary; expose the
+// library's message format to its rendering and action primitives.
+export function toAssistantUIMessage(message) {
+  const content = typeof message.content === 'string'
+    ? [{ type: 'text', text: message.content }]
+    : (message.content || []).map((part) => part.type === 'reasoning'
+      ? { type: 'reasoning', text: part.text || part.reasoning || '' } : part);
+  const custom = {
+    ...message.metadata?.custom,
+    ...((message.turn_id || message.metadata?.turn_id) ? { turn_id: message.turn_id || message.metadata.turn_id } : {}),
+  };
+  return {
+    id: message.id, role: message.role, content,
+    metadata: { custom },
+    ...(message.role === 'assistant' ? { status: message.status } : {}),
+  };
+}
+
 export function buildCheckpointInputPayload(checkpointId, response) {
   const payload = { checkpoint_id: checkpointId };
   if (response && typeof response === 'object') {
@@ -629,8 +647,10 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
     if (!targetThreadId) return;
     const currentMsgs = useWorkspaceStore.getState().threads.find(t => t.id === targetThreadId)?.messages || [WELCOME_MESSAGE];
     const nextMsgs = typeof updater === 'function' ? updater(currentMsgs) : updater;
+    const stream = regularStreamsRef.current.get(workspaceId);
+    if (stream?.threadId === targetThreadId) stream.messages = nextMsgs;
     updateThreadState(targetThreadId, { messages: nextMsgs });
-  }, [updateThreadState]);
+  }, [workspaceId, updateThreadState]);
 
   const updateThreadThoughts = useCallback((targetThreadId, updater) => {
     if (!targetThreadId) return;
@@ -1420,7 +1440,10 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
       }
 
       const updateStreamMessages = (updater) => {
-        streamMessages = typeof updater === 'function' ? updater(streamMessages) : updater;
+        // Steering can append messages between SSE frames. Read the shared
+        // stream snapshot so a later delta cannot overwrite those messages.
+        const currentMessages = streamContext?.messages || streamMessages;
+        streamMessages = typeof updater === 'function' ? updater(currentMessages) : updater;
         if (streamContext) streamContext.messages = streamMessages;
         if (isStreamWorkspaceVisible()) {
           updateThreadMessages(streamThreadId, streamMessages);
@@ -1639,7 +1662,7 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
               && ['stopped', 'cancelled'].includes(turn.outcome_status)
             ));
           const finalMessages = completeWorkspaceChatSnapshot(
-            streamMessages,
+            streamContext?.messages || streamMessages,
             userMsg,
             assistantMsgId,
             accumulatedText,
@@ -1665,8 +1688,10 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
 
   const runtime = useExternalStoreRuntime({
     messages,
+    convertMessage: toAssistantUIMessage,
     isRunning,
-    onNew: onNewMessage
+    onNew: onNewMessage,
+    onCancel: cancelTurn,
   });
 
   return {
