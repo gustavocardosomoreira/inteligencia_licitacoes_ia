@@ -1300,6 +1300,9 @@ class WorkspaceCoreService:
             "id": turn.id,
             "conversation_id": turn.conversation_id,
             "outcome_status": turn.outcome_status,
+            "completed_at": turn.completed_at,
+            "execution_ready_at": turn.execution_ready_at,
+            "ready_for_next_run": turn.execution_ready_at is not None,
         }
 
     def acquire_conversation_lease(
@@ -1337,22 +1340,11 @@ class WorkspaceCoreService:
             if existing_expiry.tzinfo is None:
                 existing_expiry = existing_expiry.replace(tzinfo=timezone.utc)
             if existing_expiry > now and lease.lease_token != lease_token:
-                leased_turn = (
-                    db.query(WorkspaceTurn)
-                    .filter_by(
-                        id=lease.lease_token,
-                        workspace_id=workspace_id,
-                        conversation_id=conversation_id,
-                    )
-                    .one_or_none()
-                )
-                if leased_turn is None or leased_turn.outcome_status in {
-                    "running",
-                    "awaiting_input",
-                    "waiting_for_input",
-                }:
-                    db.rollback()
-                    return False
+                # A terminal turn can still be running its finally/lease
+                # cleanup. The lease row remains the exclusivity barrier
+                # until its owner releases it.
+                db.rollback()
+                return False
             lease.lease_token = lease_token
             lease.acquired_at = now
             lease.expires_at = expires_at
@@ -1379,15 +1371,50 @@ class WorkspaceCoreService:
         workspace_id: str,
         lease_token: str,
         conversation_id: Optional[str] = None,
-    ) -> None:
+        *,
+        confirm_readiness: bool = False,
+    ) -> bool:
+        if not confirm_readiness:
+            return False
+
         query = db.query(WorkspaceConversationLease).filter_by(
             workspace_id=workspace_id,
             lease_token=lease_token,
         )
         if conversation_id is not None:
             query = query.filter_by(conversation_id=conversation_id)
-        query.delete(synchronize_session=False)
+        lease = query.with_for_update().one_or_none()
+        if lease is None:
+            db.rollback()
+            return False
+
+        turn = (
+            db.query(WorkspaceTurn)
+            .filter_by(
+                id=lease_token,
+                workspace_id=workspace_id,
+                conversation_id=lease.conversation_id,
+            )
+            .with_for_update()
+            .one_or_none()
+        )
+        if not (
+            turn is not None
+            and turn.parent_turn_id is None
+            and turn.trajectory_kind == "main"
+            and turn.trajectory_id == turn.id
+            and turn.completed_at is not None
+            and turn.outcome_status in {"completed", "failed", "stopped", "cancelled"}
+        ):
+            db.rollback()
+            return False
+
+        # Persist readiness atomically with lease release. A terminal status
+        # or an unconfirmed cleanup is deliberately insufficient.
+        turn.execution_ready_at = datetime.now(timezone.utc)
+        db.delete(lease)
         db.commit()
+        return True
 
     def renew_conversation_lease(
         self,

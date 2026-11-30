@@ -514,6 +514,24 @@ class TurnActivityService:
                 WorkspaceTurn.conversation_id == resolved_conversation_id
             )
         active_turn = active_query.first()
+        if active_turn is not None and turn_id is not None:
+            replacement_owner = (
+                self.db.query(WorkspaceConversationLease)
+                .filter_by(
+                    workspace_id=workspace_id,
+                    conversation_id=resolved_conversation_id,
+                    lease_token=turn_id,
+                )
+                .filter(WorkspaceConversationLease.expires_at > func.now())
+                .with_for_update()
+                .first()
+            )
+            if replacement_owner is not None:
+                self.reconcile_orphaned_turns(
+                    workspace_id=workspace_id,
+                    conversation_id=resolved_conversation_id,
+                )
+                active_turn = active_query.first()
         if active_turn is not None:
             raise ValueError("Esta conversa já possui um turno ativo.")
         resolved_turn_id = turn_id or uuid.uuid4().hex
@@ -531,14 +549,27 @@ class TurnActivityService:
         self.db.commit()
         return resolved_turn_id
 
-    def reconcile_orphaned_turns(self) -> int:
-        """Close active turns that cannot survive a backend process restart."""
+    def reconcile_orphaned_turns(
+        self,
+        *,
+        workspace_id: Optional[str] = None,
+        conversation_id: Optional[str] = None,
+    ) -> int:
+        """Close ownerless turns, preserving a live lease in another process."""
         active_statuses = ("running", "awaiting_input", "waiting_for_input")
-        turns = (
-            self.db.query(WorkspaceTurn)
-            .filter(WorkspaceTurn.outcome_status.in_(active_statuses))
-            .all()
+        live_owner = self.db.query(WorkspaceConversationLease.workspace_id).filter(
+            WorkspaceConversationLease.workspace_id == WorkspaceTurn.workspace_id,
+            WorkspaceConversationLease.conversation_id == WorkspaceTurn.conversation_id,
+            WorkspaceConversationLease.lease_token
+            == func.coalesce(WorkspaceTurn.parent_turn_id, WorkspaceTurn.id),
+            WorkspaceConversationLease.expires_at > func.now(),
+        ).exists()
+        query = self.db.query(WorkspaceTurn).filter(
+            WorkspaceTurn.outcome_status.in_(active_statuses), ~live_owner
         )
+        if workspace_id is not None:
+            query = query.filter_by(workspace_id=workspace_id, conversation_id=conversation_id)
+        turns = query.with_for_update().all()
         if not turns:
             return 0
 
@@ -850,6 +881,8 @@ def serialize_turn(turn: WorkspaceTurn) -> dict[str, Any]:
         "conversation_id": turn.conversation_id,
         "started_at": turn.started_at,
         "completed_at": turn.completed_at,
+        "execution_ready_at": turn.execution_ready_at,
+        "ready_for_next_run": turn.execution_ready_at is not None,
         "outcome_status": outcome_status,
         "parent_turn_id": _safe_identifier(turn.parent_turn_id, limit=180),
         "trajectory_kind": turn.trajectory_kind if turn.trajectory_kind in {"main", "child"} else None,

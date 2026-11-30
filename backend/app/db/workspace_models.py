@@ -427,6 +427,7 @@ class WorkspaceTurn(Base):
     )
     started_at = Column(DateTime(timezone=True), nullable=False, default=_utcnow)
     completed_at = Column(DateTime(timezone=True), nullable=True)
+    execution_ready_at = Column(DateTime(timezone=True), nullable=True)
     outcome_status = Column(String, nullable=False, default="running")
     # A turn may be the main Maestro trajectory or one child trajectory
     # delegated by it.  These fields are application-owned identifiers and do
