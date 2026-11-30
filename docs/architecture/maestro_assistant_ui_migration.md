@@ -63,6 +63,33 @@ checkpoints, investigações, artefatos e o shell responsivo continuam compostos
 com a conversa. O campo principal permanece endereçado ao Maestro, inclusive
 quando há uma pergunta pendente ou uma trajetória em inspeção.
 
+### Prontidão real da execução no servidor
+
+O cancelamento apenas solicita a interrupção (`202`, `cancel_requested` e
+`ready_for_next_run: false`). A interface só considera o turno pronto para uma
+nova execução quando a projeção pública do turno raiz confirma
+`ready_for_next_run: true`, respaldado por `execution_ready_at` persistido.
+Status terminal, resposta HTTP, fechamento do SSE ou interrupção local do
+stream, isoladamente, não confirmam prontidão.
+
+O servidor grava essa confirmação na mesma transação que libera o lease, depois
+de o consumidor terminar, fechar o stream/runtime, persistir a finalização e
+remover o controle de execução. A confirmação exige que o consumidor tenha
+finalizado, que seu cleanup tenha sido bem-sucedido, que o resultado seja
+terminal e que o lease ainda pertença à execução. Falha de cleanup, perda ou
+falha de liberação do lease, finalização ausente e recuperação após reinício
+mantêm a prontidão falsa. Turnos filhos não recebem essa confirmação.
+
+O campo nullable `execution_ready_at` torna o resultado consultável por outra
+requisição ou cliente depois do fechamento do SSE. Sem ele, a alternativa seria
+inferir prontidão pela ausência do lease e pelo status terminal; isso também
+classificaria incorretamente leases perdidos, expirados ou liberados após falha
+de cleanup. Registros anteriores à migração permanecem sem confirmação.
+Quando o subscriber permanece conectado até o fim normal do SSE, o servidor
+também emite `execution_readiness` depois de fechar o lease. Esse evento é um
+sinal de controle, não uma atividade da conversa; a projeção persistida em
+`/activity` continua sendo a fonte consultável após desconexão ou erro.
+
 Minimizar conserva a árvore, o rascunho, as referências e o foco. As regras
 atuais de persistência de conversas e de rascunho não foram redesenhadas nesta
 etapa. Edição de mensagens e regeneração não são anunciadas pela interface sem

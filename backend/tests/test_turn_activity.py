@@ -22,6 +22,8 @@ from app.services.turn_activity import (
     serialize_activity,
     serialize_turn,
 )
+from app.services.workspace_trajectory import WorkspaceTrajectoryService
+from app.workspace_core.service import WorkspaceCoreService
 
 
 @pytest.fixture
@@ -39,7 +41,8 @@ def db_session():
         session.close()
 
 
-def test_reconcile_orphaned_turns_after_process_restart(db_session):
+@pytest.mark.parametrize("lease_minutes,expected", [(5, 0), (-1, 1)])
+def test_reconcile_orphaned_turns_after_process_restart(db_session, lease_minutes, expected):
     workspace = Workspace(
         id="restart-recovery-workspace",
         descricao_necessidade="Teste de recuperação após reinício",
@@ -65,7 +68,7 @@ def test_reconcile_orphaned_turns_after_process_restart(db_session):
         conversation_id=conversation.id,
         lease_token=turn.id,
         acquired_at=started_at,
-        expires_at=datetime.now(timezone.utc) + timedelta(minutes=5),
+        expires_at=datetime.now(timezone.utc) + timedelta(minutes=lease_minutes),
     )
     db_session.add_all([workspace, conversation, turn, lease])
     db_session.commit()
@@ -73,7 +76,11 @@ def test_reconcile_orphaned_turns_after_process_restart(db_session):
     reconciled = TurnActivityService(db_session).reconcile_orphaned_turns()
 
     persisted = db_session.query(WorkspaceTurn).filter_by(id=turn.id).one()
-    assert reconciled == 1
+    assert reconciled == expected
+    if not expected:
+        assert persisted.outcome_status == "running"
+        assert db_session.query(WorkspaceConversationLease).count() == 1
+        return
     assert persisted.outcome_status == "failed"
     assert persisted.completed_at is not None
     assert (
@@ -82,6 +89,139 @@ def test_reconcile_orphaned_turns_after_process_restart(db_session):
         .one_or_none()
         is None
     )
+
+
+@pytest.mark.parametrize("status", ["running", "awaiting_input", "waiting_for_input"])
+def test_new_lease_owner_can_start_after_restart_and_old_lease_expiry(db_session, status):
+    workspace = Workspace(id="restart-ws", descricao_necessidade="objeto", criterios_json="{}")
+    conversation = WorkspaceConversation(id="restart-chat", workspace=workspace)
+    other_conversation = WorkspaceConversation(id="other-chat", workspace=workspace)
+    db_session.add_all([workspace, conversation, other_conversation])
+    db_session.commit()
+    core = WorkspaceCoreService()
+    service = TurnActivityService(db_session)
+    assert core.acquire_conversation_lease(db_session, workspace.id, "old-owner", conversation.id)
+    old_turn = service.start_turn(workspace.id, conversation_id=conversation.id, turn_id="old-owner")
+    db_session.get(WorkspaceTurn, old_turn).outcome_status = status
+    db_session.commit()
+
+    assert service.reconcile_orphaned_turns() == 0
+    assert not core.acquire_conversation_lease(db_session, workspace.id, "new-owner", conversation.id)
+    with pytest.raises(ValueError, match="turno ativo"):
+        service.start_turn(workspace.id, conversation_id=conversation.id, turn_id="unowned-token")
+    other_turn = service.start_turn(workspace.id, conversation_id=other_conversation.id)
+    lease = db_session.query(WorkspaceConversationLease).filter_by(conversation_id=conversation.id).one()
+    lease.expires_at = datetime.now(timezone.utc) - timedelta(seconds=5)
+    db_session.commit()
+
+    assert core.acquire_conversation_lease(db_session, workspace.id, "new-owner", conversation.id)
+    new_turn = service.start_turn(workspace.id, conversation_id=conversation.id, turn_id="new-owner")
+
+    turns = {turn.id: turn for turn in service.list_turns(workspace.id)}
+    assert turns[old_turn].outcome_status == "failed"
+    assert turns[old_turn].completed_at is not None
+    assert turns[new_turn].outcome_status == "running"
+    assert turns[other_turn].outcome_status == "running"
+    assert db_session.query(WorkspaceConversationLease).filter_by(lease_token="new-owner").count() == 1
+
+
+def test_release_readiness_is_scoped_to_the_finalized_root_turn(db_session):
+    workspace = Workspace(id="readiness-ws", descricao_necessidade="objeto", criterios_json="{}")
+    conversation = WorkspaceConversation(id="readiness-chat", workspace=workspace)
+    db_session.add_all([workspace, conversation])
+    db_session.commit()
+
+    core = WorkspaceCoreService()
+    activity = TurnActivityService(db_session)
+    assert core.acquire_conversation_lease(
+        db_session, workspace.id, "root-owner", conversation.id
+    )
+    root_id = activity.start_turn(
+        workspace.id, conversation_id=conversation.id, turn_id="root-owner"
+    )
+    activity.finish_turn(workspace.id, root_id, status="completed")
+
+    assert core.release_conversation_lease(
+        db_session,
+        workspace.id,
+        root_id,
+        conversation.id,
+        confirm_readiness=True,
+    )
+    root = db_session.query(WorkspaceTurn).filter_by(id=root_id).one()
+    assert root.execution_ready_at is not None
+
+    now = datetime.now(timezone.utc)
+    child = WorkspaceTurn(
+        id="child-turn",
+        workspace_id=workspace.id,
+        conversation_id=conversation.id,
+        trajectory_id="sdk-child-turn",
+        trajectory_kind="child",
+        parent_turn_id=root_id,
+        started_at=now,
+        completed_at=now,
+        outcome_status="completed",
+    )
+    child_lease = WorkspaceConversationLease(
+        workspace_id=workspace.id,
+        conversation_id=conversation.id,
+        lease_token=child.id,
+        acquired_at=now,
+        expires_at=now + timedelta(minutes=5),
+    )
+    db_session.add_all([child, child_lease])
+    db_session.commit()
+
+    assert not core.release_conversation_lease(
+        db_session,
+        workspace.id,
+        child.id,
+        conversation.id,
+        confirm_readiness=True,
+    )
+    assert db_session.query(WorkspaceTurn).filter_by(id=child.id).one().execution_ready_at is None
+    assert db_session.query(WorkspaceConversationLease).filter_by(
+        workspace_id=workspace.id,
+        conversation_id=conversation.id,
+        lease_token=child.id,
+    ).one_or_none() is not None
+    assert not core.acquire_conversation_lease(
+        db_session,
+        workspace.id,
+        "successor-owner",
+        conversation.id,
+    )
+
+
+@pytest.mark.parametrize("lease_live", [True, False])
+def test_restart_reconciliation_preserves_children_of_a_live_root_owner(db_session, lease_live):
+    workspace = Workspace(id="child-ws", descricao_necessidade="objeto", criterios_json="{}")
+    conversation = WorkspaceConversation(id="child-chat", workspace=workspace)
+    db_session.add_all([workspace, conversation])
+    db_session.commit()
+    core = WorkspaceCoreService()
+    service = TurnActivityService(db_session)
+    assert core.acquire_conversation_lease(db_session, workspace.id, "root-owner", conversation.id)
+    root_id = service.start_turn(workspace.id, conversation_id=conversation.id, turn_id="root-owner")
+    child = WorkspaceTrajectoryService(db_session).ensure_child(
+        workspace.id, root_id, conversation.id, sdk_trajectory_id="sdk-child",
+    )
+    if not lease_live:
+        lease = db_session.query(WorkspaceConversationLease).one()
+        lease.expires_at = datetime.now(timezone.utc) - timedelta(seconds=5)
+        db_session.commit()
+
+    reconciled = service.reconcile_orphaned_turns()
+    turns = {turn.id: turn for turn in service.list_turns(workspace.id)}
+    assert reconciled == (0 if lease_live else 2)
+    assert turns[root_id].outcome_status == ("running" if lease_live else "failed")
+    assert turns[child.id].outcome_status == ("running" if lease_live else "failed")
+    assert turns[root_id].execution_ready_at is None
+    assert turns[child.id].execution_ready_at is None
+    if lease_live:
+        service.finish_turn(workspace.id, root_id, status="completed")
+        assert {turn.outcome_status for turn in service.list_turns(workspace.id)} == {"completed"}
 
 
 def test_activity_projection_never_persists_hidden_reasoning_or_provider_payload():
