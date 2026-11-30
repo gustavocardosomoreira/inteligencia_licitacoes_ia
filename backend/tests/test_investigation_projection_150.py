@@ -747,3 +747,136 @@ def test_pre_100_benchmarking_artifact_never_claims_canonical_findings(database)
         "Nenhum Benchmarking Finding canônico foi admitido; a síntese permanece conversacional."
     )
     assert artifact["admitted_evidence"] == []
+
+
+def test_native_trajectory_inspection_reads_scoped_agy_steps(database, monkeypatch):
+    from google.antigravity.types import Step, StepStatus, StepType, ToolCall
+    from app.investigation.persistence import InvestigationTrajectoryRow
+
+    db = database()
+    _seed(db)
+    context, investigation, first_scope, _, trajectory = _investigation_state(db)
+    row = db.get(InvestigationTrajectoryRow, trajectory.id)
+    row.root_turn_id = row.child_turn_id = None
+    db.commit()
+    calls = []
+
+    def history(session, execution, workspace_id, conversation_id):
+        calls.append((session, execution, workspace_id, conversation_id))
+        return [
+            Step(id="private-root", trajectory_id="root", type=StepType.TOOL_CALL,
+                 status=StepStatus.DONE, tool_calls=[ToolCall(name="wrong_root")]),
+            Step(id="private-child-step", trajectory_id="provider-child-secret",
+                 parent_trajectory_id="root", type=StepType.TOOL_CALL,
+                 status=StepStatus.DONE, thinking="private-thinking",
+                 tool_calls=[ToolCall(name="ler_documento", args={"secret": "never-public"})]),
+            Step(id="private-sibling", trajectory_id="other", parent_trajectory_id="root",
+                 type=StepType.TOOL_CALL, status=StepStatus.DONE,
+                 tool_calls=[ToolCall(name="wrong_sibling")]),
+        ]
+
+    service = InvestigationProjectionService(
+        PermitAllAuthorizationPolicy(), price_research=_PriceEvidenceProjection(),
+        trajectory_history=history,
+    )
+    def forbidden(*args, **kwargs):
+        pytest.fail("native inspection must not read generic turns")
+    monkeypatch.setattr(service._workspace_reads, "runtime_turn_snapshot", forbidden)
+    projection = service.trajectory_inspection(
+        db, context, workspace_id="ws-150", investigation_id=investigation.id,
+        trajectory_id=trajectory.id,
+    )
+    assert calls == [(db, context, "ws-150", "conversation-150")]
+    assert projection["status"] == "unavailable"  # a completed step is not a completed child
+    assert projection["scope"]["id"] == first_scope.id
+    assert projection["admitted_evidence"][0]["id"] == "obs-150"
+    assert [item["summary"] for item in projection["activity"]] == ["ler_documento concluída."]
+    serialized = json.dumps(projection, default=str)
+    for private in ("provider-child-secret", "private-child-step", "private-thinking", "never-public", "wrong_root", "wrong_sibling"):
+        assert private not in serialized
+    with pytest.raises(ValueError):
+        service.trajectory_inspection(db, context, workspace_id="ws-150", investigation_id="unknown", trajectory_id=trajectory.id)
+    assert len(calls) == 1
+
+
+def test_production_trajectory_inspection_reads_native_sdk_history(database, tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from google.antigravity.conversation.conversation import Conversation
+    from google.antigravity.types import Step, StepStatus, StepType, ToolCall
+    from app.api.execution_dependencies import get_authorization_policy
+    from app.db.session import get_db
+    from app.investigation.persistence import InvestigationTrajectoryRow
+    from app.investigation.persistence import WorkspaceInvestigation
+    from app.services.maestro_agent import MaestroAgentService
+    from app.workspace_core import AuthorizationDenied
+    from main import app, maestro_agui_runtime
+    from tests.test_maestro_agui_bridge import LocalRouter
+
+    with database() as db:
+        _seed(db)
+        _, investigation, _, _, trajectory = _investigation_state(db)
+        row = db.get(InvestigationTrajectoryRow, trajectory.id)
+        row.root_turn_id = row.child_turn_id = None
+        conversation = db.get(WorkspaceConversation, "conversation-150")
+        conversation.sdk_storage_path = str(tmp_path / "native-history")
+        db.get(Workspace, "ws-150").modo_operacao = "benchmarking"
+        db.get(WorkspaceInvestigation, investigation.id).primary_capability = "benchmarking"
+        db.commit()
+        trajectory_id = trajectory.id
+
+    router = LocalRouter()
+    monkeypatch.setattr(maestro_agui_runtime, "_service_factory", lambda **kw: MaestroAgentService(llm=router, **kw))
+    monkeypatch.setattr(maestro_agui_runtime, "_app_data_dir", str(tmp_path / "home"))
+    def db_dependency():
+        with database() as db:
+            yield db
+
+    monkeypatch.setitem(app.dependency_overrides, get_db, db_dependency)
+    client = TestClient(app)
+    base = "/api/workspace/ws-150"
+    response = client.post(base + "/conversations/conversation-150/agui/run", json={
+        "threadId": "conversation-150", "runId": "native-test", "messages": [
+            {"id": "native-test", "role": "user", "content": "Olá"},
+        ], "forwardedProps": {"runConfig": {"workspace_id": "ws-150", "conversation_id": "conversation-150", "client_message_id": "native-test"}},
+    })
+    assert response.status_code == 200, response.text
+    assert '"type":"RUN_FINISHED"' in response.text, response.text
+    with database() as db:
+        assert db.get(WorkspaceConversation, "conversation-150").sdk_conversation_id
+
+    sdk_history = Conversation.history.fget
+    reads = []
+    def history(conversation):
+        original = sdk_history(conversation)
+        reads.append(original)
+        return original + [
+            Step(id="private-child-step", trajectory_id="provider-child-secret", parent_trajectory_id="root",
+                 type=StepType.TOOL_CALL, status=StepStatus.DONE, thinking="private-thinking",
+                 tool_calls=[ToolCall(name="native_lookup", args={"secret": "never-public"})]),
+            Step(id="private-sibling", trajectory_id="other", parent_trajectory_id="root",
+                 type=StepType.TOOL_CALL, status=StepStatus.DONE, tool_calls=[ToolCall(name="wrong_sibling")]),
+            Step(id="private-root", trajectory_id="root", type=StepType.TOOL_CALL,
+                 status=StepStatus.DONE, tool_calls=[ToolCall(name="wrong_root")]),
+        ]
+    monkeypatch.setattr(Conversation, "history", property(history))
+    path = base + "/investigation-trajectories/" + trajectory_id
+    before = len(router.calls)
+    response = client.get(path)
+    assert response.status_code == 200, response.text
+    assert [item["summary"] for item in response.json()["activity"]] == ["native_lookup concluída."]
+    assert response.json()["status"] == "unavailable"
+    assert reads and any(step.content == "Olá" for steps in reads for step in steps)
+    assert len(router.calls) == before
+    for private in ("provider-child-secret", "private-child-step", "private-thinking", "never-public", "wrong_sibling", "wrong_root"):
+        assert private not in response.text
+
+    class DenyConversation(PermitAllAuthorizationPolicy):
+        def authorize(self, context, **kw):
+            if kw["action"] == "conversation.read":
+                raise AuthorizationDenied("denied")
+
+    monkeypatch.setitem(app.dependency_overrides, get_authorization_policy, DenyConversation)
+    read_count = len(reads)
+    assert client.get(path).status_code == 403
+    assert len(reads) == read_count
+    assert client.get(path.replace("ws-150", "other")).status_code == 404

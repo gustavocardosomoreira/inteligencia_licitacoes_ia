@@ -1431,3 +1431,51 @@ def test_child_tools_follow_investigation_admission_over_current_workspace_mode(
         "obter_detalhes_candidato",
         "ler_documento",
     }
+def test_native_child_registration_has_no_workspace_turn_dependency(database, monkeypatch):
+    db = database()
+    _seed(db)
+    db.add(WorkspaceConversation(id="native-conv-148", workspace_id="ws-148", title="Native"))
+    db.commit()
+    cases = InvestigationCases(
+        PermitAllAuthorizationPolicy(), dossier_cases=_DossierStub(_packet())
+    )
+    context = ExecutionContext.system("ws-148", subject="native-test")
+    investigation = _open_investigation(db, cases, context)
+    plan = cases.prepare_trajectory(
+        db, context, PrepareInvestigationTrajectoryRequest(
+            workspace_id="ws-148", investigation_id=investigation.id,
+            question="Analise os documentos.", candidate_id=1481,
+            intent=InvestigationTrajectoryIntent.FOCUSED_CHILD,
+        )
+    )
+    cases.checkpoint(db, context, CreateInvestigationCheckpointRequest(
+        workspace_id="ws-148", investigation_id=investigation.id,
+        reason="handoff", state=CheckpointState(progress=("Edital localizado.",)),
+    ))
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Native trajectory must not read generic WorkspaceTurn")
+    monkeypatch.setattr(cases._workspace_reads, "runtime_turn_snapshot", unexpected)
+    monkeypatch.setattr(cases._workspace_reads, "child_runtime_turns", unexpected)
+
+    def register(conversation_id="native-conv-148"):
+        return cases.register_runtime_children(
+            db, context, plan, conversation_id=conversation_id,
+            native_trajectory_ids=("agy-native-child-private",),
+        )
+
+    first = register()
+    second = register()
+    assert len(first) == len(second) == 1
+    assert first[0].id == second[0].id
+    assert first[0].id != "agy-native-child-private"
+    assert first[0].conversation_id == "native-conv-148"
+    assert first[0].root_turn_id is None and first[0].child_turn_id is None
+    assert first[0].continuation_status is TrajectoryContinuationStatus.CHECKPOINT_ONLY
+    checkpoints = cases.list_checkpoints(db, context, "ws-148", investigation.id)
+    assert len(checkpoints) == 2
+    assert "Edital localizado." in checkpoints[-1].state.progress
+    assert checkpoints[-1].trajectory_id == first[0].id
+    assert checkpoints[-1].turn_id is None
+    with pytest.raises(ValueError, match="Conversa"):
+        register("missing-conversation")
