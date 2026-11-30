@@ -23,13 +23,14 @@ vi.mock('../components/CandidateQueue', () => ({
   ),
 }));
 vi.mock('../components/ReportModal', () => ({ ReportModal: () => null }));
-vi.mock('../adapters/MaestroRuntimeAdapter', async (importOriginal) => {
-  const actual = await importOriginal();
+// Legacy presentation fixtures retained for comparison until composed parity.
+vi.mock('../adapters/MaestroAgUiRuntimeAdapter', async () => {
+  const actual = await import('../test/maestroRuntimeTestUtils');
   const messages = [];
   const onNewMessage = vi.fn();
   return {
     ...actual,
-    useMaestroRuntimeAdapter: () => {
+    useMaestroAgUiRuntimeAdapter: () => {
       const runtime = useExternalStoreRuntime({
         messages,
         convertMessage: actual.toAssistantUIMessage,

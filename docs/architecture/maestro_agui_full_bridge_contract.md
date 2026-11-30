@@ -55,18 +55,44 @@ Currently justified seams:
 - scoped domain tools, auth and native subagent configuration;
 - durable WorkspaceConversation -> AGY conversation/storage binding;
 - accepted StopHook/domain completion rule;
-- minimal structured-tool sidecar only where AGY history cannot reconstruct an exact AG-UI custom/frontend ToolMessage record;
-- explicit-cancel adapter at the AG-UI/AGY seam.
+- minimal structured-tool result sidecar only where AGY history does not persist
+  the frontend/custom ToolMessage payload;
+- one narrow wire-call -> durable AGY-call binding when AG-UI emits a temporary
+  call id before AGY later persists the provider id;
+- explicit-cancel glue at the AG-UI/AGY seam;
+- a temporary native-subagent event translator because ag-ui-antigravity 0.2.1
+  maps AGY child execution to generic STEP events rather than AG-UI SUBAGENT events;
+- the small private AGY-config mutation required by 0.1.24/0.2.1 because the
+  installed public adapter has no extension hook for Maestro app-data/skills,
+  continuation, compaction, hooks and persisted conversation identity.
 
-The structured-tool sidecar must never become a second transcript, queue, reasoning store or lifecycle state machine.
+The structured-tool sidecar must never become a second transcript, queue,
+reasoning store or lifecycle state machine. Ambiguous identity is omitted rather
+than guessed.
 
 ## Cancellation rule
 
-Do not treat every transport disconnect as explicit user cancellation. The bridge needs a deliberate cancel path that reaches:
+Do not treat every transport disconnect as explicit user cancellation. The bridge
+uses a deliberate cancel path that reaches AGY's public conversation lifecycle:
 
-assistant-ui cancel -> AG-UI abort/cancel seam -> AGY conversation.cancel() -> reset_stream() -> wait_for_idle().
+assistant-ui cancel -> Maestro cancel endpoint -> AGY conversation.cancel() ->
+upstream run cleanup/lock release. A parked interrupt additionally uses the
+adapter reset/wait-for-idle path before the native runtime imports completed
+history.
 
-The implementation must not vendor the full ag-ui-antigravity agent. If upstream still lacks the required cancel behavior, use the smallest characterized adapter/subclass seam.
+The implementation must not vendor the full ag-ui-antigravity agent. The custom
+code is limited to the smallest characterized subclass/adapter seams above.
+
+## Relaxed guarantees
+
+The productive bridge intentionally does not recreate guarantees that the product
+no longer requires:
+
+- a worker/process death may fail the active turn; completed history remains usable;
+- an unsent assistant-ui queue entry does not need to survive a server restart;
+- AG-UI/assistant-ui message/tool ids may change across reload when content,
+  results and references are preserved and tools are not re-executed;
+- reasoning visibility is presentation-only and is not filtered by the backend.
 
 ## Mechanisms targeted for deletion after parity gates
 

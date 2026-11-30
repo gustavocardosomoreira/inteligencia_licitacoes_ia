@@ -81,6 +81,11 @@
 .maestro-run-tool-copy strong { color: #e2e8f0; font-size: 11px; font-weight: 650; overflow-wrap: anywhere; }
 .maestro-run-tool-copy span { color: #94a3b8; line-height: 1.4; }
 .maestro-run-inspect { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 4px; min-height: 28px; padding: 4px 7px; border: 1px solid rgba(56, 189, 248, .28); border-radius: 6px; background: transparent; color: #bae6fd; font-size: 10px; cursor: pointer; }
+.maestro-native-subagent { margin: 6px 0 2px 18px; padding: 7px; border: 1px solid rgba(56, 189, 248, .2); border-radius: 8px; background: rgba(15, 23, 42, .42); }
+.maestro-native-subagent-header { display: flex; align-items: flex-start; gap: 8px; }
+.maestro-native-subagent-copy { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; color: #94a3b8; font-size: 10.5px; }
+.maestro-native-subagent-copy strong { color: #bae6fd; font-size: 11px; overflow-wrap: anywhere; }
+.maestro-native-subagent-content { display: flex; flex-direction: column; gap: 6px; margin-top: 7px; padding-top: 7px; border-top: 1px solid rgba(148, 163, 184, .12); }
 .maestro-copy { display: flex; align-items: center; justify-content: center; width: 36px; height: 36px; color: var(--color-border); background: transparent; border: 1px solid var(--color-text-muted); border-radius: 6px; cursor: pointer; }
 .maestro-copy-done { display: none; }
 .maestro-copy[data-copied] .maestro-copy-idle { display: none; }

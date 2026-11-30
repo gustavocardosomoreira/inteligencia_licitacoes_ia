@@ -2,12 +2,9 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { ExportedMessageRepository, useAuiState, useRemoteThreadListRuntime } from '@assistant-ui/react';
 import { fromAgUiMessages, useAgUiRuntime } from '@assistant-ui/react-ag-ui';
 import { HttpAgent } from '@ag-ui/client';
-import { createClientMessageId, createRemoteThreadListAdapter } from './MaestroRuntimeAdapter';
+import { createClientMessageId, createRemoteThreadListAdapter } from './maestroRuntimeCatalog';
 import { useWorkspaceStore } from '../store/workspaceStore';
 import { API_BASE } from '../config/api';
-
-const empty = Object.freeze([]);
-const noActivityPage = async () => {};
 
 function useConversationRuntime({ apiBase, workspaceId, controls }) {
   const conversationId = useAuiState(s => s.threadListItem.remoteId);
@@ -159,7 +156,6 @@ export function useMaestroAgUiRuntimeAdapter({ apiBase = API_BASE, workspaceId }
       ...(content?.autonomous_candidate_id != null || content?.autonomousCandidateId != null
         ? { autonomous_candidate_id: content?.autonomous_candidate_id ?? content?.autonomousCandidateId } : {}),
       investigation_id: content?.investigationId ?? content?.investigation_id ?? null,
-      show_reasoning: content?.show_reasoning ?? (useWorkspaceStore.getState().showThinking === true),
     };
     // Keep the send bound to the conversation selected at invocation. Await the
     // SDK catalog, item initialization and history; only its composer queues.
@@ -224,10 +220,9 @@ export function useMaestroAgUiRuntimeAdapter({ apiBase = API_BASE, workspaceId }
       const parked = control?.hasPendingInterrupts();
       if (!thread.getState().isRunning && !parked) return;
       // This is the explicit user action, not the SDK's disconnect callback.
-      const cancel = control?.cancel();
-      thread.cancelRun();
       try {
-        await cancel;
+        await control?.cancel();
+        thread.cancelRun();
         // A parked run has no active stream to settle its interrupt. Import the
         // completed server history into the same native runtime and queue.
         if (parked) await control.reconcileHistory();
@@ -238,11 +233,5 @@ export function useMaestroAgUiRuntimeAdapter({ apiBase = API_BASE, workspaceId }
         }
       }
     },
-    transport: 'agui',
-    // Transitional view contract: the native runtime owns messages and activity.
-    // The old adapter retains its separate view contract until cutover.
-    activity: empty, turns: empty, activityHistoryHasMore: false,
-    activityHistoryStatus: 'idle', activityHistoryLoading: false,
-    activityHistoryError: null, loadMoreActivity: noActivityPage, sendError: null,
   };
 }

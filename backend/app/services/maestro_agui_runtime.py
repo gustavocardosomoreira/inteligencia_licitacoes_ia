@@ -6,6 +6,7 @@ owns dispatch, and assistant-ui owns the queue. No durable run scheduler.
 from __future__ import annotations
 
 import asyncio
+from contextlib import aclosing, asynccontextmanager
 from dataclasses import dataclass
 from uuid import uuid4
 
@@ -26,7 +27,7 @@ from app.services.maestro_agent import (
     _investigation_capability, default_agent_skills_path, default_agy_app_data_dir,
 )
 from app.services.maestro_agui_bridge import MaestroAguiAgent
-from app.services.maestro_agui_history import HistoryMismatch, StructuredToolHistory, project_completed_history
+from app.services.maestro_agui_history import HistoryMismatch, completed_final_answer, project_completed_history
 from app.workspace_core import AuthorizationDenied
 
 
@@ -40,7 +41,6 @@ class SendContext(BaseModel):
     candidate_id: int | None = None
     autonomous_candidate_id: int | None = None
     investigation_id: str | None = None
-    show_reasoning: bool = False
 
 
 @dataclass(frozen=True)
@@ -94,7 +94,6 @@ class ProductScope:
                     investigation_id=envelope.investigation_id, referenced_candidate_ids=envelope.candidate_ids,
                     authorization_policy=self.policy,
                 )
-                context.metadata["show_reasoning"] = envelope.show_reasoning
                 return context
         except AuthorizationDenied as exc:
             raise HTTPException(403, str(exc)) from exc
@@ -143,6 +142,16 @@ class MaestroAguiRuntime:
     def _key(scope):
         return scope.workspace_id, scope.conversation_id
 
+    def conversation_active(self, workspace_id: str, conversation_id: str) -> bool:
+        live = self._live.get((workspace_id, conversation_id))
+        return bool(live and (live.agent.busy or live.agent.parked))
+
+    @asynccontextmanager
+    async def deletion_guard(self):
+        """Serialize deletion with run admission and completed-history loading."""
+        async with self._lock:
+            yield
+
     @staticmethod
     def _envelope(scope, input_data, *, required=True):
         forwarded = input_data.forwarded_props or {}
@@ -164,7 +173,7 @@ class MaestroAguiRuntime:
         provider = RouterLLMBridge(router=service.llm, model="router-maestro").start()
         try:
             agent = MaestroAguiAgent(binding=scope.binding(), router_bridge=provider,
-                app_data_dir=self._app_data_dir or default_agy_app_data_dir(), forwarded_prompt_ids=lambda: (),
+                app_data_dir=self._app_data_dir or default_agy_app_data_dir(),
                 skills_paths=[default_agent_skills_path()], **kwargs)
         except BaseException:
             provider.stop()
@@ -184,13 +193,21 @@ class MaestroAguiRuntime:
                 self._live.pop(key)
                 await self._dispose(live)
 
+    async def _stream(self, key, agent, stream):
+        try:
+            async with aclosing(stream):
+                async for event in stream:
+                    yield event
+        finally:
+            await self._settled(key, agent)
+
     async def open_run(self, scope: ProductScope, input_data: RunAgentInput):
-        scope.authorize("agent_turn.begin")
         if input_data.thread_id != scope.conversation_id:
             raise HTTPException(400, "AG-UI thread does not match conversation")
         key = self._key(scope)
         user_messages = [m for m in input_data.messages if m.role == "user"]
         async with self._lock:
+            scope.authorize("agent_turn.begin")
             live = self._live.get(key)
             if live is not None:
                 if live.agent.busy:
@@ -205,7 +222,10 @@ class MaestroAguiRuntime:
                         raise HTTPException(409, "Resolve or cancel the parked turn before sending a new message")
                     if tool_signature(input_data.tools or []) != live.tool_signature:
                         raise HTTPException(409, "Parked turn cannot change its tool configuration")
-                    return live.agent.start_run(input_data.model_copy(update={"messages": [m for m in input_data.messages if m.role == "tool"]}))
+                    stream = live.agent.start_run(input_data.model_copy(
+                        update={"messages": [m for m in input_data.messages if m.role == "tool"]},
+                    ))
+                    return self._stream(key, live.agent, stream)
                 self._live.pop(key)
                 await self._dispose(live)
 
@@ -232,15 +252,15 @@ class MaestroAguiRuntime:
                 capabilities=CapabilitiesConfig(enable_subagents=deep, agent_behavior=types.AgentBehavior.INTERACTIVE,
                     enabled_tools=[types.BuiltinTools.ASK_QUESTION] + ([types.BuiltinTools.INVOKE_SUBAGENT] if deep else [])),
                 product_hooks=[hooks.stop(rule.stop)] if rule.available else [],
-                completion_pending=rule.pending, structured_sessions=scope.sessions,
-                show_reasoning=envelope.show_reasoning,
-                on_settled=lambda agent: self._settled(key, agent),
             )
             live = _LiveAdapter(agent, provider, scope.execution_context.principal, envelope,
                                 {m.id for m in user_messages}, tool_signature(input_data.tools or []))
             self._live[key] = live
             # Only the new prompt goes to AGY. Its own history is authoritative.
-            return agent.start_run(input_data.model_copy(update={"messages": [message.model_copy(update={"content": context.user_message})]}))
+            stream = agent.start_run(input_data.model_copy(
+                update={"messages": [message.model_copy(update={"content": context.user_message})]},
+            ))
+            return self._stream(key, agent, stream)
 
     async def cancel(self, scope, run_id):
         scope.authorize("agent_turn.control.cancel")
@@ -255,9 +275,22 @@ class MaestroAguiRuntime:
         return cancelled
 
     async def history(self, scope):
-        identity = scope.authorize("conversation.read")
+        def project(conversation, db):
+            return project_completed_history(conversation, scope.conversation_id)
+
+        return await self._read_completed(scope, project,
+            empty={"threadId": scope.conversation_id, "messages": [], "running": False})
+
+    async def final_answer(self, scope, user_message_id=None):
+        return await self._read_completed(
+            scope, lambda conversation, db: completed_final_answer(conversation, user_message_id),
+            empty=None,
+        )
+
+    async def _read_completed(self, scope, project, *, empty):
         key = self._key(scope)
         async with self._lock:
+            identity = scope.authorize("conversation.read")
             live = self._live.get(key)
             if live is not None:
                 if live.agent.busy or live.agent.parked:
@@ -265,14 +298,14 @@ class MaestroAguiRuntime:
                 self._live.pop(key)
                 await self._dispose(live)
             if not identity:
-                return {"threadId": scope.conversation_id, "messages": [], "running": False}
+                return empty
             agent, provider = self._build(scope, self._service(scope))
             try:
                 inp = RunAgentInput(threadId=scope.conversation_id, runId=str(uuid4()), messages=[], tools=[])
                 session = await agent.session_manager.get_or_create(scope.conversation_id,
                     signature=tool_signature([]), factory=lambda bridge, prev: agent._build_agent(bridge, inp, prev))
                 with scope.sessions() as db:
-                    return project_completed_history(session.conversation, StructuredToolHistory(db, scope.conversation_id), set())
+                    return project(session.conversation, db)
             except HistoryMismatch as exc:
                 raise HTTPException(409, str(exc)) from exc
             finally:
@@ -280,6 +313,12 @@ class MaestroAguiRuntime:
                     await agent.close()
                 finally:
                     provider.stop()
+
+    async def trajectory_history(self, scope):
+        """Read authoritative SDK steps for the scoped Investigation projection."""
+        return await self._read_completed(
+            scope, lambda conversation, db: conversation.history, empty=[],
+        )
 
     async def close(self):
         async with self._lock:

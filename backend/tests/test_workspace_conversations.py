@@ -382,7 +382,7 @@ def test_conversation_rename_rejects_titles_over_the_public_limit(client):
     assert too_long.status_code == 422
 
 
-def test_service_rejects_delete_when_conversation_lease_is_active(db_session):
+def test_service_ignores_legacy_lease_when_runtime_is_idle(db_session):
     from app.db.workspace_models import Workspace, WorkspaceConversation
 
     workspace = Workspace(
@@ -411,8 +411,7 @@ def test_service_rejects_delete_when_conversation_lease_is_active(db_session):
         cases, context, db_session, workspace.id, conversation.id
     )
     try:
-        with pytest.raises(ValueError, match="turno ativo"):
-            service.delete_conversation(db_session, workspace.id, conversation.id)
+        assert service.delete_conversation(db_session, workspace.id, conversation.id)["deleted_conversation_id"] == conversation.id
     finally:
         service.release_conversation_lease(db_session, workspace.id, lease.token, conversation.id)
 

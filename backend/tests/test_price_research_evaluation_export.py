@@ -113,7 +113,7 @@ def test_export_builder_creates_self_contained_packet_from_app_snapshots():
     assert payload["deterministic_output"] is None
 
 
-def test_database_capture_is_detached_from_later_workspace_changes():
+def test_database_capture_is_detached_from_later_workspace_changes(monkeypatch):
     engine = create_engine(
         "sqlite:///:memory:",
         connect_args={"check_same_thread": False},
@@ -136,7 +136,8 @@ def test_database_capture_is_detached_from_later_workspace_changes():
                 title="Fonte",
             )
             conversation = WorkspaceConversation(
-                id="conv-capture", workspace_id=workspace.id, title="Teste"
+                id="conv-capture", workspace_id=workspace.id, title="Teste",
+                sdk_conversation_id="agy-capture", sdk_storage_path="test-history"
             )
             turn = WorkspaceTurn(
                 id="turn-capture",
@@ -188,18 +189,26 @@ def test_database_capture_is_detached_from_later_workspace_changes():
                     conversation_id=conversation.id,
                     turn_id=turn.id,
                     role="assistant",
-                    content="Resultado final capturado.",
+                    content="Resposta legada obsoleta.",
                 )
             )
             db.commit()
 
+            from app.services.maestro_agui_runtime import MaestroAguiRuntime
+
+            async def completed_answer(self, scope, user_message_id=None):
+                assert scope.workspace_id == workspace.id
+                assert scope.conversation_id == conversation.id
+                assert user_message_id is None
+                return "Resultado final capturado."
+
+            monkeypatch.setattr(MaestroAguiRuntime, "final_answer", completed_answer)
             packet = capture_evaluation_packet_payload(
                 db,
                 workspace_id=workspace.id,
                 case_id="capture-case",
                 run_id=turn.id,
                 conversation_id=conversation.id,
-                turn_id=turn.id,
             )
             captured_price = packet["observations"][0]["unit_price"]
 

@@ -80,11 +80,13 @@ class WorkspaceCoreService:
         decision_service: Optional[CandidateDecisionService] = None,
         default_storage_path_provider: Optional[Callable[[str], str]] = None,
         candidate_commit_notifier: Optional[Callable[[str], None]] = None,
+        conversation_active: Optional[Callable[[str, str], bool]] = None,
     ) -> None:
         self._ingestion_service = ingestion_service
         self._decisions = decision_service or CandidateDecisionService()
         self._default_storage_path_provider = default_storage_path_provider
         self._candidate_commit_notifier = candidate_commit_notifier
+        self._conversation_active = conversation_active or (lambda _workspace, _conversation: False)
 
     @staticmethod
     def _candidate_write_dialect(db: Session) -> str:
@@ -1329,29 +1331,6 @@ class WorkspaceCoreService:
         db.refresh(conversation)
         return conversation
 
-    def _conversation_lease_is_active(
-        self, db: Session, workspace_id: str, conversation: WorkspaceConversation
-    ) -> bool:
-        identities = {
-            value
-            for value in (conversation.id, conversation.sdk_conversation_id)
-            if value
-        }
-        now = datetime.now(timezone.utc)
-        for lease in db.query(WorkspaceConversationLease).filter_by(
-            workspace_id=workspace_id
-        ):
-            if lease.conversation_id not in identities and not (
-                lease.conversation_id is None
-            ):
-                continue
-            expires_at = lease.expires_at
-            if expires_at.tzinfo is None:
-                expires_at = expires_at.replace(tzinfo=timezone.utc)
-            if expires_at > now:
-                return True
-        return False
-
     @staticmethod
     def _can_pin_directory_fd() -> bool:
         return all(
@@ -1510,7 +1489,7 @@ class WorkspaceCoreService:
         )
         if conversation is None:
             return None
-        if self._conversation_lease_is_active(db, workspace_id, conversation):
+        if self._conversation_active(workspace_id, conversation.id):
             raise ValueError("Não é possível excluir uma conversa com turno ativo.")
         return conversation
 

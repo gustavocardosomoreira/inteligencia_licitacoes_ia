@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ArrowLeft, ExternalLink, FileText, FlaskConical, ListOrdered, Search } from 'lucide-react';
+import { ArrowLeft, ExternalLink, FileText, FlaskConical, Search } from 'lucide-react';
 
 import { useWorkspaceStore } from '../store/workspaceStore';
 
@@ -216,110 +216,6 @@ function PanelHeader({ icon, title, subtitle, onClose, closeLabel }) {
         <ArrowLeft size={14} /> {closeLabel}
       </button>
     </header>
-  );
-}
-
-export function TrajectoryInspectorPanel({ workspaceId, subagent, onClose, onOpenArtifact }) {
-  const panelRef = useInitialPanelFocus();
-  const trajectoryId = subagent?.trajectory_id || subagent?.subagent_id || null;
-  const url = workspaceId && trajectoryId
-    ? `${API_BASE}/workspace/${workspaceId}/investigation-trajectories/${encodeURIComponent(trajectoryId)}`
-    : null;
-  const { loading, data, error } = useProjection(url);
-  const activity = Array.isArray(data?.activity) ? data.activity : [];
-  const status = data?.status || subagent?.status || 'unavailable';
-  const scope = data?.scope;
-
-  return (
-    <section ref={panelRef} tabIndex={-1} data-testid="subagent-inspector-modal" aria-labelledby="trajectory-inspector-title" style={panelStyle}>
-      <PanelHeader
-        icon={<ListOrdered size={17} />}
-        title="Inspeção read-only da trajetória"
-        subtitle={trajectoryId ? `ID da aplicação: ${trajectoryId}` : 'ID indisponível'}
-        onClose={onClose}
-        closeLabel="Voltar ao Chat Principal"
-      />
-      <h3 id="trajectory-inspector-title" style={{ margin: '0 0 4px', fontSize: '13px', color: '#7dd3fc' }}>
-        {data?.question || subagent?.trajectory_label || subagent?.name || 'Trajetória filha'}
-      </h3>
-      <div style={{ color: '#94a3b8', fontSize: '11px', marginBottom: '12px' }}>
-        Painel somente leitura. O composer abaixo continua endereçado ao Maestro.
-      </div>
-
-      {loading && <div role="status" style={{ fontSize: '12px', color: '#94a3b8' }}>Carregando estado canônico…</div>}
-      {error && (
-        <div role="alert" style={{ ...sectionStyle, borderColor: 'rgba(251, 191, 36, 0.45)', color: '#fde68a', marginBottom: '10px' }}>
-          Estado canônico indisponível: {error.message}. A atividade permanecerá oculta até a projeção segura estar disponível.
-        </div>
-      )}
-
-      <div style={{ display: 'grid', gap: '10px' }}>
-        <section style={sectionStyle} aria-label="Escopo e propósito">
-          <strong style={{ fontSize: '12px', color: '#f8fafc' }}>Escopo e propósito</strong>
-          <div style={{ marginTop: '6px', fontSize: '12px' }}>
-            {scope ? `${scope.population_count} ${scope.population_count === 1 ? 'candidato' : 'candidatos'} · scope ${scope.id}` : 'Escopo não projetado.'}
-          </div>
-          {data?.candidate && <div style={{ marginTop: '4px', fontSize: '12px' }}>Candidato: {data.candidate.title || data.candidate.id}</div>}
-          {data?.purpose && <div style={{ marginTop: '4px', fontSize: '12px' }}>Propósito: {data.purpose}</div>}
-          <div style={{ marginTop: '4px', fontSize: '12px' }}>Status: {status}</div>
-        </section>
-
-        <section style={sectionStyle} aria-label="Continuação e relações">
-          <strong style={{ fontSize: '12px', color: '#f8fafc' }}>Continuação e relações</strong>
-          <div style={{ marginTop: '6px', fontSize: '12px' }}>Continuação: {data?.continuation?.status || 'não informada'}</div>
-          {data?.checkpoint?.id && <div style={{ marginTop: '4px', fontSize: '12px' }}>Checkpoint: {data.checkpoint.id}</div>}
-          {data?.trajectory?.root_turn_id && <div style={{ marginTop: '4px', fontSize: '12px' }}>Pai (Maestro): {data.trajectory.root_turn_id}</div>}
-          {data?.trajectory?.predecessor_id && <div style={{ marginTop: '4px', fontSize: '12px' }}>Anterior: {data.trajectory.predecessor_id}</div>}
-          {data?.trajectory?.successor_id && <div style={{ marginTop: '4px', fontSize: '12px' }}>Sucessora: {data.trajectory.successor_id}</div>}
-          <SmallList items={data?.continuation?.next_steps} empty="Sem próximos passos registrados." />
-          <SmallList items={data?.continuation?.limitations} empty="Sem limitações registradas nesta continuidade." />
-        </section>
-
-        <section style={sectionStyle} aria-label="Atividade segura">
-          <strong style={{ fontSize: '12px', color: '#f8fafc' }}>Atividade segura</strong>
-          {loading ? (
-            <div style={{ marginTop: '6px', color: '#94a3b8', fontSize: '12px' }}>Carregando atividade canônica…</div>
-          ) : error ? (
-            <div style={{ marginTop: '6px', color: '#94a3b8', fontSize: '12px' }}>Atividade segura indisponível.</div>
-          ) : activity.length > 0 ? (
-            <ol style={{ margin: '8px 0 0', paddingLeft: '20px', fontSize: '12px', lineHeight: 1.55 }}>
-              {activity.map((item) => (
-                <li key={item.id}>
-                  {item.tool_name && <span style={{ color: '#7dd3fc' }}>{item.tool_name}: </span>}
-                  {item.summary || item.text || 'Atividade registrada.'}
-                </li>
-              ))}
-            </ol>
-          ) : (
-            <div style={{ marginTop: '6px', color: '#94a3b8', fontSize: '12px' }}>Nenhuma atividade segura disponível.</div>
-          )}
-        </section>
-
-        <section style={sectionStyle} aria-label="Evidência admitida">
-          <strong style={{ fontSize: '12px', color: '#f8fafc' }}>Evidência admitida</strong>
-          <EvidenceList evidence={data?.admitted_evidence} />
-        </section>
-
-        {data?.checkpoint && (
-          <section style={sectionStyle} aria-label="Checkpoint">
-            <strong style={{ fontSize: '12px', color: '#f8fafc' }}>Questões abertas do checkpoint</strong>
-            <SmallList items={data.checkpoint.open_questions} />
-          </section>
-        )}
-      </div>
-
-      {data?.investigation_id && onOpenArtifact && (
-        <button
-          type="button"
-          onClick={() => onOpenArtifact(data.investigation_id)}
-          className="interactive-btn"
-          style={{ ...actionStyle, width: '100%', marginTop: '12px' }}
-          aria-label="Abrir Research Artifact"
-        >
-          <FlaskConical size={14} /> Abrir Research Artifact
-        </button>
-      )}
-    </section>
   );
 }
 

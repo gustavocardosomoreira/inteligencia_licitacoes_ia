@@ -220,10 +220,12 @@ it('real child step attribution on wire and native assistant output', async () =
   useWorkspaceStore.setState(catalog('ws', 'child'));
   mount(); await ready(); await send('child-case'); await complete(0);
   const events = runs()[0].events;
-  const start = events.find(e => e.type === 'STEP_STARTED');
+  const start = events.find(e => e.type === 'SUBAGENT_STARTED');
   expect(start).toBeDefined();
-  expect(events).toEqual(expect.arrayContaining([expect.objectContaining({type: 'STEP_FINISHED', stepName: start.stepName})]));
+  expect(events).toEqual(expect.arrayContaining([
+    expect.objectContaining({ type: 'SUBAGENT_FINISHED', subagentRunId: start.subagentRunId }),
+  ]));
   await until(() => expect(texts(current()).join(' ')).toContain('child-evidence-result'));
-  // The native subscriber currently ignores step boundaries; wire attribution
-  // is not proof of attribution in rendered assistant-ui messages.
+  // Native AG-UI subagent events are now the wire contract consumed by
+  // assistant-ui/react-ag-ui for nested child messages.
 }, 120000);

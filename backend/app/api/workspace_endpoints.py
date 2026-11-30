@@ -379,10 +379,12 @@ def get_candidate_decision_service() -> CandidateDecisionService:
     return CandidateDecisionService()
 
 
-def get_workspace_core(db: Session = Depends(get_db)) -> WorkspaceCoreService:
+def get_workspace_core(request: Request, db: Session = Depends(get_db)) -> WorkspaceCoreService:
     from app.services.scheduler import wake_after_candidate_commit
 
+    runtime = getattr(request.app.state, "maestro_agui_runtime", None)
     return WorkspaceCoreService(
+        conversation_active=runtime.conversation_active if runtime else None,
         ingestion_service=IngestionService(db_session=db),
         candidate_commit_notifier=wake_after_candidate_commit,
     )
@@ -449,13 +451,6 @@ def get_price_report_cases(
     )
 
 
-def get_investigation_projection_service(
-    policy: AuthorizationPolicy = Depends(get_authorization_policy),
-    price_research: PriceResearchCases = Depends(get_price_report_cases),
-) -> InvestigationProjectionService:
-    return InvestigationProjectionService(policy, price_research=price_research)
-
-
 def get_investigation_cases(
     policy: AuthorizationPolicy = Depends(get_authorization_policy),
 ) -> InvestigationCases:
@@ -514,6 +509,36 @@ def get_agent_turn_cases(
     policy: AuthorizationPolicy = Depends(get_authorization_policy),
 ) -> AgentTurnCases:
     return AgentTurnCases(core, policy)
+
+
+def get_investigation_projection_service(
+    request: Request,
+    policy: AuthorizationPolicy = Depends(get_authorization_policy),
+    price_research: PriceResearchCases = Depends(get_price_report_cases),
+    workspaces: WorkspaceLifecycleCases = Depends(get_workspace_cases),
+    conversations: ConversationCases = Depends(get_conversation_cases),
+    turns: AgentTurnCases = Depends(get_agent_turn_cases),
+    context_service: WorkspaceContextService = Depends(get_workspace_context_service),
+) -> InvestigationProjectionService:
+    def trajectory_history(db, context, workspace_id, conversation_id):
+        from anyio import from_thread
+        from app.services.maestro_agui_runtime import ProductScope
+
+        runtime = getattr(request.app.state, "maestro_agui_runtime", None)
+        if runtime is None:
+            raise HTTPException(503, "Maestro AG-UI runtime unavailable")
+        scope = ProductScope(
+            workspace_id, conversation_id, context, policy,
+            sessionmaker(bind=db.get_bind(), expire_on_commit=False),
+            workspaces, conversations, turns, context_service,
+        )
+        # The synchronous projection runs in a FastAPI worker; AGY stays on
+        # the same event loop as the product runtime and its existing lock.
+        return from_thread.run(runtime.trajectory_history, scope)
+
+    return InvestigationProjectionService(
+        policy, price_research=price_research, trajectory_history=trajectory_history,
+    )
 
 
 def get_candidate_decision_cases(
@@ -1050,15 +1075,21 @@ def rename_workspace_conversation(
     "/{workspace_id}/conversations/{conversation_id}",
     summary="Excluir conversa durável",
 )
-def delete_workspace_conversation(
+async def delete_workspace_conversation(
     workspace_id: str,
     conversation_id: str,
+    request: Request,
     db: Session = Depends(get_db),
     context: ExecutionContext = Depends(get_execution_context),
     cases: ConversationCases = Depends(get_conversation_cases),
 ):
     try:
-        result = cases.delete(db, context, workspace_id, conversation_id)
+        runtime = getattr(request.app.state, "maestro_agui_runtime", None)
+        if runtime is None:
+            result = cases.delete(db, context, workspace_id, conversation_id)
+        else:
+            async with runtime.deletion_guard():
+                result = cases.delete(db, context, workspace_id, conversation_id)
     except AuthorizationDenied as exc:
         _raise_case_error(exc)
     except ValueError as exc:

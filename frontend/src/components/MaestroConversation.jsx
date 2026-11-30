@@ -1,4 +1,4 @@
-import React, { createContext, useContext } from 'react';
+import React, { useState } from 'react';
 import {
   ActionBarPrimitive,
   ChainOfThoughtByIndicesProvider,
@@ -11,12 +11,10 @@ import {
 import { MarkdownTextPrimitive } from '@assistant-ui/react-markdown';
 import { AlertCircle, ArrowDown, Check, ChevronDown, Copy, Search, Wrench } from 'lucide-react';
 import remarkGfm from 'remark-gfm';
-import { defaultUrlTransform } from 'react-markdown';
+import ReactMarkdown, { defaultUrlTransform } from 'react-markdown';
 import CitationBadge from './CitationBadge';
 import { useWorkspaceStore } from '../store/workspaceStore';
 import './MaestroConversation.css';
-
-const ConversationContext = createContext(null);
 
 function citationLinks(text) {
   return text.replace(/\[([^\]]+)\](?!\()/g, (match, label) => (
@@ -53,57 +51,47 @@ function MarkdownText() {
     urlTransform={(url) => url.startsWith('citation://') ? url : defaultUrlTransform(url)} />;
 }
 
-function activityIdForPart(part) {
-  const value = part.type === 'tool-call' ? part.toolCallId : part.id;
-  return String(value || '').startsWith('activity:') ? String(value).slice('activity:'.length) : null;
-}
-
-function verifiedChildForPart(part, activity) {
-  const activityId = activityIdForPart(part);
-  if (!activityId) return null;
-  return activity.find((item) => String(item.id) === activityId
-    && item.trajectory_kind === 'child'
-    && item.trajectory_attribution === 'verified'
-    && item.trajectory_id) || null;
-}
-
-function InspectTrajectory({ item }) {
-  const state = useContext(ConversationContext);
-  if (!item || !state?.onInspectSubagent) return null;
-  return (
-    <button
-      type="button"
-      className="maestro-run-inspect interactive-btn"
-      onClick={() => state.onInspectSubagent({
-        trajectory_id: item.trajectory_id,
-        subagent_id: item.trajectory_id,
-        parent_turn_id: item.parent_turn_id,
-        trajectory_kind: item.trajectory_kind,
-        trajectory_label: item.trajectory_label,
-        status: item.status,
-      })}
-      aria-label={`Inspecionar ${item.trajectory_label || 'trajetória'}`}
-    >
-      <Search size={12} /> Inspecionar
-    </button>
-  );
-}
-
 function ReasoningPart({ part }) {
-  const state = useContext(ConversationContext);
-  const child = verifiedChildForPart(part, state.activity);
   if (!part.text?.trim()) return null;
   return (
     <div className="maestro-run-reasoning" data-testid="run-reasoning">
       <MarkdownText />
-      <InspectTrajectory item={child} />
     </div>
   );
 }
 
-function ToolCallPart({ part }) {
-  const state = useContext(ConversationContext);
-  const child = verifiedChildForPart(part, state.activity);
+function NativeMarkdown({ text }) {
+  if (!text?.trim()) return null;
+  return (
+    <div className="maestro-markdown">
+      <ReactMarkdown
+        remarkPlugins={REMARK_PLUGINS}
+        components={MARKDOWN_COMPONENTS}
+        urlTransform={(url) => url.startsWith('citation://') ? url : defaultUrlTransform(url)}
+      >
+        {citationLinks(text)}
+      </ReactMarkdown>
+    </div>
+  );
+}
+
+function subagentMetadata(message) {
+  const metadata = message?.metadata?.custom?.agui;
+  return metadata && typeof metadata === 'object' ? metadata : {};
+}
+
+function subagentStatus(message) {
+  switch (message?.status?.type) {
+    case 'running':
+    case 'in_progress': return 'Em andamento';
+    case 'requires-action': return 'Aguardando decisão';
+    case 'incomplete': return 'Falhou';
+    case 'complete': return 'Concluído';
+    default: return 'Registrado';
+  }
+}
+
+function NativeNestedTool({ part }) {
   const failed = part.isError === true;
   const running = part.isPreliminary === true;
   const summary = typeof part.result === 'string'
@@ -111,14 +99,81 @@ function ToolCallPart({ part }) {
     : running ? 'Em andamento…' : failed ? 'Falha na execução.' : 'Concluída.';
   return (
     <div className={`maestro-run-tool${failed ? ' is-error' : ''}`} role={failed ? 'alert' : undefined}
-      data-testid="run-tool-call" data-tool-name={part.toolName || 'ferramenta'}>
+      data-testid="native-subagent-tool" data-tool-name={part.toolName || 'ferramenta'}>
       <Wrench size={13} aria-hidden="true" />
       <div className="maestro-run-tool-copy">
         <strong>{part.toolName || 'Ferramenta'}</strong>
         <span>{summary}</span>
       </div>
-      <InspectTrajectory item={child} />
     </div>
+  );
+}
+
+function NativeSubagentContent({ message }) {
+  return (
+    <div className="maestro-native-subagent-content">
+      {(message?.content || []).map((part, index) => {
+        const key = part.id || part.toolCallId || `${part.type}-${index}`;
+        if (part.type === 'reasoning') {
+          return <div key={key} className="maestro-run-reasoning"><NativeMarkdown text={part.text} /></div>;
+        }
+        if (part.type === 'tool-call') {
+          return (
+            <React.Fragment key={key}>
+              <NativeNestedTool part={part} />
+              {(part.messages || []).map((nested) => <NativeSubagentCard key={nested.id} message={nested} />)}
+            </React.Fragment>
+          );
+        }
+        if (part.type === 'text') return <NativeMarkdown key={key} text={part.text} />;
+        return null;
+      })}
+    </div>
+  );
+}
+
+function NativeSubagentCard({ message }) {
+  const [expanded, setExpanded] = useState(false);
+  const metadata = subagentMetadata(message);
+  const name = metadata.name || 'Subagente';
+  return (
+    <section className="maestro-native-subagent" data-testid="native-subagent" data-subagent-id={message?.id}>
+      <div className="maestro-native-subagent-header">
+        <div className="maestro-native-subagent-copy">
+          <strong>{name}</strong>
+          {metadata.description && <span>{metadata.description}</span>}
+          <span>{subagentStatus(message)}</span>
+        </div>
+        <button type="button" className="maestro-run-inspect interactive-btn"
+          aria-expanded={expanded}
+          aria-label={`Inspecionar ${name}`}
+          onClick={() => setExpanded((value) => !value)}>
+          <Search size={12} /> Inspecionar
+        </button>
+      </div>
+      {expanded && <NativeSubagentContent message={message} />}
+    </section>
+  );
+}
+
+function ToolCallPart({ part }) {
+  const failed = part.isError === true;
+  const running = part.isPreliminary === true;
+  const summary = typeof part.result === 'string'
+    ? part.result
+    : running ? 'Em andamento…' : failed ? 'Falha na execução.' : 'Concluída.';
+  return (
+    <>
+      <div className={`maestro-run-tool${failed ? ' is-error' : ''}`} role={failed ? 'alert' : undefined}
+        data-testid="run-tool-call" data-tool-name={part.toolName || 'ferramenta'}>
+        <Wrench size={13} aria-hidden="true" />
+        <div className="maestro-run-tool-copy">
+          <strong>{part.toolName || 'Ferramenta'}</strong>
+          <span>{summary}</span>
+        </div>
+      </div>
+      {(part.messages || []).map((message) => <NativeSubagentCard key={message.id} message={message} />)}
+    </>
   );
 }
 
@@ -212,70 +267,17 @@ const MESSAGE_COMPONENTS = { Message: ConversationMessage };
 
 export function MaestroConversation({
   children,
-  activity = [],
-  onInspectSubagent,
-  activityHistoryHasMore = null,
-  activityHistoryStatus = 'idle',
-  activityHistoryLoading = false,
-  activityHistoryError = null,
-  onLoadMoreActivity,
 }) {
-  const context = { activity, onInspectSubagent };
   return (
-    <ConversationContext.Provider value={context}>
-      <div className="maestro-transcript">
+    <div className="maestro-transcript">
         <ThreadPrimitive.Viewport className="maestro-message-feed" role="log" aria-label="Mensagens do Maestro"
           aria-live="polite" scrollToBottomOnRunStart={false}>
           <ThreadPrimitive.Messages components={MESSAGE_COMPONENTS} />
-          {activityHistoryStatus === 'loading' && (
-            <div role="status" data-testid="activity-history-continuation" style={{
-              padding: '8px 10px', color: '#94a3b8', fontSize: '11px', textAlign: 'center',
-            }}>
-              {activityHistoryHasMore === true
-                ? 'Carregando continuação do histórico de atividade…'
-                : 'Carregando histórico de atividade…'}
-            </div>
-          )}
-          {activityHistoryStatus === 'error' && (
-            <div role="alert" data-testid="activity-history-error" style={{
-              display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '10px',
-              flexWrap: 'wrap', padding: '8px 10px', color: '#fde68a', fontSize: '11px',
-            }}>
-              <span>{activityHistoryError || 'Não foi possível carregar todo o histórico de atividade. Os registros já exibidos foram preservados.'}</span>
-              <button
-                type="button"
-                className="codex-pill-btn codex-pill-btn-secondary interactive-btn"
-                data-testid="activity-history-retry"
-                disabled={activityHistoryLoading}
-                onClick={() => onLoadMoreActivity?.()}
-                style={{ minHeight: '30px', padding: '5px 10px', fontSize: '11px' }}
-              >
-                Tentar novamente
-              </button>
-            </div>
-          )}
-          {activityHistoryStatus === 'ready' && activityHistoryHasMore === true && (
-            <div role="status" style={{
-              display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '10px',
-              padding: '8px 10px', color: '#94a3b8', fontSize: '11px',
-            }}>
-              <span>Há mais atividade registrada para esta conversa.</span>
-              <button
-                type="button"
-                className="codex-pill-btn codex-pill-btn-secondary interactive-btn"
-                onClick={() => onLoadMoreActivity?.()}
-                style={{ minHeight: '30px', padding: '5px 10px', fontSize: '11px' }}
-              >
-                Carregar mais atividade
-              </button>
-            </div>
-          )}
           {children}
         </ThreadPrimitive.Viewport>
         <ThreadPrimitive.ScrollToBottom className="maestro-scroll-latest" behavior="instant" aria-label="Ir para a última mensagem">
           <ArrowDown size={15} /> Última mensagem
         </ThreadPrimitive.ScrollToBottom>
-      </div>
-    </ConversationContext.Provider>
+    </div>
   );
 }

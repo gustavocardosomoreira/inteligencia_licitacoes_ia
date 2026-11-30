@@ -106,9 +106,7 @@ export function useMaestroComposerExtensions({
     inputRef.current?.focus();
   }, [inputRef]);
 
-  const usesMaestroTransport = isRunning || selectedReferences.length > 0;
   const handleSubmit = useCallback((event) => {
-    if (!usesMaestroTransport) return;
     event.preventDefault();
     const referenceText = selectedReferences.map((reference) => {
       if (!reference.ataPncpId) return reference.reference;
@@ -125,7 +123,7 @@ export function useMaestroComposerExtensions({
       : submittedText);
     setDraft('');
     setSelectedReferences([]);
-  }, [draft, handleSendMessage, selectedReferences, setDraft, usesMaestroTransport]);
+  }, [draft, handleSendMessage, selectedReferences, setDraft]);
 
   const handleRunningKeyDown = useCallback((event) => {
     if (event.defaultPrevented || !isRunning || event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing) return;
@@ -141,7 +139,6 @@ export function useMaestroComposerExtensions({
     removeReference,
     selectedReferences,
     slash,
-    usesMaestroTransport,
   };
 }
 

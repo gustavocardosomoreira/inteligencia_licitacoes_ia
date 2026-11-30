@@ -1,4 +1,5 @@
 """Contract tests for the scoped AG-UI spine (no external model calls)."""
+import json
 from pathlib import Path
 
 import pytest
@@ -33,6 +34,49 @@ class LocalRouter:
                             "finish_reason": "stop"}]}
 
 
+class SubagentRouter(LocalRouter):
+    def __init__(self):
+        super().__init__()
+        self.launched = False
+
+    @staticmethod
+    def tool(name, args, call_id):
+        return {"choices": [{"delta": {"role": "assistant", "tool_calls": [{
+            "index": 0,
+            "id": call_id,
+            "type": "function",
+            "function": {"name": name, "arguments": json.dumps(args)},
+        }]}, "finish_reason": "tool_calls"}]}
+
+    async def astream_raw(self, messages, **kwargs):
+        self.calls.append(messages)
+        prompt = "\n".join(str(getattr(message, "content", "")) for message in messages)
+        names = {
+            (tool.get("function") or {}).get("name")
+            for tool in kwargs.get("tools") or []
+            if isinstance(tool, dict)
+        }
+        if "child-evidence" in prompt:
+            yield {"choices": [{"delta": {"role": "assistant", "content": "child result"},
+                                "finish_reason": "stop"}]}
+            return
+        if "delegate-child" in prompt and "invoke_subagent" in names and not self.launched:
+            if getattr(messages[-1], "type", None) != "tool":
+                self.launched = True
+                yield self.tool(
+                    "invoke_subagent",
+                    {"Subagents": [{
+                        "TypeName": "deep-document-analysis",
+                        "Role": "analista",
+                        "Prompt": "child-evidence",
+                    }]},
+                    "model-child-launch",
+                )
+                return
+        yield {"choices": [{"delta": {"role": "assistant", "content": "parent result"},
+                            "finish_reason": "stop"}]}
+
+
 def request(run_id, message_id, content):
     return RunAgentInput(
         threadId="conv-a", runId=run_id,
@@ -40,13 +84,12 @@ def request(run_id, message_id, content):
     )
 
 
-def make_agent(binding, bridge, tmp_path, forwarded=lambda: set(), **kwargs):
+def make_agent(binding, bridge, tmp_path, **kwargs):
     from app.services.maestro_agui_bridge import MaestroAguiAgent
 
     return MaestroAguiAgent(
         binding=binding, router_bridge=bridge,
         app_data_dir=str(tmp_path / "home"),
-        forwarded_prompt_ids=forwarded,
         system_instructions="Scoped procurement test",
         capabilities=CapabilitiesConfig(
             enable_subagents=False,
@@ -63,7 +106,7 @@ async def collect(agent, inp):
 
 
 @pytest.mark.asyncio
-async def test_persistent_binding_resumes_same_conversation_without_prompt_replay(tmp_path):
+async def test_persistent_binding_resumes_same_conversation(tmp_path):
     binding = Binding(tmp_path / "history")
     router = LocalRouter()
     with RouterLLMBridge(router=router, model="router-maestro") as bridge:
@@ -76,11 +119,8 @@ async def test_persistent_binding_resumes_same_conversation_without_prompt_repla
         finally:
             await agent.close()
 
-        agent = make_agent(binding, bridge, tmp_path, forwarded=lambda: {"u1"})
+        agent = make_agent(binding, bridge, tmp_path)
         try:
-            events = await collect(agent, request("replay", "u1", "first"))
-            assert events[-1].type == "RUN_FINISHED", events
-            assert len(router.calls) == 1
             events = await collect(agent, request("run-2", "u2", "second"))
             assert events[-1].type == "RUN_FINISHED", events
             assert len(router.calls) == 2
@@ -123,7 +163,6 @@ async def test_explicit_cancel_drains_before_next_run(tmp_path):
             order = []
             original_cancel = session.conversation.cancel
             original_reset = session.reset_stream
-            original_idle = session.conversation.wait_for_idle
 
             async def cancel():
                 assert session.lock.locked()
@@ -135,22 +174,15 @@ async def test_explicit_cancel_drains_before_next_run(tmp_path):
                 order.append("reset")
                 return await original_reset()
 
-            async def idle():
-                assert session.lock.locked()
-                order.append("idle")
-                await original_idle()
-
             session.conversation.cancel = cancel
             session.reset_stream = reset
-            session.conversation.wait_for_idle = idle
             assert await asyncio.wait_for(agent.cancel("a"), 20)
             events = await asyncio.wait_for(first, 10)
             assert events[-1].type == "RUN_ERROR"
             assert events[-1].code == "CANCELLED"
-            assert order == ["cancel", "reset", "idle"]
+            assert order == ["cancel", "reset"]
             session.conversation.cancel = original_cancel
             session.reset_stream = original_reset
-            session.conversation.wait_for_idle = original_idle
             assert session.conversation.is_idle
             assert not session.lock.locked()
             assert not await agent.cancel("a")
@@ -164,7 +196,6 @@ async def test_explicit_cancel_drains_before_next_run(tmp_path):
             if "session" in locals():
                 session.conversation.cancel = original_cancel
                 session.reset_stream = original_reset
-                session.conversation.wait_for_idle = original_idle
             if not first.done():
                 first.cancel()
             await agent.close()
@@ -201,7 +232,6 @@ async def test_product_configuration_survives_official_agent_factory(tmp_path):
         agent = MaestroAguiAgent(
             binding=binding, router_bridge=bridge,
             app_data_dir=str(tmp_path / "home"),
-            forwarded_prompt_ids=lambda: set(),
             system_instructions="Scoped domain instructions",
             capabilities=capabilities, tools=[lookup], subagents=[child],
             workspaces=[str(tmp_path)], skills_paths=[str(tmp_path / "skills")],
@@ -229,7 +259,7 @@ async def test_product_configuration_survives_official_agent_factory(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_disconnect_detaches_without_cancel(tmp_path):
+async def test_disconnect_releases_request_lifetime_run(tmp_path):
     import asyncio
     import threading
 
@@ -252,8 +282,10 @@ async def test_disconnect_detaches_without_cancel(tmp_path):
         stream = agent.run(request("a", "u1", "first"))
         try:
             assert (await anext(stream)).type == "RUN_STARTED"
+            pending = asyncio.create_task(anext(stream))
             await wait_until(lambda: len(router.calls) == 1)
             session = agent.session_manager.get("conv-a")
+            assert session is not None
             original_cancel = session.conversation.cancel
             cancelled = []
 
@@ -262,12 +294,14 @@ async def test_disconnect_detaches_without_cancel(tmp_path):
                 await original_cancel()
 
             session.conversation.cancel = cancel
+            pending.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await pending
             await stream.aclose()
             assert not cancelled
-            assert session.lock.locked()
+            assert not session.lock.locked()
+            assert not agent.busy
             router.release.set()
-            await wait_until(lambda: session.conversation.is_idle and not session.lock.locked())
-            assert not cancelled
             assert binding.load().sdk_conversation_id
             events = await collect(agent, request("b", "u2", "second"))
             assert events[-1].type == "RUN_FINISHED", events
@@ -276,9 +310,61 @@ async def test_disconnect_detaches_without_cancel(tmp_path):
         finally:
             router.release.set()
             await stream.aclose()
-            if "session" in locals():
+            if "session" in locals() and "original_cancel" in locals():
                 session.conversation.cancel = original_cancel
             await agent.close()
+
+
+@pytest.mark.asyncio
+async def test_real_agy_child_trajectory_emits_native_agui_subagent_events(tmp_path):
+    from app.services.maestro_agui_bridge import MaestroAguiAgent
+
+    binding = Binding(tmp_path / "history")
+    router = SubagentRouter()
+    child = types.SubagentConfig(
+        name="deep-document-analysis",
+        description="Read one scoped document",
+        capabilities=types.SubagentCapabilities(enabled_tools=[]),
+    )
+    capabilities = CapabilitiesConfig(
+        enable_subagents=True,
+        allowed_subagents=["deep-document-analysis"],
+        enabled_tools=[types.BuiltinTools.INVOKE_SUBAGENT],
+        agent_behavior=types.AgentBehavior.AUTONOMOUS,
+    )
+    with RouterLLMBridge(router=router, model="router-maestro") as bridge:
+        agent = MaestroAguiAgent(
+            binding=binding,
+            router_bridge=bridge,
+            app_data_dir=str(tmp_path / "home"),
+            system_instructions="Delegate when requested",
+            capabilities=capabilities,
+            subagents=[child],
+            workspaces=[str(tmp_path)],
+        )
+        try:
+            events = await collect(agent, request("child-run", "u-child", "delegate-child"))
+        finally:
+            await agent.close()
+
+    starts = [event for event in events if event.type == "SUBAGENT_STARTED"]
+    finishes = [event for event in events if event.type == "SUBAGENT_FINISHED"]
+    assert len(starts) == 1, [event.type for event in events]
+    assert len(finishes) == 1, [event.type for event in events]
+    assert finishes[0].subagent_run_id == starts[0].subagent_run_id
+    parent_calls = {
+        event.tool_call_id
+        for event in events
+        if event.type == "TOOL_CALL_START" and event.tool_call_name == "invoke_subagent"
+    }
+    assert starts[0].parent_tool_call_id in parent_calls
+    assert any(
+        getattr(event, "subagent_run_id", None) == starts[0].subagent_run_id
+        and event.type == "TEXT_MESSAGE_CONTENT"
+        and "child result" in event.delta
+        for event in events
+    )
+    assert not any(event.type in {"STEP_STARTED", "STEP_FINISHED"} for event in events)
 
 
 def test_scoped_agui_router_delegates_and_rejects_wrong_thread():

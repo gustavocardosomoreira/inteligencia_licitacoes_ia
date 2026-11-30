@@ -1,4 +1,4 @@
-import React, { useRef, useSyncExternalStore } from 'react';
+import React, { useRef } from 'react';
 import { Send } from 'lucide-react';
 import { ComposerPrimitive, QueueItemPrimitive, useAui, useAuiState } from '@assistant-ui/react';
 import { useWorkspaceStore } from '../store/workspaceStore';
@@ -16,15 +16,7 @@ import {
  * @param {Function} handleSendMessage - Callback receiving submitted text
  * @param {boolean} isRunning - If the agent is currently streaming a response
  */
-const emptyQueue = [];
-const noQueueSubscription = () => () => {};
-
-export default function ChatComposer({ handleSendMessage, isRunning, keyboardOpen = false, pendingQueue }) {
-  const pendingItems = useSyncExternalStore(
-    pendingQueue?.subscribe || noQueueSubscription,
-    () => pendingQueue?.adapter.items || emptyQueue,
-    () => emptyQueue,
-  );
+export default function ChatComposer({ handleSendMessage, isRunning, keyboardOpen = false }) {
   const searchBrowserReferences = useWorkspaceStore(state => state.searchBrowserReferences);
   const workspaceId = useWorkspaceStore(state => state.currentWorkspace?.id);
   const activeThreadId = useWorkspaceStore(state => state.activeThreadId);
@@ -55,13 +47,7 @@ export default function ChatComposer({ handleSendMessage, isRunning, keyboardOpe
 
   return (
     <div className="maestro-composer" data-keyboard-open={keyboardOpen ? 'true' : 'false'} style={{ position: 'relative' }}>
-      {pendingItems.length > 0 && (
-        <div aria-label="Mensagens pendentes" role="status" style={{ padding: '0 14px 10px', color: 'var(--maestro-panel-fg)', fontSize: 12, whiteSpace: 'pre-wrap' }}>
-          <span>Na fila</span>
-          {pendingItems.map(item => <div key={item.id}>{item.parts.filter(part => part.type === 'text').map(part => part.text).join('\n')}</div>)}
-        </div>
-      )}
-      {!pendingQueue && nativeQueueSize > 0 && (
+      {nativeQueueSize > 0 && (
         <div aria-label="Mensagens pendentes" role="status" style={{ padding: '0 14px 10px', color: 'var(--maestro-panel-fg)', fontSize: 12, whiteSpace: 'pre-wrap' }}>
           <span>Na fila</span>
           <ComposerPrimitive.Queue>
