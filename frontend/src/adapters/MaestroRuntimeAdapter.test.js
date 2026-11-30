@@ -18,11 +18,33 @@ import {
   projectLiveTurnActivity,
   completeWorkspaceChatSnapshot,
   buildCheckpointInputPayload,
+  toAssistantUIMessage,
 } from './MaestroRuntimeAdapter';
 import { renderHook, act, waitFor, cleanup } from '@testing-library/react';
 import { useWorkspaceStore } from '../store/workspaceStore';
 
 afterEach(cleanup);
+
+describe('Assistant UI message boundary', () => {
+  it('normalizes user messages without publishing assistant-only status', () => {
+    const message = toAssistantUIMessage({ id: 'user-1', role: 'user', status: { type: 'complete' }, content: 'Compare os preços.', turn_id: 'turn-1' });
+    expect(message.content).toEqual([{ type: 'text', text: 'Compare os preços.' }]);
+    expect(message).not.toHaveProperty('status');
+    expect(message.metadata.custom.turn_id).toBe('turn-1');
+  });
+
+  it('exposes durable reasoning to primitives while preserving source identity and stored format', () => {
+    const stored = { id: 'assistant-1', role: 'assistant', status: { type: 'in_progress' },
+      content: [{ type: 'reasoning', reasoning: 'Conferindo as fontes.' }, { type: 'text', text: 'Resposta.' }],
+      metadata: { custom: { turn_id: 'turn-2' } } };
+    const message = toAssistantUIMessage(stored);
+    expect(message.content[0]).toEqual({ type: 'reasoning', text: 'Conferindo as fontes.' });
+    expect(message.id).toBe(stored.id);
+    expect(message.status.type).toBe('in_progress');
+    expect(message.metadata.custom.turn_id).toBe('turn-2');
+    expect(stored.content[0]).toEqual({ type: 'reasoning', reasoning: 'Conferindo as fontes.' });
+  });
+});
 
 describe('extractUserText - content serialization (regression: [object Object] bug)', () => {
   it('should extract text from a bare array of content parts', () => {

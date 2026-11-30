@@ -2,7 +2,9 @@
 import React from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { act, render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react';
-import { AgentChatWindow, activityForAssistantMessage } from './AgentChatWindow';
+import { useExternalStoreRuntime } from '@assistant-ui/react';
+import { AgentChatWindow } from './AgentChatWindow';
+import { activityForAssistantMessage } from './maestroConversationUtils';
 
 describe('activityForAssistantMessage', () => {
   it('never positional-maps activity when an earlier assistant turn has none', () => {
@@ -21,7 +23,6 @@ import { useWorkspaceStore } from '../store/workspaceStore';
 const originalSearchBrowserReferences = useWorkspaceStore.getState().searchBrowserReferences;
 
 const mockAdapterData = {
-  runtime: {},
   messages: [
     { id: 'm1', role: 'user', content: 'Olá Maestro' },
     {
@@ -45,19 +46,27 @@ const mockAdapterState = {
   activity: null,
   turns: null,
 };
-vi.mock('../adapters/MaestroRuntimeAdapter', () => ({
-  useMaestroRuntimeAdapter: () => ({
-    ...mockAdapterData,
-    activity: mockAdapterState.activity ?? mockAdapterData.activity,
-    turns: mockAdapterState.turns ?? mockAdapterData.turns,
-    onNewMessage: mockOnNewMessage
-  })
-}));
-
-// Mock @assistant-ui/react
-vi.mock('@assistant-ui/react', () => ({
-  AssistantRuntimeProvider: ({ children }) => <div>{children}</div>
-}));
+vi.mock('../adapters/MaestroRuntimeAdapter', async (importOriginal) => {
+  const actual = await importOriginal();
+  return {
+    ...actual,
+    useMaestroRuntimeAdapter: () => {
+      const runtime = useExternalStoreRuntime({
+        messages: mockAdapterData.messages,
+        convertMessage: actual.toAssistantUIMessage,
+        isRunning: mockAdapterData.isRunning,
+        onNew: (message) => mockOnNewMessage(actual.extractUserText(message)),
+      });
+      return {
+        ...mockAdapterData,
+        runtime,
+        activity: mockAdapterState.activity ?? mockAdapterData.activity,
+        turns: mockAdapterState.turns ?? mockAdapterData.turns,
+        onNewMessage: mockOnNewMessage,
+      };
+    },
+  };
+});
 
 describe('AgentChatWindow Component (Ticket 1 / Issue #77 Comprehensive QA Suite)', () => {
   beforeEach(() => {
@@ -265,26 +274,29 @@ describe('AgentChatWindow Component (Ticket 1 / Issue #77 Comprehensive QA Suite
     Object.assign(mockAdapterData, { isRunning: previousRunning, turns: previousTurns });
   });
 
-  it('does not pull the reader away from older messages when streaming updates arrive', () => {
+  it('does not pull the reader away from older messages when streaming updates arrive', async () => {
     const originalMessages = mockAdapterData.messages;
-    const scrollIntoView = vi.fn();
-    const originalScroll = Element.prototype.scrollIntoView;
-    Element.prototype.scrollIntoView = scrollIntoView;
+    const scrollTo = vi.spyOn(HTMLElement.prototype, 'scrollTo');
     try {
       const { rerender } = render(<AgentChatWindow isOpen />);
       fireEvent.click(screen.getByTestId('resting-chat-pill'));
       const feed = screen.getByRole('log');
       Object.defineProperties(feed, { scrollHeight: { value: 1000 }, clientHeight: { value: 200 } });
+      await waitFor(() => expect(scrollTo).toHaveBeenCalled());
+      // jsdom's scrollTo shim does not clamp or dispatch the browser's scroll event.
+      feed.scrollTop = 800;
+      fireEvent.scroll(feed);
+      fireEvent.pointerDown(feed);
       feed.scrollTop = 100;
       fireEvent.scroll(feed);
-      scrollIntoView.mockClear();
+      scrollTo.mockClear();
       mockAdapterData.messages = [...originalMessages, { id: 'new', role: 'assistant', content: 'Resposta nova' }];
-      rerender(<AgentChatWindow isOpen />);
-      expect(scrollIntoView).not.toHaveBeenCalled();
+      await act(async () => rerender(<AgentChatWindow isOpen />));
+      expect(scrollTo).not.toHaveBeenCalled();
       expect(feed.scrollTop).toBe(100);
     } finally {
       mockAdapterData.messages = originalMessages;
-      Element.prototype.scrollIntoView = originalScroll;
+      scrollTo.mockRestore();
     }
   });
 
@@ -339,24 +351,30 @@ describe('AgentChatWindow Component (Ticket 1 / Issue #77 Comprehensive QA Suite
     });
   });
 
-  it('uses immediate scrolling for reduced motion when following new output', () => {
+  it('uses immediate scrolling for reduced motion when following new output', async () => {
     const originalMessages = mockAdapterData.messages;
     const originalMatchMedia = window.matchMedia;
-    const originalScroll = Element.prototype.scrollIntoView;
-    const scrollIntoView = vi.fn();
-    window.matchMedia = vi.fn().mockReturnValue({ matches: true });
-    Element.prototype.scrollIntoView = scrollIntoView;
+    const scrollTo = vi.spyOn(HTMLElement.prototype, 'scrollTo');
+    window.matchMedia = vi.fn((query) => ({ ...originalMatchMedia(query), matches: true }));
     try {
       const { rerender } = render(<AgentChatWindow isOpen />);
       fireEvent.click(screen.getByTestId('resting-chat-pill'));
-      scrollIntoView.mockClear();
+      const feed = screen.getByRole('log');
+      let scrollHeight = 200;
+      Object.defineProperties(feed, {
+        scrollHeight: { get: () => scrollHeight },
+        clientHeight: { value: 200 },
+      });
+      await waitFor(() => expect(scrollTo).toHaveBeenCalledWith({ top: 200, behavior: 'instant' }));
+      scrollTo.mockClear();
+      scrollHeight = 400;
       mockAdapterData.messages = [...originalMessages, { id: 'reduced', role: 'assistant', content: 'Atualização' }];
       rerender(<AgentChatWindow isOpen />);
-      expect(scrollIntoView).toHaveBeenCalledWith({ behavior: 'auto' });
+      await waitFor(() => expect(scrollTo).toHaveBeenCalledWith({ top: 400, behavior: 'instant' }));
     } finally {
       mockAdapterData.messages = originalMessages;
       window.matchMedia = originalMatchMedia;
-      Element.prototype.scrollIntoView = originalScroll;
+      scrollTo.mockRestore();
     }
   });
 
