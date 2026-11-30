@@ -210,7 +210,16 @@ function ConversationMessage() {
 }
 const MESSAGE_COMPONENTS = { Message: ConversationMessage };
 
-export function MaestroConversation({ children, activity = [], onInspectSubagent }) {
+export function MaestroConversation({
+  children,
+  activity = [],
+  onInspectSubagent,
+  activityHistoryHasMore = null,
+  activityHistoryStatus = 'idle',
+  activityHistoryLoading = false,
+  activityHistoryError = null,
+  onLoadMoreActivity,
+}) {
   const context = { activity, onInspectSubagent };
   return (
     <ConversationContext.Provider value={context}>
@@ -218,6 +227,56 @@ export function MaestroConversation({ children, activity = [], onInspectSubagent
         <ThreadPrimitive.Viewport className="maestro-message-feed" role="log" aria-label="Mensagens do Maestro"
           aria-live="polite" scrollToBottomOnRunStart={false}>
           <ThreadPrimitive.Messages components={MESSAGE_COMPONENTS} />
+          {activityHistoryStatus === 'loading' && (
+            <div role="status" data-testid="activity-history-continuation" style={{
+              padding: '8px 10px', color: '#94a3b8', fontSize: '11px', textAlign: 'center',
+            }}>
+              {activityHistoryHasMore === true
+                ? 'Carregando continuação do histórico de atividade…'
+                : 'Carregando histórico de atividade…'}
+            </div>
+          )}
+          {activityHistoryStatus === 'error' && (
+            <div role="alert" data-testid="activity-history-error" style={{
+              display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '10px',
+              flexWrap: 'wrap', padding: '8px 10px', color: '#fde68a', fontSize: '11px',
+            }}>
+              <span>{activityHistoryError || 'Não foi possível carregar todo o histórico de atividade. Os registros já exibidos foram preservados.'}</span>
+              <button
+                type="button"
+                className="codex-pill-btn codex-pill-btn-secondary interactive-btn"
+                data-testid="activity-history-retry"
+                disabled={activityHistoryLoading}
+                onClick={() => onLoadMoreActivity?.()}
+                style={{ minHeight: '30px', padding: '5px 10px', fontSize: '11px' }}
+              >
+                Tentar novamente
+              </button>
+            </div>
+          )}
+          {activityHistoryStatus === 'unsupported' && (
+            <div role="status" data-testid="activity-history-unsupported" style={{
+              padding: '8px 10px', color: '#fde68a', fontSize: '11px', textAlign: 'center',
+            }}>
+              O servidor não informou se há mais atividade; o histórico pode estar incompleto.
+            </div>
+          )}
+          {activityHistoryStatus === 'ready' && activityHistoryHasMore === true && (
+            <div role="status" style={{
+              display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '10px',
+              padding: '8px 10px', color: '#94a3b8', fontSize: '11px',
+            }}>
+              <span>Há mais atividade registrada para esta conversa.</span>
+              <button
+                type="button"
+                className="codex-pill-btn codex-pill-btn-secondary interactive-btn"
+                onClick={() => onLoadMoreActivity?.()}
+                style={{ minHeight: '30px', padding: '5px 10px', fontSize: '11px' }}
+              >
+                Carregar mais atividade
+              </button>
+            </div>
+          )}
           {children}
         </ThreadPrimitive.Viewport>
         <ThreadPrimitive.ScrollToBottom className="maestro-scroll-latest" behavior="instant" aria-label="Ir para a última mensagem">

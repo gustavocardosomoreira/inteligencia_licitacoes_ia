@@ -1,4 +1,4 @@
-import React, { useCallback, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   ComposerPrimitive,
   unstable_useLiveCompletionAdapter,
@@ -63,8 +63,12 @@ export function useMaestroComposerExtensions({
   inputRef,
   handleSendMessage,
   cacheKey,
+  conversationKey,
 }) {
   const [selectedReferences, setSelectedReferences] = useState([]);
+  useEffect(() => {
+    setSelectedReferences([]);
+  }, [conversationKey]);
   const referenceFetcher = useCallback(async (query) => {
     if (!searchBrowserReferences) return [];
     const results = await searchBrowserReferences(query);

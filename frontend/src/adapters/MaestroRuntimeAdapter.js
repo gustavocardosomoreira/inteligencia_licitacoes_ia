@@ -190,9 +190,14 @@ export function projectAssistantRuntimeMessages(messages, activity = [], turns =
           String(part.id || '') === String(item.id)
           || String(part.id || '') === String(item.step_id || '')
         ));
-        const providerPart = exactIndex >= 0
-          ? remainingReasoning.splice(exactIndex, 1)[0]
-          : remainingReasoning.shift();
+        // Identified live segments belong only to their matching envelope.
+        // An unkeyed legacy saved passage can still accompany root activity.
+        const providerIndex = exactIndex >= 0 ? exactIndex
+          : item.trajectory_kind === 'child' ? -1
+            : remainingReasoning.findIndex((part) => !part.id);
+        const providerPart = providerIndex >= 0
+          ? remainingReasoning.splice(providerIndex, 1)[0]
+          : undefined;
         const text = providerPart?.reasoning || providerPart?.text || item.summary;
         if (text?.trim()) projected.push(activityReasoningPart(item, text));
         return;
@@ -239,16 +244,49 @@ export function projectAssistantRuntimeMessages(messages, activity = [], turns =
     const key = item.parent_turn_id || item.turn_id || 'unassigned';
     groups.set(key, [...(groups.get(key) || []), item]);
   });
+  const orderedTurnIds = [...turnById.values()]
+    .filter((turn) => Number.isFinite(Date.parse(turn.started_at || '')))
+    .sort((left, right) => {
+      const difference = Date.parse(left.started_at) - Date.parse(right.started_at);
+      return difference || String(left.id).localeCompare(String(right.id));
+    })
+    .map((turn) => turn.id);
+  const turnOrder = new Map(orderedTurnIds.map((turnId, index) => [turnId, index]));
+
   groups.forEach((items, turnId) => {
     if (!items.some((item) => shouldProjectActivityItem(item, showReasoning))) return;
-    projectedMessages.push(projectMessage({
+    const orphanMessage = projectMessage({
       id: `activity-only:${turnId}`,
       role: 'assistant',
       status: { type: 'complete' },
       content: [],
       ...(turnId !== 'unassigned' ? { turn_id: turnId } : {}),
       metadata: { custom: turnId !== 'unassigned' ? { turn_id: turnId } : {} },
-    }, items));
+    }, items);
+
+    const lastRelatedMessage = projectedMessages.reduce((lastIndex, message, index) => (
+      messageTurnId(message) === turnId ? index : lastIndex
+    ), -1);
+    if (lastRelatedMessage >= 0) {
+      projectedMessages.splice(lastRelatedMessage + 1, 0, orphanMessage);
+      return;
+    }
+
+    const orphanOrder = turnOrder.get(turnId);
+    if (orphanOrder === undefined) {
+      projectedMessages.push(orphanMessage);
+      return;
+    }
+
+    const nextRelatedTurn = projectedMessages.findIndex((message) => {
+      const messageOrder = turnOrder.get(messageTurnId(message));
+      return messageOrder !== undefined && messageOrder > orphanOrder;
+    });
+    projectedMessages.splice(
+      nextRelatedTurn >= 0 ? nextRelatedTurn : projectedMessages.length,
+      0,
+      orphanMessage,
+    );
   });
   return projectedMessages;
 }
@@ -307,6 +345,8 @@ export function createClientMessageId() {
  * the ReadableStream resolves.  Complete the snapshot from the stream's
  * accumulated text. Assistant output remains owned by the backend; only a
  * received lifecycle outcome can mark the local answer complete.
+ * Reasoning accepts identified live parts or the legacy saved string. Live
+ * segment identities survive completion without creating another text cache.
  */
 export function completeWorkspaceChatSnapshot(messages, userMessage, assistantMessageId, text, reasoning = '', turnId = null, isComplete = true) {
   const snapshot = Array.isArray(messages) ? [...messages] : [];
@@ -333,7 +373,8 @@ export function completeWorkspaceChatSnapshot(messages, userMessage, assistantMe
   }
 
   const assistantContent = [];
-  if (reasoning) assistantContent.push({ type: 'reasoning', reasoning });
+  if (Array.isArray(reasoning)) assistantContent.push(...reasoning);
+  else if (reasoning) assistantContent.push({ type: 'reasoning', reasoning });
   assistantContent.push({ type: 'text', text: text || '' });
 
   const completedAssistant = {
@@ -399,17 +440,7 @@ export function hydrateWorkspaceChatMessage(item, index) {
 export function hydrateWorkspaceChatHistory(items) {
   const durableItems = items.filter((item) => !isSyntheticWelcomeMessage(item));
   const messages = durableItems.map(hydrateWorkspaceChatMessage);
-  const thoughts = durableItems.flatMap((item, index) => {
-    const reasoning = typeof item.reasoning === 'string' ? item.reasoning.trim() : '';
-    if (item.role !== 'assistant' || !reasoning) return [];
-
-    return [{
-      id: `persisted-reasoning-${item.id || index}`,
-      text: reasoning,
-    }];
-  });
-
-  return { messages, thoughts };
+  return { messages };
 }
 
 const SAFE_ACTIVITY_TYPES = new Set([
@@ -581,23 +612,7 @@ export function hydrateWorkspaceTurnActivity(items) {
       return hydratedItem;
     });
 
-  const thoughts = activity
-    .filter((item) => item.event_type === 'reasoning')
-    .map((item) => ({
-      id: `activity-${item.id}`,
-      text: item.summary,
-      timestamp: item.created_at,
-      subagent_id: item.trajectory_kind === 'child'
-        && item.trajectory_attribution === 'verified'
-        ? item.trajectory_id
-        : item.subagent_id,
-      ...(item.trajectory_id ? { trajectory_id: item.trajectory_id } : {}),
-      ...(item.parent_turn_id ? { parent_turn_id: item.parent_turn_id } : {}),
-      ...(item.trajectory_kind ? { trajectory_kind: item.trajectory_kind } : {}),
-      ...(item.trajectory_label ? { trajectory_label: item.trajectory_label } : {}),
-    }));
-
-  return { activity, thoughts };
+  return { activity };
 }
 
 /** Project an incoming SSE event through the same client-side allow-list. */
@@ -709,6 +724,47 @@ function isRootTrajectory(item) {
   return item?.trajectory_kind !== 'child' && !item?.parent_turn_id;
 }
 
+function mergeWorkspaceTurns(existingTurns, incomingTurns) {
+  const byId = new Map(hydrateWorkspaceTurns(existingTurns).map((turn) => [turn.id, turn]));
+  const statusRank = {
+    running: 1,
+    awaiting_input: 2,
+    waiting_for_input: 2,
+    completed: 3,
+    failed: 3,
+    stopped: 3,
+    cancelled: 3,
+  };
+
+  hydrateWorkspaceTurns(incomingTurns).forEach((incoming) => {
+    const existing = byId.get(incoming.id);
+    if (!existing) {
+      byId.set(incoming.id, incoming);
+      return;
+    }
+
+    const merged = { ...existing, ...incoming };
+    for (const field of [
+      'workspace_id', 'conversation_id', 'started_at', 'completed_at',
+      'trajectory_id', 'parent_turn_id', 'trajectory_kind', 'trajectory_label',
+    ]) {
+      if (incoming[field] == null && existing[field] != null) merged[field] = existing[field];
+    }
+    if ((statusRank[existing.outcome_status] || 0) > (statusRank[incoming.outcome_status] || 0)) {
+      merged.outcome_status = existing.outcome_status;
+      merged.completed_at = existing.completed_at || incoming.completed_at;
+    }
+    byId.set(incoming.id, merged);
+  });
+
+  return Array.from(byId.values()).sort((left, right) => {
+    const leftTime = left.started_at ? Date.parse(left.started_at) : 0;
+    const rightTime = right.started_at ? Date.parse(right.started_at) : 0;
+    if (leftTime !== rightTime) return leftTime - rightTime;
+    return String(left.id).localeCompare(String(right.id));
+  });
+}
+
 export function findLiveTurnId(threads, threadId) {
   const thread = (Array.isArray(threads) ? threads : [])
     .find((candidate) => candidate?.id === threadId);
@@ -771,6 +827,121 @@ export function resolveCompletedChatText(accumulatedText, completedContent) {
   return accumulatedText || (typeof completedContent === 'string' ? completedContent : '');
 }
 
+export function createRemoteThreadListAdapter({ apiBase, workspaceId }) {
+  const conversationsUrl = `${apiBase}/workspace/${workspaceId}/conversations`;
+  const isCurrentWorkspace = () => (
+    workspaceId != null
+    && String(useWorkspaceStore.getState().currentWorkspace?.id) === String(workspaceId)
+  );
+  const toRemoteThread = (conversation) => ({
+    status: 'regular',
+    remoteId: conversation.id,
+    title: conversation.title || 'Nova Conversa',
+    ...(conversation.updated_at || conversation.created_at
+      ? { lastMessageAt: new Date(conversation.updated_at || conversation.created_at) }
+      : {}),
+  });
+  const request = async (url, options, fallbackMessage) => {
+    let response;
+    try {
+      response = await fetch(url, options);
+    } catch (error) {
+      const message = error?.message || fallbackMessage;
+      if (isCurrentWorkspace()) useWorkspaceStore.setState({ error: message });
+      throw error;
+    }
+    if (!response.ok) {
+      const detail = await response.json().catch(() => ({}));
+      const error = new Error(detail.detail || `${fallbackMessage} (HTTP ${response.status}).`);
+      error.status = response.status;
+      if (isCurrentWorkspace()) useWorkspaceStore.setState({ error: error.message });
+      throw error;
+    }
+    return response.json();
+  };
+  return {
+    storeKey: `maestro-workspace:${apiBase}:${workspaceId || 'unbound'}`,
+    list: async () => {
+      if (!workspaceId) return { threads: [] };
+      const conversations = await request(
+        conversationsUrl,
+        undefined,
+        'Não foi possível carregar as conversas',
+      );
+      const catalog = Array.isArray(conversations) ? conversations : [];
+      if (!isCurrentWorkspace()) return { threads: catalog.map(toRemoteThread) };
+      const state = useWorkspaceStore.getState();
+      if (state.conversationsLoadedForWorkspace !== workspaceId) {
+        const selectedConversation = catalog.find((conversation) => conversation.id === state.activeThreadId)
+          || catalog[0]
+          || null;
+        if (selectedConversation) {
+          state.switchThread(selectedConversation.id, selectedConversation);
+        } else {
+          state.switchThread(null);
+        }
+        useWorkspaceStore.setState({ conversationsLoadedForWorkspace: workspaceId });
+      }
+      return { threads: catalog.map(toRemoteThread) };
+    },
+    fetch: async (threadId) => {
+      const conversation = await request(
+        `${conversationsUrl}/${encodeURIComponent(threadId)}`,
+        undefined,
+        'Não foi possível carregar a conversa',
+      );
+      if (isCurrentWorkspace()) useWorkspaceStore.getState().ensureConversationRuntime(conversation);
+      return toRemoteThread(conversation);
+    },
+    initialize: async () => {
+      const conversation = await request(
+        conversationsUrl,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ title: 'Nova Conversa' }),
+        },
+        'Não foi possível criar a conversa',
+      );
+      if (isCurrentWorkspace()) useWorkspaceStore.getState().ensureConversationRuntime(conversation);
+      return { remoteId: conversation.id };
+    },
+    rename: async (threadId, title) => {
+      await request(
+        `${conversationsUrl}/${encodeURIComponent(threadId)}`,
+        {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ title }),
+        },
+        'Não foi possível renomear a conversa',
+      );
+    },
+    delete: async (threadId) => {
+      const data = await request(
+        `${conversationsUrl}/${encodeURIComponent(threadId)}`,
+        { method: 'DELETE' },
+        'Não foi possível excluir a conversa',
+      );
+      if (!isCurrentWorkspace()) return;
+      const store = useWorkspaceStore.getState();
+      store.removeConversationRuntime(threadId);
+      const replacement = data?.replacement_conversation;
+      if (replacement && !useWorkspaceStore.getState().activeThreadId) {
+        useWorkspaceStore.getState().switchThread(replacement.id, replacement);
+      }
+    },
+    archive: async () => {
+      throw new Error('Arquivamento de conversas não é suportado pelo WorkspaceStore.');
+    },
+    generateTitle: async () => new ReadableStream({
+      start(controller) {
+        controller.close();
+      },
+    }),
+  };
+}
+
 /**
  * useMaestroRuntimeAdapter
  * A custom React hook that adapts the Maestro backend SSE stream and state to the @assistant-ui/react runtime.
@@ -779,16 +950,17 @@ export function resolveCompletedChatText(accumulatedText, completedContent) {
  * @param {Object} props
  * @param {string} props.workspaceId - The current active workspace ID
  * @param {string} [props.apiBase] - The base URL for the API
- * @returns {Object} { messages, thoughts, isRunning, ... }
+ * @returns {Object} { messages, activity, isRunning, ... }
  */
 export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
   const activeThreadId = useWorkspaceStore(state => state.activeThreadId);
   const activeThread = useWorkspaceStore(state => state.threads.find(t => t.id === activeThreadId));
   const updateThreadState = useWorkspaceStore(state => state.updateThreadState);
+  const currentWorkspaceId = useWorkspaceStore(state => state.currentWorkspace?.id);
+  const conversationsLoadedForWorkspace = useWorkspaceStore(state => state.conversationsLoadedForWorkspace);
   
   const messages = (activeThread?.messages?.length > 0) ? activeThread.messages : [WELCOME_MESSAGE];
   const activity = activeThread?.activity || [];
-  const thoughts = activeThread?.thoughts || [];
   const turns = activeThread?.turns || [];
   const activeTurn = turns.filter(isRootTrajectory).at(-1) || null;
   const activeCheckpoint = activeThread?.checkpointData || null;
@@ -801,6 +973,7 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
   const regularStreamsRef = useRef(new Map());
   const activeStreamThreadIdRef = useRef(null);
   const activeStreamTurnIdRef = useRef(null);
+  const activityHistoryLoadsRef = useRef(new Map());
 
   useEffect(() => {
     setSendError(null);
@@ -821,36 +994,23 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
     updateThreadState(targetThreadId, { messages: nextMsgs });
   }, [workspaceId, updateThreadState]);
 
-  const updateThreadThoughts = useCallback((targetThreadId, updater) => {
-    if (!targetThreadId) return;
-    const currentThoughts = useWorkspaceStore.getState().threads.find(t => t.id === targetThreadId)?.thoughts || [];
-    const nextThoughts = typeof updater === 'function' ? updater(currentThoughts) : updater;
-    updateThreadState(targetThreadId, { thoughts: nextThoughts });
-  }, [updateThreadState]);
-
-  const updateThreadActivity = useCallback((targetThreadId, updater) => {
+  const updateThreadActivity = useCallback((targetThreadId, updater, options = {}) => {
     if (!targetThreadId) return;
     const currentActivity = useWorkspaceStore.getState().threads.find(t => t.id === targetThreadId)?.activity || [];
     const nextActivity = typeof updater === 'function' ? updater(currentActivity) : updater;
     const projectedActivity = hydrateWorkspaceTurnActivity(nextActivity).activity;
-    const byStep = new Map();
+    const byActivity = new Map();
     projectedActivity.forEach((item) => {
-      const key = `${item.turn_id || item.id}:${item.trajectory_id || 'main'}:${item.step_id}`;
-      const previous = byStep.get(key);
-      // Completion updates a tool invocation in place; another invocation of
-      // the same tool starts a new row. Reasoning envelopes remain ordered.
-      if (item.event_type === 'tool' && previous
-          && !['started', 'running'].includes(previous.status) && previous.id !== item.id) {
-        byStep.set(`${key}:${previous.id}`, previous);
-        byStep.delete(key);
-      }
-      const current = byStep.get(key);
-      byStep.set(item.event_type === 'reasoning' ? `${key}:${item.id}` : key,
+      const key = `${item.turn_id || item.id}:${item.trajectory_id || 'main'}:${item.id}`;
+      const current = byActivity.get(key);
+      // Live SSE and reloaded history share the application activity ID.
+      // Tool completion updates that activity; separate calls keep separate IDs.
+      byActivity.set(key,
         current && item.event_type === 'tool'
           ? { ...item, created_at: current.created_at, sequence: current.sequence }
           : item);
     });
-    const safeActivity = Array.from(byStep.values()).sort((left, right) => {
+    const safeActivity = Array.from(byActivity.values()).sort((left, right) => {
       const leftTime = left.created_at ? Date.parse(left.created_at) : 0;
       const rightTime = right.created_at ? Date.parse(right.created_at) : 0;
       if (leftTime !== rightTime && Number.isFinite(leftTime) && Number.isFinite(rightTime)) {
@@ -858,21 +1018,11 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
       }
       return (left.sequence ?? 0) - (right.sequence ?? 0);
     });
-    const nextThoughts = safeActivity
-      .filter((item) => item.event_type === 'reasoning')
-      .map((item) => ({
-        id: `activity-${item.id}`,
-        text: item.summary,
-        timestamp: item.created_at,
-        subagent_id: item.trajectory_kind === 'child'
-          && item.trajectory_attribution === 'verified'
-          ? item.trajectory_id
-          : item.subagent_id,
-        ...(item.trajectory_id ? { trajectory_id: item.trajectory_id } : {}),
-        ...(item.parent_turn_id ? { parent_turn_id: item.parent_turn_id } : {}),
-        ...(item.trajectory_kind ? { trajectory_kind: item.trajectory_kind } : {}),
-        ...(item.trajectory_label ? { trajectory_label: item.trajectory_label } : {}),
-      }));
+    if (options.deriveStatus === false) {
+      updateThreadState(targetThreadId, { activity: safeActivity });
+      return;
+    }
+
     const currentTurns = useWorkspaceStore.getState().threads.find(t => t.id === targetThreadId)?.turns || [];
     const turnsById = new Map(hydrateWorkspaceTurns(currentTurns).map((turn) => [turn.id, turn]));
     safeActivity.forEach((item) => {
@@ -917,11 +1067,172 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
             : undefined;
     updateThreadState(targetThreadId, {
       activity: safeActivity,
-      thoughts: nextThoughts,
       turns: Array.from(turnsById.values()),
       ...(analysisStatus ? { analysisStatus } : {}),
     });
   }, [updateThreadState]);
+
+  const fetchActivityHistoryPage = useCallback((targetThreadId, cursor = null) => {
+    if (!workspaceId || !targetThreadId) return Promise.resolve(false);
+
+    const query = [];
+    if (targetThreadId !== 'default') query.push(`conversation_id=${encodeURIComponent(targetThreadId)}`);
+    if (cursor) query.push(`cursor=${encodeURIComponent(cursor)}`);
+    const url = `${apiBase}/workspace/${workspaceId}/activity${query.length ? `?${query.join('&')}` : ''}`;
+    const state = useWorkspaceStore.getState();
+    if (!state.threads.some((thread) => thread.id === targetThreadId)) return Promise.resolve(false);
+    if (state.currentWorkspace?.id && state.currentWorkspace.id !== workspaceId) return Promise.resolve(false);
+    if (state.conversationsLoadedForWorkspace && state.conversationsLoadedForWorkspace !== workspaceId) {
+      return Promise.resolve(false);
+    }
+
+    // A workspace switch can recreate 'default' while this request is pending.
+    const stillOwnsHistory = () => {
+      const current = useWorkspaceStore.getState();
+      return current.currentWorkspace?.id === state.currentWorkspace?.id
+        && current.conversationsLoadedForWorkspace === state.conversationsLoadedForWorkspace
+        && current.threads.some((thread) => thread.id === targetThreadId);
+    };
+
+    updateThreadState(targetThreadId, {
+      activityHistoryWorkspaceId: workspaceId,
+      activityHistoryStatus: 'loading',
+      activityHistoryError: null,
+    });
+
+    return (async () => {
+      try {
+        const response = await fetch(url);
+        if (!stillOwnsHistory()) return false;
+        if (!response?.ok) {
+          const error = new Error(`Activity history request failed: HTTP ${response?.status || 'unknown'}`);
+          error.status = response?.status;
+          throw error;
+        }
+        const page = await response.json();
+        if (!stillOwnsHistory()) return false;
+        if (!page || !Array.isArray(page.activity) || !Array.isArray(page.turns)) {
+          throw new Error('Activity history response has an invalid shape.');
+        }
+
+        const hasMore = typeof page.has_more === 'boolean' ? page.has_more : null;
+        const nextCursor = typeof page.next_cursor === 'string' && page.next_cursor
+          ? page.next_cursor
+          : null;
+        if (hasMore === true && (!nextCursor || nextCursor === cursor)) {
+          const error = new Error('Activity history cursor did not advance.');
+          error.cursorInvalid = true;
+          throw error;
+        }
+
+        updateThreadActivity(targetThreadId, (previous) => [...previous, ...page.activity], {
+          deriveStatus: false,
+        });
+        const currentThread = useWorkspaceStore.getState().threads
+          .find((thread) => thread.id === targetThreadId);
+        const mergedTurns = mergeWorkspaceTurns(currentThread?.turns, page.turns);
+        const mergedActivity = currentThread?.activity || [];
+        const waitingTurnIds = new Set(mergedTurns
+          .filter((turn) => isRootTrajectory(turn)
+            && ['awaiting_input', 'waiting_for_input'].includes(turn.outcome_status))
+          .map((turn) => turn.id));
+        const latestCheckpoint = [...mergedActivity].reverse().find((item) => (
+          isRootTrajectory(item)
+          && item.event_type === 'checkpoint'
+          && item.status === 'awaiting_input'
+          && waitingTurnIds.has(item.turn_id)
+        ));
+        const checkpointData = latestCheckpoint?.metadata?.checkpoint_id
+          ? {
+              checkpoint_id: latestCheckpoint.metadata.checkpoint_id,
+              turn_id: latestCheckpoint.turn_id,
+              pergunta: latestCheckpoint.summary,
+              opcoes: latestCheckpoint.metadata.options || [],
+            }
+          : null;
+        const canRestoreCheckpoint = Boolean(checkpointData) && hasMore === false;
+        const latestTurn = mergedTurns.filter(isRootTrajectory).at(-1);
+        const hydratedAnalysisStatus = latestTurn?.outcome_status === 'completed'
+          ? 'concluido'
+          : latestTurn?.outcome_status === 'stopped' || latestTurn?.outcome_status === 'cancelled'
+            ? 'parado'
+            : latestTurn?.outcome_status === 'failed'
+              ? 'erro'
+              : latestTurn?.outcome_status === 'running'
+                ? 'analisando'
+                : null;
+
+        updateThreadState(targetThreadId, {
+          turns: mergedTurns,
+          activityHistoryWorkspaceId: workspaceId,
+          activityHistoryCursor: hasMore ? nextCursor : null,
+          activityHistoryHasMore: hasMore,
+          activityHistoryStatus: hasMore === null ? 'unsupported' : 'ready',
+          activityHistoryError: hasMore === null
+            ? 'O servidor não informou se há continuação; o histórico pode estar incompleto.'
+            : null,
+          activityHistoryRestartRequired: false,
+          ...(canRestoreCheckpoint
+            ? { checkpointData, analysisStatus: 'checkpoint' }
+            : hasMore === false
+              ? {
+                  checkpointData: null,
+                  ...(hydratedAnalysisStatus ? { analysisStatus: hydratedAnalysisStatus } : {}),
+                }
+              : {}),
+        });
+        return true;
+      } catch (error) {
+        if (!stillOwnsHistory()) return false;
+        const restartRequired = Boolean(cursor && (error?.status === 400 || error?.cursorInvalid));
+        updateThreadState(targetThreadId, {
+          activityHistoryWorkspaceId: workspaceId,
+          activityHistoryStatus: 'error',
+          activityHistoryError: restartRequired
+            ? 'O cursor de continuação foi rejeitado. Reinicie a continuação para tentar novamente.'
+            : 'Não foi possível carregar a continuação do histórico. A atividade já exibida foi preservada.',
+          ...(restartRequired
+            ? {
+                activityHistoryCursor: null,
+                activityHistoryHasMore: true,
+                activityHistoryRestartRequired: true,
+              }
+            : {}),
+        });
+        console.warn('Aviso ao carregar histórico de atividade do workspace:', error);
+        return false;
+      }
+    })();
+  }, [apiBase, updateThreadActivity, updateThreadState, workspaceId]);
+
+  const loadActivityHistory = useCallback((targetThreadId, initialCursor = null) => {
+    if (!workspaceId || !targetThreadId) return Promise.resolve(false);
+    const requestKey = `${workspaceId}:${targetThreadId}`;
+    const pending = activityHistoryLoadsRef.current.get(requestKey);
+    if (pending) return pending;
+
+    let load;
+    load = fetchActivityHistoryPage(targetThreadId, initialCursor).finally(() => {
+      if (activityHistoryLoadsRef.current.get(requestKey) === load) {
+        activityHistoryLoadsRef.current.delete(requestKey);
+      }
+    });
+    activityHistoryLoadsRef.current.set(requestKey, load);
+    return load;
+  }, [fetchActivityHistoryPage, workspaceId]);
+
+  const loadMoreActivity = useCallback(() => {
+    const state = useWorkspaceStore.getState();
+    const targetThreadId = state.activeThreadId;
+    const thread = state.threads.find((item) => item.id === targetThreadId);
+    if (!thread || (thread.activityHistoryHasMore !== true && thread.activityHistoryStatus !== 'error')) {
+      return Promise.resolve(false);
+    }
+    const cursor = thread.activityHistoryRestartRequired
+      ? null
+      : thread.activityHistoryCursor || null;
+    return loadActivityHistory(targetThreadId, cursor);
+  }, [loadActivityHistory]);
 
   const appendLiveActivity = useCallback((targetThreadId, eventType, data, index = 0) => {
     const item = projectLiveTurnActivity(eventType, data, index);
@@ -932,10 +1243,6 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
   const setMessages = useCallback((updater) => {
     updateThreadMessages(useWorkspaceStore.getState().activeThreadId, updater);
   }, [updateThreadMessages]);
-
-  const setThoughts = useCallback((updater) => {
-    updateThreadThoughts(useWorkspaceStore.getState().activeThreadId, updater);
-  }, [updateThreadThoughts]);
 
   const setSdkConversationId = useCallback((id) => {
     const tid = useWorkspaceStore.getState().activeThreadId;
@@ -1256,77 +1563,23 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
   }, [workspaceId, apiBase, activeThreadId, updateThreadState]);
 
   // Activity is a separate durable projection from AGY conversation history.
-  // Hydrate it independently so it can be replayed in the UI without ever
-  // being sent back to the agent as model context.
+  // Follow every advertised cursor before treating the projection as complete.
   useEffect(() => {
     if (!workspaceId || !activeThreadId) return;
+    const selectedThread = useWorkspaceStore.getState().threads
+      .find((thread) => thread.id === activeThreadId);
+    if (!selectedThread) return;
 
-    let isMounted = true;
-    let response;
-    try {
-        const activityQuery = activeThreadId === 'default'
-          ? ''
-          : `?conversation_id=${encodeURIComponent(activeThreadId)}`;
-        response = fetch(
-          `${apiBase}/workspace/${workspaceId}/activity${activityQuery}`
-        );
-    } catch (err) {
-      console.warn('Aviso ao carregar atividade do workspace:', err);
-      return () => { isMounted = false; };
-    }
-    Promise.resolve(response)
-      .then((res) => {
-        if (!res?.ok) return null;
-        return res.json();
-      })
-      .then((data) => {
-        if (!isMounted || !data || !Array.isArray(data.activity)) return;
-        const hydrated = hydrateWorkspaceTurnActivity(data.activity);
-        const hydratedTurns = hydrateWorkspaceTurns(data.turns);
-        const waitingTurnIds = new Set(hydratedTurns
-          .filter((turn) => isRootTrajectory(turn) && ['awaiting_input', 'waiting_for_input'].includes(turn.outcome_status))
-          .map((turn) => turn.id));
-        const latestCheckpoint = [...hydrated.activity].reverse().find(
-          (item) => isRootTrajectory(item) && item.event_type === 'checkpoint' && item.status === 'awaiting_input'
-            && waitingTurnIds.has(item.turn_id)
-        );
-        const checkpointData = latestCheckpoint?.metadata?.checkpoint_id
-          ? {
-              checkpoint_id: latestCheckpoint.metadata.checkpoint_id,
-              turn_id: latestCheckpoint.turn_id,
-              pergunta: latestCheckpoint.summary,
-              opcoes: latestCheckpoint.metadata.options || [],
-            }
-          : null;
-        const latestTurn = hydratedTurns.filter(isRootTrajectory).at(-1);
-        const hydratedAnalysisStatus = latestTurn?.outcome_status === 'completed'
-          ? 'concluido'
-          : latestTurn?.outcome_status === 'stopped' || latestTurn?.outcome_status === 'cancelled'
-            ? 'parado'
-            : latestTurn?.outcome_status === 'failed'
-              ? 'erro'
-              : latestTurn?.outcome_status === 'running'
-                ? 'analisando'
-                : null;
-        updateThreadState(activeThreadId, {
-          ...hydrated,
-          turns: hydratedTurns,
-          ...(checkpointData
-            ? { checkpointData, analysisStatus: 'checkpoint' }
-            : {
-                checkpointData: null,
-                ...(hydratedAnalysisStatus ? { analysisStatus: hydratedAnalysisStatus } : {}),
-              }),
-        });
-      })
-      .catch((err) => {
-        console.warn('Aviso ao carregar atividade do workspace:', err);
-      });
+    const sameWorkspace = selectedThread.activityHistoryWorkspaceId === workspaceId;
+    const status = sameWorkspace ? selectedThread.activityHistoryStatus : null;
+    const requestKey = `${workspaceId}:${activeThreadId}`;
+    if (sameWorkspace && status === 'ready' && selectedThread.activityHistoryHasMore === true) return;
+    if (sameWorkspace && status === 'loading'
+      && activityHistoryLoadsRef.current.has(requestKey)) return;
 
-    return () => {
-      isMounted = false;
-    };
-  }, [workspaceId, apiBase, activeThreadId, updateThreadState]);
+    const cursor = sameWorkspace ? selectedThread.activityHistoryCursor || null : null;
+    void loadActivityHistory(activeThreadId, cursor);
+  }, [workspaceId, activeThreadId, currentWorkspaceId, conversationsLoadedForWorkspace, loadActivityHistory]);
 
   const resumeCheckpoint = useCallback(
     async (checkpointId, userChoice, checkpointContext = {}) => {
@@ -1632,7 +1885,8 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
       updateStreamMessages(streamMessages);
 
       let accumulatedText = '';
-      let accumulatedReasoning = '';
+      const reasoningParts = [];
+      let currentReasoningPart = null;
       let activityIndex = 0;
       let rejectedConcurrentTurn = false;
       let receivedTerminalOutcome = false;
@@ -1669,9 +1923,7 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
 
       const updateRegularAssistantMessage = (isComplete = false) => {
         const content = [
-          ...(showReasoning && accumulatedReasoning
-            ? [{ type: 'reasoning', reasoning: accumulatedReasoning }]
-            : []),
+          ...reasoningParts.map((part) => ({ ...part })),
           { type: 'text', text: accumulatedText },
         ];
         updateStreamMessages((prev) =>
@@ -1751,13 +2003,22 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
               } else if (eventType === 'thought') {
                 const reasoning = extractChatEventReasoning(data);
                 if (showReasoning && reasoning.trim()) {
-                  if (data.delta === false) {
-                    accumulatedReasoning = reasoning;
-                  } else {
-                    accumulatedReasoning += reasoning;
+                  const id = data.activity_id != null ? String(data.activity_id) : data.step_id;
+                  let part = id ? reasoningParts.find((entry) => entry.id === id) : currentReasoningPart;
+                  if (!part) {
+                    part = { type: 'reasoning', ...(id ? { id } : {}), reasoning: '' };
+                    reasoningParts.push(part);
                   }
+                  if (data.delta === false) {
+                    part.reasoning = reasoning;
+                  } else {
+                    part.reasoning += reasoning;
+                  }
+                  currentReasoningPart = part;
                   updateRegularAssistantMessage();
                 }
+              } else if (eventType === 'tool_call' || eventType === 'tool_result') {
+                currentReasoningPart = null;
               } else if (eventType === 'checkpoint') {
                 pendingCheckpointId = data.checkpoint_id;
                 updateStreamThreadState({ checkpointData: data, analysisStatus: 'checkpoint' });
@@ -1842,10 +2103,10 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
             userMsg,
             assistantMsgId,
             accumulatedText,
-            showReasoning ? accumulatedReasoning : '',
+            reasoningParts,
             completedTurnId,
             receivedTerminalOutcome || isAwaitingInput() || confirmedStop,
-          ).filter((message) => message.id !== assistantMsgId || completedTurnId || accumulatedText || accumulatedReasoning);
+          ).filter((message) => message.id !== assistantMsgId || completedTurnId || accumulatedText || reasoningParts.length);
           streamMessages = finalMessages;
           if (streamContext) streamContext.messages = finalMessages;
           if (isStreamWorkspaceVisible()) {
@@ -1884,7 +2145,12 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
       // while regular threads resolve their existing identity here without
       // creating anything. Await the runtime-owned seam so the Maestro
       // transport always receives the durable Workspace conversation id.
+      const sendWorkspaceId = workspaceId;
       const { remoteId: targetThreadId } = await aui.threadListItem.initialize();
+      if (
+        sendWorkspaceId == null
+        || String(useWorkspaceStore.getState().currentWorkspace?.id) !== String(sendWorkspaceId)
+      ) return;
       return onNewMessage(message, targetThreadId);
     };
 
@@ -1897,74 +2163,22 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
     });
   }
 
-  const pendingNewThreadRef = useRef(false);
   const prepareNewThread = useCallback(() => {
-    pendingNewThreadRef.current = true;
-    useWorkspaceStore.setState({ activeThreadId: null });
+    useWorkspaceStore.getState().switchThread(null);
   }, []);
 
-  const threadListAdapter = useMemo(() => {
-    const toRemoteThread = (thread) => ({
-      status: 'regular',
-      remoteId: thread.id,
-      title: thread.title || 'Nova Conversa',
-      ...(thread.updatedAt || thread.createdAt
-        ? { lastMessageAt: new Date(thread.updatedAt || thread.createdAt) }
-        : {}),
-    });
-    const getThread = (threadId) => useWorkspaceStore.getState().threads.find((thread) => thread.id === threadId);
-    return {
-      storeKey: `maestro-workspace:${workspaceId || 'unbound'}`,
-      list: async () => ({
-        threads: useWorkspaceStore.getState().threads.map(toRemoteThread),
-      }),
-      fetch: async (threadId) => {
-        const thread = getThread(threadId);
-        if (!thread) throw new Error(`Conversa ${threadId} não encontrada.`);
-        return toRemoteThread(thread);
-      },
-      initialize: async () => {
-        const state = useWorkspaceStore.getState();
-        if (!pendingNewThreadRef.current) {
-          const existing = state.threads.find((thread) => thread.id === state.activeThreadId);
-          if (existing) return { remoteId: existing.id };
-        }
-        pendingNewThreadRef.current = false;
-        const thread = await useWorkspaceStore.getState().createThread('Nova Conversa');
-        if (!thread) throw new Error('Não foi possível criar a conversa.');
-        return { remoteId: thread.id };
-      },
-      rename: async (threadId, title) => {
-        const renamed = await useWorkspaceStore.getState().renameThread(threadId, title);
-        if (!renamed) throw new Error('Não foi possível renomear a conversa.');
-      },
-      delete: async (threadId) => {
-        const deleted = await useWorkspaceStore.getState().deleteThread(threadId);
-        if (!deleted) throw new Error('Não foi possível excluir a conversa.');
-      },
-      archive: async () => {
-        throw new Error('Arquivamento de conversas não é suportado pelo WorkspaceStore.');
-      },
-      generateTitle: async () => new ReadableStream({
-        start(controller) {
-          controller.close();
-        },
-      }),
-    };
-  }, [workspaceId]);
+  const threadListAdapter = useMemo(
+    () => createRemoteThreadListAdapter({ apiBase, workspaceId }),
+    [apiBase, workspaceId],
+  );
 
   const handleThreadIdChange = useCallback((threadId) => {
-    if (!threadId) {
-      pendingNewThreadRef.current = true;
-      useWorkspaceStore.setState({ activeThreadId: null });
-      return;
-    }
-    pendingNewThreadRef.current = false;
     const state = useWorkspaceStore.getState();
-    if (state.activeThreadId !== threadId && state.threads.some((thread) => thread.id === threadId)) {
+    if (workspaceId == null || String(state.currentWorkspace?.id) !== String(workspaceId)) return;
+    if (state.activeThreadId !== (threadId || null)) {
       state.switchThread(threadId);
     }
-  }, []);
+  }, [workspaceId]);
 
   const runtime = useRemoteThreadListRuntime({
     adapter: threadListAdapter,
@@ -1973,12 +2187,14 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
     onThreadIdChange: handleThreadIdChange,
   });
 
-  const threadListVersion = useWorkspaceStore(state => JSON.stringify(state.threads.map(({ id, title }) => [id, title])));
-  useEffect(() => { void runtime.threads.reload(); }, [runtime, threadListVersion]);
-
   const sendToCurrentThread = async (content) => {
+    const sendWorkspaceId = workspaceId;
     const target = useWorkspaceStore.getState().activeThreadId;
     const threadId = target || (await runtime.threads.mainItem.initialize()).remoteId;
+    if (
+      sendWorkspaceId == null
+      || String(useWorkspaceStore.getState().currentWorkspace?.id) !== String(sendWorkspaceId)
+    ) return;
     return onNewMessage(content, threadId);
   };
 
@@ -1986,15 +2202,18 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
     runtime,
     messages,
     activity,
-    thoughts,
     turns,
+    activityHistoryHasMore: activeThread?.activityHistoryHasMore ?? null,
+    activityHistoryStatus: activeThread?.activityHistoryStatus || 'idle',
+    activityHistoryLoading: activeThread?.activityHistoryStatus === 'loading',
+    activityHistoryError: activeThread?.activityHistoryError || null,
+    loadMoreActivity,
     activeCheckpoint,
     sdkConversationId,
     activeTurn,
     activeStreamTurnId,
     prepareNewThread,
     setMessages,
-    setThoughts,
     setSdkConversationId,
     setActiveCheckpoint,
     isRunning,

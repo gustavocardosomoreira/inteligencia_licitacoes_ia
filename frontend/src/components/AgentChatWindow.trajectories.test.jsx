@@ -7,6 +7,16 @@ import { useWorkspaceStore } from '../store/workspaceStore';
 
 describe('chat with durable verified child activity', () => {
   const initialState = useWorkspaceStore.getState();
+  const remoteCatalogResponse = (url) => {
+    const value = String(url);
+    if (value.endsWith('/conversations')) {
+      return Response.json([{ id: 'conversation-test', title: 'Análise' }]);
+    }
+    if (value.endsWith('/conversations/conversation-test')) {
+      return Response.json({ id: 'conversation-test', title: 'Análise' });
+    }
+    return null;
+  };
 
   beforeEach(() => {
     window.localStorage.clear();
@@ -14,7 +24,7 @@ describe('chat with durable verified child activity', () => {
       ...initialState,
       currentWorkspace: { id: 'workspace-test', descricao_necessidade: 'Equipamentos' },
       activeThreadId: 'conversation-test',
-      threads: [{ id: 'conversation-test', title: 'Análise', messages: [], activity: [], turns: [] }],
+      threads: [{ id: 'conversation-test', messages: [], activity: [], turns: [] }],
       showThinking: false,
     });
   });
@@ -38,6 +48,8 @@ describe('chat with durable verified child activity', () => {
       ],
     };
     vi.stubGlobal('fetch', vi.fn(async (url) => {
+      const catalogResponse = remoteCatalogResponse(url);
+      if (catalogResponse) return catalogResponse;
       if (String(url).includes('/activity?')) return Response.json(projection);
       if (String(url).endsWith('/conversations/conversation-test/chat')) {
         return Response.json({ messages: [
@@ -71,6 +83,8 @@ describe('chat with durable verified child activity', () => {
       ['pipeline_step', { ...parent, activity_id: 4, step_id: 'pipeline:agent_run', step: 'agent_run', status: 'completed' }],
     ].map(([event, data]) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`).join('');
     vi.stubGlobal('fetch', vi.fn(async (url, options = {}) => {
+      const catalogResponse = remoteCatalogResponse(url);
+      if (catalogResponse) return catalogResponse;
       if (String(url).includes('/activity?')) return Response.json({ turns: [], activity: [] });
       if (String(url).endsWith('/conversations/conversation-test/chat')) return Response.json({ messages: [] });
       if (String(url).endsWith('/chat/stream') && options.method === 'POST') {
@@ -97,6 +111,8 @@ describe('chat with durable verified child activity', () => {
 
   it('keeps a concurrent stream 409 visible and leaves the conversation reusable', async () => {
     vi.stubGlobal('fetch', vi.fn(async (url, options = {}) => {
+      const catalogResponse = remoteCatalogResponse(url);
+      if (catalogResponse) return catalogResponse;
       if (String(url).includes('/activity?')) return Response.json({ turns: [], activity: [] });
       if (String(url).endsWith('/conversations/conversation-test/chat') && options.method !== 'PUT') {
         return Response.json({ messages: [] });
@@ -131,6 +147,8 @@ describe('chat with durable verified child activity', () => {
     const encoder = new TextEncoder();
     const frame = (event, data) => controller.enqueue(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
     vi.stubGlobal('fetch', vi.fn(async (url, options = {}) => {
+      const catalogResponse = remoteCatalogResponse(url);
+      if (catalogResponse) return catalogResponse;
       if (String(url).includes('/activity?')) return Response.json({ turns: [], activity: [] });
       if (String(url).endsWith('/conversations/conversation-test/chat')) return Response.json({ messages: [] });
       if (String(url).endsWith('/chat/stream') && options.method === 'POST') {

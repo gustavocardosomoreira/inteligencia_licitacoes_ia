@@ -6,7 +6,6 @@ import {
   useAuiState,
 } from '@assistant-ui/react';
 import { Check, Pencil, Trash2 } from 'lucide-react';
-import { useWorkspaceStore } from '../store/workspaceStore';
 
 function MaestroThreadListItem() {
   const aui = useAui();
@@ -15,6 +14,7 @@ function MaestroThreadListItem() {
   const [editing, setEditing] = useState(false);
   const [draftTitle, setDraftTitle] = useState('');
   const [titleError, setTitleError] = useState('');
+  const [saving, setSaving] = useState(false);
 
   const beginRename = () => {
     setDraftTitle(title);
@@ -22,7 +22,8 @@ function MaestroThreadListItem() {
     setEditing(true);
   };
 
-  const commitRename = () => {
+  const commitRename = async () => {
+    if (saving) return;
     const normalized = draftTitle.trim().replace(/\s+/g, ' ');
     if (!normalized) {
       setTitleError('Digite um título para a conversa.');
@@ -32,9 +33,16 @@ function MaestroThreadListItem() {
       setTitleError('O título deve ter no máximo 120 caracteres.');
       return;
     }
-    aui.threadListItem.rename(normalized);
-    setEditing(false);
+    setSaving(true);
     setTitleError('');
+    try {
+      await aui.threadListItem.rename(normalized);
+      setEditing(false);
+    } catch (error) {
+      setTitleError(error?.message || 'Não foi possível renomear a conversa.');
+    } finally {
+      setSaving(false);
+    }
   };
 
   const confirmDelete = (event) => {
@@ -57,6 +65,7 @@ function MaestroThreadListItem() {
             aria-label="Título da conversa"
             value={draftTitle}
             maxLength={120}
+            disabled={saving}
             onChange={(event) => {
               setDraftTitle(event.target.value);
               setTitleError('');
@@ -85,6 +94,7 @@ function MaestroThreadListItem() {
           type="button"
           aria-label="Salvar título"
           className="maestro-thread-action interactive-btn"
+          disabled={saving}
           onClick={commitRename}
         >
           <Check size={13} />
@@ -114,9 +124,7 @@ function MaestroThreadListItem() {
 const THREAD_LIST_COMPONENTS = { ThreadListItem: MaestroThreadListItem };
 
 export function MaestroThreadSwitcher({ onNewThreadIntent }) {
-  const threads = useWorkspaceStore((state) => state.threads) || [];
-  const activeThreadId = useWorkspaceStore((state) => state.activeThreadId);
-  const activeThread = threads.find((thread) => thread.id === activeThreadId);
+  const activeTitle = useAuiState((state) => state.threadListItem.title);
 
   return (
     <details
@@ -130,7 +138,7 @@ export function MaestroThreadSwitcher({ onNewThreadIntent }) {
       }}
     >
       <summary className="maestro-thread-trigger interactive-btn" aria-label="Selecionar ou criar conversa">
-        <span>{activeThread?.title || 'Agente Maestro'}</span>
+        <span>{activeTitle || 'Agente Maestro'}</span>
         <span className="maestro-thread-caret" aria-hidden="true">▼</span>
       </summary>
       <ThreadListPrimitive.Root className="maestro-thread-listbox" aria-label="Lista de conversas do workspace">
