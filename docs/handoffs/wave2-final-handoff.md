@@ -1,6 +1,6 @@
 # Price Research effectiveness — active handoff
 
-Updated: 2026-11-18. Canonical integration target: `main`.
+Updated: 2026-11-26. Canonical integration target: `main`.
 
 ## Maestro — migração da conversa para Assistant UI em branch isolada
 
@@ -26,6 +26,24 @@ Nenhuma migração foi reescrita e nenhum dado foi alterado manualmente.
 Validação após atualizar a base: 470/470 testes frontend, 6/6 Playwright,
 build/lint aprovados, resolução da revisão Alembic confirmada e teste de
 migração com preservação dos dados aprovado.
+
+### T09/X3 — fila NORMAL nativa, candidata isolada
+
+Em `codex/maestro-t09-queue`, sobre a base composta T07/X1 + T08, o ownership de
+scheduling/drain foi cortado para uma única Message Queue nativa do External Store.
+NORMAL entra com `steer:false` e FIFO; CANCEL pausa a fila durável sem consumir a
+próxima NORMAL; somente uma nova NORMAL reativa a fila, preservando B antes de C.
+HITL continua em `/input` e não reativa a fila. O backend mantém apenas
+admissão/ledger/envelope/recovery duráveis e a prontidão T08 governa o próximo
+dispatch; o antigo `/steering` same-root ficou somente como tombstone HTTP 410.
+
+Validação local cobre A/B/C, CANCEL, HITL, reload, refs/envelope,
+`client_message_id`, idempotência inclusive após troca do turno bloqueador,
+parada sem nova continuação/tool após CANCEL e roundtrip da migração aditiva.
+Permanecem pendentes, por restrição desta execução, o gate de dois clientes com
+lease/Postgres real e a avaliação focal com Maestro/provider real confirmando
+instrução + refs no novo turno. Nenhum Railway, deploy, banco persistente do
+usuário ou provider pago foi usado.
 
 ## Goal
 

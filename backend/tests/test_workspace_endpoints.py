@@ -36,9 +36,7 @@ from app.db.workspace_models import (
     WorkspaceConversationLease,
     WorkspaceTurn,
     WorkspaceTurnActivity,
-    WorkspaceTurnSteering,
 )
-from app.investigation.persistence import WorkspaceInvestigation
 from app.services.turn_activity import TurnActivityService
 from app.services.conversation_lease import acquire_workspace_lease, leased_event_stream
 from app.services.turn_control import turn_execution_registry
@@ -2055,7 +2053,7 @@ def test_turn_input_endpoint_answers_the_live_generic_interaction(client, db_ses
     turn_execution_registry.unregister(turn.id)
 
 
-def test_turn_steering_endpoint_queues_on_live_control_without_second_root_or_lease(
+def test_legacy_turn_steering_endpoint_is_retired_without_queue_or_turn_side_effects(
     client, db_session
 ):
     workspace_id = client.post("/api/workspace", json={
@@ -2078,8 +2076,6 @@ def test_turn_steering_endpoint_queues_on_live_control_without_second_root_or_le
         expires_at=datetime.now(timezone.utc) + timedelta(minutes=5),
     ))
     db_session.commit()
-    control = turn_execution_registry.register(workspace_id, turn_id)
-
     response = client.post(
         f"/api/workspace/{workspace_id}/turns/{turn_id}/steering",
         json={
@@ -2088,10 +2084,8 @@ def test_turn_steering_endpoint_queues_on_live_control_without_second_root_or_le
         },
     )
 
-    assert response.status_code == 200
-    assert response.json()["status"] == "pending"
-    assert response.json()["delivery_mode"] == "queued"
-    assert asyncio.run(control.has_pending_steering()) is True
+    assert response.status_code == 410
+    assert "fila da conversa" in response.json()["detail"]
     assert db_session.query(WorkspaceTurn).filter_by(
         workspace_id=workspace_id,
         conversation_id=conversation.id,
@@ -2102,140 +2096,3 @@ def test_turn_steering_endpoint_queues_on_live_control_without_second_root_or_le
     ).all()
     assert len(leases) == 1
     assert leases[0].lease_token == turn_id
-    turn_execution_registry.unregister(turn_id)
-
-
-@pytest.mark.parametrize("investigation_id", ["missing-investigation", "foreign-investigation"])
-def test_turn_steering_rejects_nonexistent_or_cross_workspace_investigation_before_enqueue(
-    client, db_session, investigation_id
-):
-    workspace_id = client.post("/api/workspace", json={
-        "descricao_necessidade": "Aquisição de Camisetas",
-        "criterios": {"objeto": "camisetas"},
-        "max_pncp_results": 10,
-    }).json()["id"]
-    foreign_workspace_id = client.post("/api/workspace", json={
-        "descricao_necessidade": "Aquisição de Notebooks",
-        "criterios": {"objeto": "notebooks"},
-        "max_pncp_results": 10,
-    }).json()["id"]
-    if investigation_id == "foreign-investigation":
-        db_session.add(WorkspaceInvestigation(
-            id=investigation_id,
-            workspace_id=foreign_workspace_id,
-            primary_capability="pesquisa_precos",
-            mission="Pesquisa alheia",
-            origin="user_chat",
-            status="open",
-            summary_line="Pesquisa alheia",
-        ))
-        db_session.commit()
-
-    client.get(f"/api/workspace/{workspace_id}/chat")
-    conversation = db_session.query(WorkspaceConversation).filter_by(
-        workspace_id=workspace_id
-    ).one()
-    turn_id = TurnActivityService(db_session).start_turn(
-        workspace_id, conversation_id=conversation.id
-    )
-    db_session.commit()
-    control = turn_execution_registry.register(workspace_id, turn_id)
-    try:
-        response = client.post(
-            f"/api/workspace/{workspace_id}/turns/{turn_id}/steering",
-            json={
-                "message": "Priorize prazo de entrega.",
-                "client_message_id": f"steer-{investigation_id}",
-                "investigation_id": investigation_id,
-            },
-        )
-        assert response.status_code == 404
-        assert db_session.query(WorkspaceTurnSteering).filter_by(turn_id=turn_id).count() == 0
-    finally:
-        turn_execution_registry.unregister(turn_id)
-
-
-def test_turn_steering_endpoint_routes_checkpoint_reply_through_existing_hitl_path(
-    client, db_session
-):
-    workspace_id = client.post("/api/workspace", json={
-        "descricao_necessidade": "Aquisição de Camisetas",
-        "criterios": {"objeto": "camisetas"},
-        "max_pncp_results": 10,
-    }).json()["id"]
-    client.get(f"/api/workspace/{workspace_id}/chat")
-    conversation = db_session.query(WorkspaceConversation).filter_by(
-        workspace_id=workspace_id
-    ).one()
-    turn = WorkspaceTurn(
-        id="turn-steering-hitl",
-        workspace_id=workspace_id,
-        conversation_id=conversation.id,
-        outcome_status="awaiting_input",
-        started_at=datetime.now(timezone.utc),
-    )
-    db_session.add(turn)
-    db_session.commit()
-    control = turn_execution_registry.register(workspace_id, turn.id)
-    control.answer = AsyncMock(return_value=True)
-
-    response = client.post(
-        f"/api/workspace/{workspace_id}/turns/{turn.id}/steering",
-        json={
-            "message": "Continuar com a alternativa 1.",
-            "client_message_id": "hitl-reply",
-            "checkpoint_id": "input-live",
-        },
-    )
-
-    assert response.status_code == 200
-    assert response.json() == {
-        "turn_id": turn.id,
-        "status": "accepted",
-        "delivery_mode": "hitl",
-        "checkpoint_id": "input-live",
-    }
-    control.answer.assert_awaited_once_with(
-        "input-live",
-        "Continuar com a alternativa 1.",
-        selected_option_ids=None,
-        freeform_response="Continuar com a alternativa 1.",
-    )
-    assert asyncio.run(control.has_pending_steering()) is False
-    turn_execution_registry.unregister(turn.id)
-
-
-def test_turn_steering_endpoint_promotes_guidance_after_turn_is_terminal(
-    client, db_session
-):
-    workspace_id = client.post("/api/workspace", json={
-        "descricao_necessidade": "Aquisição de Camisetas",
-        "criterios": {"objeto": "camisetas"},
-        "max_pncp_results": 10,
-    }).json()["id"]
-    client.get(f"/api/workspace/{workspace_id}/chat")
-    conversation = db_session.query(WorkspaceConversation).filter_by(
-        workspace_id=workspace_id
-    ).one()
-    turn = WorkspaceTurn(
-        id="turn-steering-terminal",
-        workspace_id=workspace_id,
-        conversation_id=conversation.id,
-        outcome_status="completed",
-        started_at=datetime.now(timezone.utc),
-        completed_at=datetime.now(timezone.utc),
-    )
-    db_session.add(turn)
-    db_session.commit()
-
-    response = client.post(
-        f"/api/workspace/{workspace_id}/turns/{turn.id}/steering",
-        json={
-            "message": "Inclua também manutenção.",
-            "client_message_id": "late-http-steering",
-        },
-    )
-
-    assert response.status_code == 200
-    assert response.json()["status"] == "promoted"
-    assert response.json()["delivery_mode"] == "successor"

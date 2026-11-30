@@ -22,7 +22,9 @@ import {
   toAssistantUIMessage,
   projectAssistantRuntimeMessages,
 } from './MaestroRuntimeAdapter';
-import { renderHook, act, waitFor, cleanup } from '@testing-library/react';
+import { createElement } from 'react';
+import { AssistantRuntimeProvider } from '@assistant-ui/react';
+import { render, renderHook, act, waitFor, cleanup } from '@testing-library/react';
 import { useWorkspaceStore } from '../store/workspaceStore';
 
 afterEach(cleanup);
@@ -2190,7 +2192,7 @@ describe('MaestroRuntimeAdapter - response ownership', () => {
     useWorkspaceStore.setState({ currentWorkspace: null, conversationsLoadedForWorkspace: null });
   });
 
-  it.each(['network', 'eof', 'abort'])('keeps a disconnected answer partial and routes the next message to the running turn (%s)', async (disconnect) => {
+  it.each(['network', 'eof', 'abort'])('keeps a disconnected answer partial and durably queues the next NORMAL behind the running turn (%s)', async (disconnect) => {
     const read = vi.fn()
       .mockResolvedValueOnce({
         done: false,
@@ -2205,7 +2207,36 @@ describe('MaestroRuntimeAdapter - response ownership', () => {
     global.fetch = vi.fn(async (url, options = {}) => {
       if (url.includes('/activity')) return { ok: true, json: async () => ({ activity: [], turns: [] }) };
       if (url.endsWith('/chat/stream')) return { ok: true, body: { getReader: () => ({ read }) } };
-      if (url.endsWith('/steering')) return { ok: true, json: async () => ({ id: 'steering-owner', status: 'pending' }) };
+      if (url.endsWith('/conversations/conversation-owner/queue') && !options.method) {
+        return {
+          ok: true,
+          json: async () => ({
+            paused: false,
+            blocking_turn: {
+              id: 'turn-owner',
+              workspace_id: 'ws-owner',
+              conversation_id: 'conversation-owner',
+              outcome_status: 'running',
+              ready_for_next_run: false,
+            },
+            items: [],
+          }),
+        };
+      }
+      if (url.endsWith('/conversations/conversation-owner/queue') && options.method === 'POST') {
+        const body = JSON.parse(options.body);
+        return {
+          ok: true,
+          json: async () => ({
+            id: `admission-${body.client_message_id}`,
+            turn_id: 'turn-owner',
+            client_message_id: body.client_message_id,
+            status: 'pending',
+            delivery_mode: 'queued',
+            envelope: { message: body.message, candidate_ids: body.candidate_ids || [] },
+          }),
+        };
+      }
       if (options.method === 'PUT') return { ok: true };
       throw new Error(`Unexpected request ${url}`);
     });
@@ -2233,7 +2264,10 @@ describe('MaestroRuntimeAdapter - response ownership', () => {
 
     await act(async () => { await result.current.onNewMessage('Priorize o segundo alvo'); });
     expect(global.fetch.mock.calls.filter(([url]) => url.endsWith('/chat/stream'))).toHaveLength(1);
-    expect(global.fetch.mock.calls.some(([url]) => url.endsWith('/turns/turn-owner/steering'))).toBe(true);
+    expect(global.fetch.mock.calls.some(([url, options = {}]) => (
+      url.endsWith('/conversations/conversation-owner/queue') && options.method === 'POST'
+    ))).toBe(true);
+    expect(global.fetch.mock.calls.some(([url]) => String(url).includes('/steering'))).toBe(false);
   });
 
   it('does not invent an answer when the request fails before the first SSE event', async () => {
@@ -3127,12 +3161,67 @@ describe('MaestroRuntimeAdapter - concurrent turn rejection (E2E-14)', () => {
   });
 });
 
-describe('MaestroRuntimeAdapter - durable active-turn steering (#149)', () => {
+describe('MaestroRuntimeAdapter - native NORMAL queue (T09/X3)', () => {
+  const conversationId = 'conversation-queue-149';
   const runningTurn = {
     id: 'turn-active-149',
     workspace_id: 'ws-steering',
-    conversation_id: null,
+    conversation_id: conversationId,
     outcome_status: 'running',
+    ready_for_next_run: false,
+  };
+
+  const terminalTurn = {
+    ...runningTurn,
+    outcome_status: 'stopped',
+    ready_for_next_run: true,
+    execution_ready_at: '2026-11-26T20:00:00Z',
+  };
+
+  const queuePath = `http://test-api/workspace/ws-steering/conversations/${conversationId}/queue`;
+
+  const queuedAdmission = (id, message, candidateIds = [], status = 'pending') => ({
+    id: `admission-${id}`,
+    turn_id: runningTurn.id,
+    client_message_id: id,
+    sequence: id.endsWith('b') ? 1 : 2,
+    status,
+    delivery_mode: 'queued',
+    envelope: { message, candidate_ids: candidateIds },
+  });
+
+  const readyStream = (turnId, text = 'ok') => {
+    const chunk = new TextEncoder().encode(
+      `event: message\r\ndata: ${JSON.stringify({ turn_id: turnId, text, complete: true })}\r\n\r\n`
+      + `event: pipeline_step\r\ndata: ${JSON.stringify({ turn_id: turnId, step: 'agent_run', status: 'completed' })}\r\n\r\n`
+      + `event: execution_readiness\r\ndata: ${JSON.stringify({ turn_id: turnId, outcome_status: 'completed', consumer_finalized: true, consumer_cleanup_succeeded: true, ready_for_next_run: true, lease_lost: false, reason: null })}\r\n\r\n`
+    );
+    return {
+      ok: true,
+      status: 200,
+      body: {
+        getReader: () => ({
+          read: vi.fn()
+            .mockResolvedValueOnce({ done: false, value: chunk })
+            .mockResolvedValueOnce({ done: true, value: undefined }),
+        }),
+      },
+    };
+  };
+
+  const renderT09Runtime = (props) => {
+    let current = null;
+    const Harness = () => {
+      current = useMaestroRuntimeAdapter(props);
+      return createElement(AssistantRuntimeProvider, { runtime: current.runtime });
+    };
+    const view = render(createElement(Harness));
+    const result = {};
+    Object.defineProperty(result, 'current', { get: () => current });
+    return {
+      result,
+      rerender: () => view.rerender(createElement(Harness)),
+    };
   };
 
   beforeEach(() => {
@@ -3164,220 +3253,84 @@ describe('MaestroRuntimeAdapter - durable active-turn steering (#149)', () => {
     vi.restoreAllMocks();
   });
 
-  it('hydrates idempotent user identity and steering delivery state across reload', () => {
-    const hydrated = hydrateWorkspaceChatMessage({
-      id: 42,
-      role: 'user',
-      content: 'Priorize entrega em 30 dias.',
-      turn_id: runningTurn.id,
-      client_message_id: 'client-steering-149',
-      delivery_state: 'applied',
-    }, 0);
-
-    expect(hydrated.id).toBe('client-steering-149');
-    expect(hydrated.metadata.custom).toMatchObject({
-      turn_id: runningTurn.id,
-      client_message_id: 'client-steering-149',
-      delivery_state: 'applied',
-    });
-    expect(serializeWorkspaceChatMessage(hydrated)).toMatchObject({
-      client_message_id: 'client-steering-149',
-      delivery_state: 'applied',
-      turn_id: runningTurn.id,
-    });
-  });
-
-  it('hydrates steering activity using only safe application-owned fields', () => {
-    const hydrated = hydrateWorkspaceTurnActivity([{
-      id: 'activity-steering-1',
-      turn_id: runningTurn.id,
-      sequence: 5,
-      event_type: 'steering',
-      status: 'applied',
-      summary: 'provider text must be ignored',
-      metadata: {
-        steering_id: 'steering-safe-1',
-        provider_payload: { secret: 'do-not-project' },
-      },
-    }]);
-
-    expect(hydrated.activity).toHaveLength(1);
-    expect(hydrated.activity[0]).toMatchObject({
-      event_type: 'steering',
-      status: 'applied',
-      summary: 'Orientação aplicada.',
-      metadata: { steering_id: 'steering-safe-1' },
-    });
-    expect(JSON.stringify(hydrated)).not.toContain('do-not-project');
-  });
-
-  it('routes a message to steering while the root turn is active without opening another stream', async () => {
+  it('admits active NORMAL durably with the full envelope and queues it without /steering or a second root', async () => {
     global.fetch = vi.fn(async (url, options = {}) => {
       if (url === 'http://test-api/workspace/ws-steering/activity' && !options.method) {
         return { ok: true, json: async () => ({ activity: [], turns: [runningTurn] }) };
       }
-      if (url === `http://test-api/workspace/ws-steering/turns/${runningTurn.id}/steering`
-        && options.method === 'POST') {
-        return {
-          ok: true,
-          status: 200,
-          json: async () => ({
-            id: 'steering-149',
-            turn_id: runningTurn.id,
-            sequence: 1,
-            status: 'pending',
-            delivery_mode: 'queued',
-          }),
-        };
+      if (url === queuePath && !options.method) {
+        return { ok: true, json: async () => ({ paused: false, blocking_turn: runningTurn, items: [] }) };
+      }
+      if (url === queuePath && options.method === 'POST') {
+        const body = JSON.parse(options.body);
+        return { ok: true, status: 200, json: async () => queuedAdmission(body.client_message_id, body.message, body.candidate_ids) };
       }
       throw new Error(`Unexpected fetch: ${options.method || 'GET'} ${url}`);
     });
 
-    const { result } = renderHook(() => useMaestroRuntimeAdapter({
+    const { result } = renderT09Runtime({
       workspaceId: 'ws-steering',
       apiBase: 'http://test-api',
-    }));
+    });
 
     await act(async () => {
-      await result.current.onNewMessage('Priorize prazo de entrega.');
-    });
-
-    const steeringWrite = global.fetch.mock.calls.find(([url, options = {}]) => (
-      String(url).endsWith(`/turns/${runningTurn.id}/steering`) && options.method === 'POST'
-    ));
-    expect(steeringWrite).toBeTruthy();
-    const steeringBody = JSON.parse(steeringWrite[1].body);
-    expect(steeringBody.message).toBe('Priorize prazo de entrega.');
-    expect(steeringBody.client_message_id).toBe(steeringBody.idempotency_key);
-    expect(global.fetch.mock.calls.some(([url]) => String(url).endsWith('/chat/stream'))).toBe(false);
-
-    const thread = useWorkspaceStore.getState().threads[0];
-    expect(thread.messages.at(-1).metadata.custom.delivery_state).toBe('pending');
-    expect(thread.messages.filter((message) => message.role === 'assistant')).toHaveLength(0);
-  });
-
-  it('routes steering during the pre-SSE turn-id window without opening a competing root', async () => {
-    let releaseRootRead;
-    const rootRead = new Promise((resolve) => { releaseRootRead = resolve; });
-    let activityReads = 0;
-    let streamPosts = 0;
-
-    useWorkspaceStore.setState({
-      currentWorkspace: { id: 'ws-steering' },
-      conversationsLoadedForWorkspace: 'ws-steering',
-      showThinking: false,
-      activeThreadId: 'default',
-      threads: [{
-        id: 'default',
-        title: 'Conversa Principal',
-        createdAt: Date.now(),
-        messages: [],
-        thoughts: [],
-        activity: [],
-        turns: [],
-        sdkConversationId: null,
-      }],
-    });
-
-    global.fetch = vi.fn(async (url, options = {}) => {
-      if (url === 'http://test-api/workspace/ws-steering/activity' && !options.method) {
-        activityReads += 1;
-        return {
-          ok: true,
-          json: async () => ({
-            activity: [],
-            turns: activityReads === 1 ? [] : [runningTurn],
-          }),
-        };
-      }
-      if (url === 'http://test-api/workspace/ws-steering/chat/stream' && options.method === 'POST') {
-        streamPosts += 1;
-        if (streamPosts > 1) throw new Error('competing root opened');
-        return {
-          ok: true,
-          status: 200,
-          body: { getReader: () => ({ read: vi.fn(() => rootRead) }) },
-        };
-      }
-      if (url === `http://test-api/workspace/ws-steering/turns/${runningTurn.id}/steering`
-        && options.method === 'POST') {
-        return {
-          ok: true,
-          status: 200,
-          json: async () => ({
-            id: 'steering-pre-sse-149',
-            turn_id: runningTurn.id,
-            sequence: 1,
-            status: 'pending',
-            delivery_mode: 'queued',
-          }),
-        };
-      }
-      if (url.endsWith('/chat') && options.method === 'PUT') return { ok: true };
-      throw new Error(`Unexpected fetch: ${options.method || 'GET'} ${url}`);
-    });
-
-    const { result, unmount } = renderHook(() => useMaestroRuntimeAdapter({
-      workspaceId: 'ws-steering',
-      apiBase: 'http://test-api',
-    }));
-
-    let rootSend;
-    try {
-      await waitFor(() => expect(activityReads).toBe(1));
-      act(() => { rootSend = result.current.onNewMessage('Pesquise os preços.'); });
-      await waitFor(() => expect(streamPosts).toBe(1));
-
-      await act(async () => {
-        await result.current.onNewMessage('Priorize prazo de entrega.');
+      await result.current.onNewMessage({
+        content: [{ type: 'text', text: 'Priorize prazo de entrega.' }],
+        candidateIds: [3, 7],
       });
+    });
 
-      expect(global.fetch.mock.calls.some(([url, options = {}]) => (
-        String(url).endsWith(`/turns/${runningTurn.id}/steering`) && options.method === 'POST'
-      ))).toBe(true);
-      expect(streamPosts).toBe(1);
-    } finally {
-      releaseRootRead({ done: true, value: undefined });
-      await act(async () => { await rootSend; });
-      unmount();
-    }
+    const admissionWrite = global.fetch.mock.calls.find(([url, options = {}]) => (
+      url === queuePath && options.method === 'POST'
+    ));
+    expect(admissionWrite).toBeTruthy();
+    const body = JSON.parse(admissionWrite[1].body);
+    expect(body).toMatchObject({
+      message: 'Priorize prazo de entrega.',
+      candidate_ids: [3, 7],
+      client_message_id: expect.stringMatching(/^user-/),
+    });
+    expect(body.idempotency_key).toBe(body.client_message_id);
+    expect(global.fetch.mock.calls.some(([url]) => String(url).includes('/steering'))).toBe(false);
+    expect(global.fetch.mock.calls.some(([url]) => String(url).endsWith('/chat/stream'))).toBe(false);
+    await waitFor(() => expect(result.current.runtime.thread.composer.getState().queue).toEqual([
+      expect.objectContaining({ prompt: 'Priorize prazo de entrega.' }),
+    ]));
   });
 
-  it('promotes late steering into a normal successor stream with the same user identity', async () => {
-    const terminalChunk = new TextEncoder().encode(
-      'event: message\r\ndata: {"turn_id":"turn-successor-149","text":"Resposta sucessora.","complete":true}\r\n\r\n'
-      + 'event: pipeline_step\r\ndata: {"turn_id":"turn-successor-149","step":"agent_run","status":"completed"}\r\n\r\n'
-    );
+  it('CANCEL tolerates readiness arriving after its immediate GET, and the next NORMAL drains B before C', async () => {
+    const rootBodies = [];
+    let queuePostCount = 0;
+    let serverReady = false;
     global.fetch = vi.fn(async (url, options = {}) => {
       if (url === 'http://test-api/workspace/ws-steering/activity' && !options.method) {
-        return { ok: true, json: async () => ({ activity: [], turns: [runningTurn] }) };
-      }
-      if (url === `http://test-api/workspace/ws-steering/turns/${runningTurn.id}/steering`
-        && options.method === 'POST') {
         return {
           ok: true,
-          status: 200,
+          json: async () => ({ activity: [], turns: [serverReady ? terminalTurn : runningTurn] }),
+        };
+      }
+      if (url === queuePath && !options.method) {
+        return {
+          ok: true,
           json: async () => ({
-            id: 'steering-late-149',
-            turn_id: runningTurn.id,
-            sequence: 1,
-            status: 'promoted',
-            delivery_mode: 'successor',
+            paused: !serverReady,
+            blocking_turn: serverReady ? terminalTurn : runningTurn,
+            items: [],
           }),
         };
       }
+      if (url === queuePath && options.method === 'POST') {
+        queuePostCount += 1;
+        const body = JSON.parse(options.body);
+        return { ok: true, status: 200, json: async () => queuedAdmission(body.client_message_id, body.message, body.candidate_ids) };
+      }
+      if (url === `http://test-api/workspace/ws-steering/turns/${runningTurn.id}/cancel` && options.method === 'POST') {
+        return { ok: true, status: 202, json: async () => ({ status: 'cancel_requested' }) };
+      }
       if (url === 'http://test-api/workspace/ws-steering/chat/stream' && options.method === 'POST') {
-        return {
-          ok: true,
-          status: 200,
-          body: {
-            getReader: () => ({
-              read: vi.fn()
-                .mockResolvedValueOnce({ done: false, value: terminalChunk })
-                .mockResolvedValueOnce({ done: true, value: undefined }),
-            }),
-          },
-        };
+        const body = JSON.parse(options.body);
+        rootBodies.push(body);
+        return readyStream(`turn-${rootBodies.length}`, body.message);
       }
       if (url === 'http://test-api/workspace/ws-steering/chat' && options.method === 'PUT') {
         return { ok: true, status: 200 };
@@ -3385,32 +3338,175 @@ describe('MaestroRuntimeAdapter - durable active-turn steering (#149)', () => {
       throw new Error(`Unexpected fetch: ${options.method || 'GET'} ${url}`);
     });
 
-    const { result } = renderHook(() => useMaestroRuntimeAdapter({
+    const { result } = renderT09Runtime({
       workspaceId: 'ws-steering',
       apiBase: 'http://test-api',
-    }));
-
-    await act(async () => {
-      await result.current.onNewMessage('Inclua também manutenção.');
     });
 
-    const steeringWrite = global.fetch.mock.calls.find(([url, options = {}]) => (
-      String(url).endsWith(`/turns/${runningTurn.id}/steering`) && options.method === 'POST'
-    ));
-    const rootWrite = global.fetch.mock.calls.find(([url, options = {}]) => (
-      String(url).endsWith('/chat/stream') && options.method === 'POST'
-    ));
-    expect(rootWrite).toBeTruthy();
-    const steeringBody = JSON.parse(steeringWrite[1].body);
-    const rootBody = JSON.parse(rootWrite[1].body);
-    expect(rootBody.message).toBe(steeringBody.message);
-    expect(rootBody.client_message_id).toBe(steeringBody.client_message_id);
+    await act(async () => { await result.current.onNewMessage('B'); });
+    expect(queuePostCount).toBe(1);
+    expect(rootBodies).toEqual([]);
 
-    const thread = useWorkspaceStore.getState().threads[0];
-    expect(thread.messages.filter((message) => (
-      message.role === 'user' && extractUserText(message.content) === 'Inclua também manutenção.'
-    ))).toHaveLength(1);
-    expect(thread.messages.at(-1)).toMatchObject({ role: 'assistant' });
-    expect(extractUserText(thread.messages.at(-1).content)).toBe('Resposta sucessora.');
+    act(() => { result.current.runtime.thread.cancelRun(); });
+    await waitFor(() => expect(global.fetch.mock.calls.some(([url, options = {}]) => (
+      url === `http://test-api/workspace/ws-steering/turns/${runningTurn.id}/cancel` && options.method === 'POST'
+    ))).toBe(true));
+    await waitFor(() => expect(result.current.runtime.thread.composer.getState().queue).toEqual([
+      expect.objectContaining({ prompt: 'B' }),
+    ]));
+    expect(rootBodies).toEqual([]);
+
+    serverReady = true;
+    await act(async () => { await result.current.onNewMessage('C'); });
+    await waitFor(() => expect(rootBodies.map((body) => body.message)).toEqual(['B', 'C']));
+    expect(queuePostCount).toBe(2);
+    expect(global.fetch.mock.calls.some(([url]) => String(url).includes('/steering'))).toBe(false);
+  });
+
+  it('preserves B/C/D FIFO and client_message_id plus refs into eventual root dispatch', async () => {
+    const rootBodies = [];
+    global.fetch = vi.fn(async (url, options = {}) => {
+      if (url === 'http://test-api/workspace/ws-steering/activity' && !options.method) {
+        return { ok: true, json: async () => ({ activity: [], turns: [runningTurn] }) };
+      }
+      if (url === queuePath && !options.method) {
+        return { ok: true, json: async () => ({ paused: false, blocking_turn: runningTurn, items: [] }) };
+      }
+      if (url === queuePath && options.method === 'POST') {
+        const body = JSON.parse(options.body);
+        return { ok: true, json: async () => queuedAdmission(body.client_message_id, body.message, body.candidate_ids) };
+      }
+      if (url === 'http://test-api/workspace/ws-steering/chat/stream' && options.method === 'POST') {
+        const body = JSON.parse(options.body);
+        rootBodies.push(body);
+        return readyStream(`turn-fifo-${rootBodies.length}`, body.message);
+      }
+      if (url.endsWith('/chat') && options.method === 'PUT') return { ok: true };
+      throw new Error(`Unexpected fetch: ${options.method || 'GET'} ${url}`);
+    });
+
+    const { result } = renderT09Runtime({ workspaceId: 'ws-steering', apiBase: 'http://test-api' });
+    await act(async () => {
+      await Promise.all([
+        result.current.onNewMessage({ content: [{ type: 'text', text: 'B' }], candidateIds: [2] }),
+        result.current.onNewMessage({ content: [{ type: 'text', text: 'C' }], candidateIds: [5] }),
+        result.current.onNewMessage({ content: [{ type: 'text', text: 'D' }], candidateIds: [8, 13] }),
+      ]);
+    });
+    expect(result.current.runtime.thread.composer.getState().queue.map((item) => item.prompt)).toEqual(['B', 'C', 'D']);
+
+    act(() => {
+      // Model A's server readiness without cancelling it; this is the sole falling edge.
+      useWorkspaceStore.getState().updateThreadState('default', { turns: [{ ...runningTurn, outcome_status: 'completed', ready_for_next_run: true }] });
+    });
+    await act(async () => { await result.current.reconcileQueueReadiness?.('default'); });
+    await waitFor(() => expect(rootBodies.map((body) => body.message)).toEqual(['B', 'C', 'D']));
+    expect(rootBodies[0].candidate_ids).toEqual([2]);
+    expect(rootBodies[1].candidate_ids).toEqual([5]);
+    expect(rootBodies[2].candidate_ids).toEqual([8, 13]);
+    expect(new Set(rootBodies.map((body) => body.client_message_id)).size).toBe(3);
+  });
+
+  it('rehydrates a paused durable B exactly once and only a later NORMAL C releases B before C', async () => {
+    const pausedB = queuedAdmission('client-b', 'B reload', [8, 13], 'paused');
+    const rootBodies = [];
+    let recoveryReads = 0;
+    global.fetch = vi.fn(async (url, options = {}) => {
+      if (url === 'http://test-api/workspace/ws-steering/activity' && !options.method) {
+        return { ok: true, json: async () => ({ activity: [], turns: [terminalTurn] }) };
+      }
+      if (url === queuePath && !options.method) {
+        recoveryReads += 1;
+        return {
+          ok: true,
+          json: async () => ({ paused: true, blocking_turn: terminalTurn, items: [pausedB] }),
+        };
+      }
+      if (url === queuePath && options.method === 'POST') {
+        const body = JSON.parse(options.body);
+        return { ok: true, json: async () => queuedAdmission(body.client_message_id, body.message, body.candidate_ids) };
+      }
+      if (url === 'http://test-api/workspace/ws-steering/chat/stream' && options.method === 'POST') {
+        const body = JSON.parse(options.body);
+        rootBodies.push(body);
+        return readyStream(`turn-reload-${rootBodies.length}`, body.message);
+      }
+      if (url.endsWith('/chat') && options.method === 'PUT') return { ok: true };
+      throw new Error(`Unexpected fetch: ${options.method || 'GET'} ${url}`);
+    });
+
+    useWorkspaceStore.getState().updateThreadState('default', { turns: [terminalTurn] });
+    const { result, rerender } = renderT09Runtime({ workspaceId: 'ws-steering', apiBase: 'http://test-api' });
+    await waitFor(() => expect(result.current.runtime.thread.composer.getState().queue.map((item) => item.prompt)).toEqual(['B reload']));
+    rerender();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(result.current.runtime.thread.composer.getState().queue.map((item) => item.prompt)).toEqual(['B reload']);
+    expect(rootBodies).toEqual([]);
+
+    await act(async () => { await result.current.onNewMessage('C'); });
+    await waitFor(() => expect(rootBodies.map((body) => body.message)).toEqual(['B reload', 'C']));
+    expect(rootBodies[0]).toMatchObject({ client_message_id: 'client-b', candidate_ids: [8, 13] });
+    expect(recoveryReads).toBeGreaterThan(0);
+  });
+
+  it('preserves backend FIFO when durable items come from different roots with overlapping sequences', async () => {
+    const earlier = {
+      ...queuedAdmission('client-c', 'C'),
+      turn_id: 'root-A',
+      sequence: 2,
+      requested_at: '2026-11-26T10:00:00Z',
+    };
+    const later = {
+      ...queuedAdmission('client-d', 'D'),
+      turn_id: runningTurn.id,
+      sequence: 1,
+      requested_at: '2026-11-26T10:01:00Z',
+    };
+    global.fetch = vi.fn(async (url, options = {}) => {
+      if (url === 'http://test-api/workspace/ws-steering/activity' && !options.method) {
+        return { ok: true, json: async () => ({ activity: [], turns: [runningTurn] }) };
+      }
+      if (url === queuePath && !options.method) {
+        return {
+          ok: true,
+          json: async () => ({ paused: false, blocking_turn: runningTurn, items: [earlier, later] }),
+        };
+      }
+      throw new Error(`Unexpected fetch: ${options.method || 'GET'} ${url}`);
+    });
+
+    const { result } = renderT09Runtime({ workspaceId: 'ws-steering', apiBase: 'http://test-api' });
+    await waitFor(() => expect(result.current.runtime.thread.composer.getState().queue).toHaveLength(2));
+    expect(result.current.runtime.thread.composer.getState().queue.map((item) => item.prompt))
+      .toEqual(['C', 'D']);
+  });
+
+  it('HITL answers /input without reactivating or draining a paused NORMAL queue', async () => {
+    const checkpointTurn = { ...runningTurn, outcome_status: 'waiting_for_input' };
+    const pausedB = queuedAdmission('client-b-hitl', 'B pausada', [], 'paused');
+    global.fetch = vi.fn(async (url, options = {}) => {
+      if (url === 'http://test-api/workspace/ws-steering/activity' && !options.method) {
+        return { ok: true, json: async () => ({ activity: [], turns: [checkpointTurn] }) };
+      }
+      if (url === queuePath && !options.method) {
+        return { ok: true, json: async () => ({ paused: true, blocking_turn: checkpointTurn, items: [pausedB] }) };
+      }
+      if (url === `http://test-api/workspace/ws-steering/turns/${runningTurn.id}/input` && options.method === 'POST') {
+        return { ok: true, status: 200, json: async () => ({ status: 'accepted', turn_id: runningTurn.id }) };
+      }
+      throw new Error(`Unexpected fetch: ${options.method || 'GET'} ${url}`);
+    });
+    useWorkspaceStore.getState().updateThreadState('default', {
+      turns: [checkpointTurn],
+      checkpointData: { checkpoint_id: 'input-live', turn_id: runningTurn.id },
+    });
+
+    const { result } = renderT09Runtime({ workspaceId: 'ws-steering', apiBase: 'http://test-api' });
+    await waitFor(() => expect(result.current.runtime.thread.composer.getState().queue.map((item) => item.prompt)).toEqual(['B pausada']));
+    await act(async () => { await result.current.resumeCheckpoint('input-live', 'continuar'); });
+
+    expect(global.fetch.mock.calls.some(([url, options = {}]) => url === queuePath && options.method === 'POST')).toBe(false);
+    expect(global.fetch.mock.calls.some(([url]) => String(url).endsWith('/chat/stream'))).toBe(false);
+    expect(result.current.runtime.thread.composer.getState().queue.map((item) => item.prompt)).toEqual(['B pausada']);
   });
 });
