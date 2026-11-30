@@ -118,7 +118,13 @@ class InvestigationConversationRetention:
                     )
                     .first()
                 )
-                if has_target_resumable and other_resumable is None:
+                # Native children may already be checkpoint-only. Refresh canonical
+                # admitted facts before their provider history is removed as well.
+                has_native_target = any(
+                    row.provider_trajectory_ref and not row.root_turn_id and not row.child_turn_id
+                    for row in target_rows
+                )
+                if (has_target_resumable or has_native_target) and other_resumable is None:
                     latest_checkpoint = self._ensure_continuation_checkpoint(
                         db,
                         context,
