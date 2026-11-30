@@ -1,13 +1,19 @@
 import React, { createContext, useContext } from 'react';
-import { ActionBarPrimitive, MessagePrimitive, ThreadPrimitive, useAuiState } from '@assistant-ui/react';
+import {
+  ActionBarPrimitive,
+  ChainOfThoughtByIndicesProvider,
+  ChainOfThoughtPrimitive,
+  MessagePrimitive,
+  ThreadPrimitive,
+  groupPartByType,
+  useAuiState,
+} from '@assistant-ui/react';
 import { MarkdownTextPrimitive } from '@assistant-ui/react-markdown';
-import { ArrowDown, Check, Copy } from 'lucide-react';
+import { AlertCircle, ArrowDown, Check, ChevronDown, Copy, Search, Wrench } from 'lucide-react';
 import remarkGfm from 'remark-gfm';
 import { defaultUrlTransform } from 'react-markdown';
 import CitationBadge from './CitationBadge';
-import { GroupedReasoning } from './ReasoningAccordion';
 import { useWorkspaceStore } from '../store/workspaceStore';
-import { activityForAssistantMessage } from './maestroConversationUtils';
 import './MaestroConversation.css';
 
 const ConversationContext = createContext(null);
@@ -36,80 +42,188 @@ const MARKDOWN_COMPONENTS = {
   ),
 };
 const REMARK_PLUGINS = [remarkGfm];
+const ACTIVITY_GROUPING = groupPartByType({
+  reasoning: ['group-run-activity', 'group-reasoning'],
+  'tool-call': ['group-run-activity', 'group-tools'],
+});
 
 function MarkdownText() {
   return <MarkdownTextPrimitive className="maestro-markdown" remarkPlugins={REMARK_PLUGINS}
     smooth={false} preprocess={citationLinks} components={MARKDOWN_COMPONENTS}
     urlTransform={(url) => url.startsWith('citation://') ? url : defaultUrlTransform(url)} />;
 }
-const MESSAGE_PARTS = { Text: MarkdownText, Reasoning: () => null, Empty: () => null };
 
-function TurnActivity({ message }) {
+function activityIdForPart(part) {
+  const value = part.type === 'tool-call' ? part.toolCallId : part.id;
+  return String(value || '').startsWith('activity:') ? String(value).slice('activity:'.length) : null;
+}
+
+function verifiedChildForPart(part, activity) {
+  const activityId = activityIdForPart(part);
+  if (!activityId) return null;
+  return activity.find((item) => String(item.id) === activityId
+    && item.trajectory_kind === 'child'
+    && item.trajectory_attribution === 'verified'
+    && item.trajectory_id) || null;
+}
+
+function InspectTrajectory({ item }) {
   const state = useContext(ConversationContext);
-  const activity = activityForAssistantMessage(state.messages, message, state.activity);
-  const turnId = message.metadata?.custom?.turn_id || message.metadata?.turn_id || message.turn_id;
-  const turn = state.turns.find((entry) => entry.id === turnId) || null;
-  const thoughts = Array.isArray(message.content) ? message.content
-    .filter((part) => part.type === 'reasoning' && (part.text || part.reasoning)?.trim())
-    .map((part, index) => ({ id: `${message.id}-reasoning-${index}`, text: part.text || part.reasoning, turn_id: turnId })) : [];
-  if (!activity.length && !thoughts.length) return null;
-  return <GroupedReasoning activity={activity} turn={turn} thoughts={thoughts}
-    showReasoning={state.showThinking} isStreaming={state.isRunning && Boolean(state.activeStreamTurnId) && turn?.id === state.activeStreamTurnId}
-    onInspectSubagent={state.onInspectSubagent} />;
+  if (!item || !state?.onInspectSubagent) return null;
+  return (
+    <button
+      type="button"
+      className="maestro-run-inspect interactive-btn"
+      onClick={() => state.onInspectSubagent({
+        trajectory_id: item.trajectory_id,
+        subagent_id: item.trajectory_id,
+        parent_turn_id: item.parent_turn_id,
+        trajectory_kind: item.trajectory_kind,
+        trajectory_label: item.trajectory_label,
+        status: item.status,
+      })}
+      aria-label={`Inspecionar ${item.trajectory_label || 'trajetória'}`}
+    >
+      <Search size={12} /> Inspecionar
+    </button>
+  );
+}
+
+function ReasoningPart({ part }) {
+  const state = useContext(ConversationContext);
+  const child = verifiedChildForPart(part, state.activity);
+  if (!part.text?.trim()) return null;
+  return (
+    <div className="maestro-run-reasoning" data-testid="run-reasoning">
+      <MarkdownText />
+      <InspectTrajectory item={child} />
+    </div>
+  );
+}
+
+function ToolCallPart({ part }) {
+  const state = useContext(ConversationContext);
+  const child = verifiedChildForPart(part, state.activity);
+  const failed = part.isError === true;
+  const running = part.isPreliminary === true;
+  const summary = typeof part.result === 'string'
+    ? part.result
+    : running ? 'Em andamento…' : failed ? 'Falha na execução.' : 'Concluída.';
+  return (
+    <div className={`maestro-run-tool${failed ? ' is-error' : ''}`} role={failed ? 'alert' : undefined}
+      data-testid="run-tool-call" data-tool-name={part.toolName || 'ferramenta'}>
+      <Wrench size={13} aria-hidden="true" />
+      <div className="maestro-run-tool-copy">
+        <strong>{part.toolName || 'Ferramenta'}</strong>
+        <span>{summary}</span>
+      </div>
+      <InspectTrajectory item={child} />
+    </div>
+  );
+}
+
+function RunActivityBody({ children }) {
+  const collapsed = useAuiState((s) => s.chainOfThought.collapsed);
+  return collapsed ? null : <div className="maestro-run-body">{children}</div>;
+}
+
+function RunActivity({ part, children, message }) {
+  const indices = part.indices;
+  const outcome = message.metadata?.custom?.run_outcome;
+  const running = message.status?.type === 'running' || message.status?.type === 'in_progress';
+  const failed = outcome === 'failed';
+  const label = failed ? 'Execução com erro'
+    : ['stopped', 'cancelled'].includes(outcome) ? 'Execução interrompida'
+      : ['awaiting_input', 'waiting_for_input'].includes(outcome) ? 'Execução aguardando decisão'
+        : outcome === 'completed' ? 'Execução concluída'
+          : running ? 'Execução em andamento' : 'Atividade da execução';
+  return (
+    <ChainOfThoughtByIndicesProvider startIndex={indices[0]} endIndex={indices.at(-1)}>
+      <ChainOfThoughtPrimitive.Root className={`maestro-run-activity${failed ? ' is-error' : ''}`}
+        data-testid="run-activity" data-run-outcome={outcome || (running ? 'running' : 'unknown')}>
+        <ChainOfThoughtPrimitive.AccordionTrigger className="maestro-run-trigger">
+          {failed && <AlertCircle size={14} aria-hidden="true" />}
+          <span>{label}</span>
+          <ChevronDown size={14} className="maestro-run-chevron" aria-hidden="true" />
+        </ChainOfThoughtPrimitive.AccordionTrigger>
+        <RunActivityBody>{children}</RunActivityBody>
+      </ChainOfThoughtPrimitive.Root>
+    </ChainOfThoughtByIndicesProvider>
+  );
+}
+
+function ActivityParts({ message }) {
+  return (
+    <MessagePrimitive.GroupedParts groupBy={ACTIVITY_GROUPING} indicator="never">
+      {({ part, children }) => {
+        switch (part.type) {
+          case 'group-run-activity':
+            return <RunActivity part={part} message={message}>{children}</RunActivity>;
+          case 'group-reasoning':
+            return <div className="maestro-run-reasoning-group">{children}</div>;
+          case 'group-tools':
+            return (
+              <div className="maestro-run-tool-group" data-testid="run-tool-group">
+                {part.indices.length > 1 && <div className="maestro-run-tool-group-label">Ferramentas · {part.indices.length}</div>}
+                {children}
+              </div>
+            );
+          case 'reasoning':
+            return <ReasoningPart part={part} />;
+          case 'tool-call':
+            return part.toolUI ?? <ToolCallPart part={part} />;
+          case 'text':
+            return <MarkdownText />;
+          case 'indicator':
+            return null;
+          default:
+            return null;
+        }
+      }}
+    </MessagePrimitive.GroupedParts>
+  );
 }
 
 function ConversationMessage() {
   const message = useAuiState((s) => s.message);
   const isUser = message.role === 'user';
-  const hasText = message.content.some((part) => part.type === 'text' && part.text.trim());
-  return <>
-    {!isUser && <TurnActivity message={message} />}
-    {(isUser || hasText) && (
-      <MessagePrimitive.Root className="maestro-message" data-testid="chat-message"
-        data-message-role={message.role} data-message-id={message.id}
-        data-message-kind={message.id === 'welcome' ? 'welcome' : 'conversation'}
-        data-turn-id={message.metadata?.custom?.turn_id || message.metadata?.turn_id || undefined}
-        data-message-status={message.status?.type || 'complete'}>
-        <div className="maestro-message-bubble"><MessagePrimitive.Parts components={MESSAGE_PARTS} /></div>
-        {!isUser && message.id !== 'welcome' && (
-          <ActionBarPrimitive.Root className="maestro-message-actions" hideWhenRunning>
-            <ActionBarPrimitive.Copy aria-label="Copiar resposta" title="Copiar resposta" className="maestro-copy">
-              <Copy size={14} className="maestro-copy-idle" /><Check size={14} className="maestro-copy-done" />
-            </ActionBarPrimitive.Copy>
-          </ActionBarPrimitive.Root>
-        )}
-      </MessagePrimitive.Root>
-    )}
-  </>;
+  const hasVisibleParts = message.content.some((part) => (
+    part.type === 'reasoning' || part.type === 'tool-call' || (part.type === 'text' && part.text.trim())
+  ));
+  if (!isUser && !hasVisibleParts) return null;
+  return (
+    <MessagePrimitive.Root className="maestro-message" data-testid="chat-message"
+      data-message-role={message.role} data-message-id={message.id}
+      data-message-kind={message.id === 'welcome' ? 'welcome' : 'conversation'}
+      data-turn-id={message.metadata?.custom?.turn_id || undefined}
+      data-message-status={message.status?.type || 'complete'}>
+      <div className="maestro-message-bubble"><ActivityParts message={message} /></div>
+      {!isUser && message.id !== 'welcome' && (
+        <ActionBarPrimitive.Root className="maestro-message-actions" hideWhenRunning>
+          <ActionBarPrimitive.Copy aria-label="Copiar resposta" title="Copiar resposta" className="maestro-copy">
+            <Copy size={14} className="maestro-copy-idle" /><Check size={14} className="maestro-copy-done" />
+          </ActionBarPrimitive.Copy>
+        </ActionBarPrimitive.Root>
+      )}
+    </MessagePrimitive.Root>
+  );
 }
 const MESSAGE_COMPONENTS = { Message: ConversationMessage };
 
-function UnassignedActivity() {
-  const state = useContext(ConversationContext);
-  const assigned = new Set(state.messages.flatMap((message) => activityForAssistantMessage(state.messages, message, state.activity)).map((item) => item.id));
-  const groups = new Map();
-  state.activity.filter((item) => !assigned.has(item.id)).forEach((item) => {
-    const id = item.turn_id || 'unknown';
-    groups.set(id, [...(groups.get(id) || []), item]);
-  });
-  return [...groups].map(([id, activity]) => <GroupedReasoning key={id} activity={activity}
-    turn={state.turns.find((turn) => turn.id === id) || null} thoughts={[]} showReasoning={state.showThinking}
-    isStreaming={state.isRunning && Boolean(state.activeStreamTurnId) && id === state.activeStreamTurnId}
-    onInspectSubagent={state.onInspectSubagent} />);
-}
-
-export function MaestroConversation({ children, ...state }) {
-  return <ConversationContext.Provider value={state}>
-    <div className="maestro-transcript">
-      <ThreadPrimitive.Viewport className="maestro-message-feed" role="log" aria-label="Mensagens do Maestro"
-        aria-live="polite" scrollToBottomOnRunStart={false}>
-        <ThreadPrimitive.Messages components={MESSAGE_COMPONENTS} />
-        <UnassignedActivity />
-        {children}
-      </ThreadPrimitive.Viewport>
-      <ThreadPrimitive.ScrollToBottom className="maestro-scroll-latest" behavior="instant" aria-label="Ir para a última mensagem">
-        <ArrowDown size={15} /> Última mensagem
-      </ThreadPrimitive.ScrollToBottom>
-    </div>
-  </ConversationContext.Provider>;
+export function MaestroConversation({ children, activity = [], onInspectSubagent }) {
+  const context = { activity, onInspectSubagent };
+  return (
+    <ConversationContext.Provider value={context}>
+      <div className="maestro-transcript">
+        <ThreadPrimitive.Viewport className="maestro-message-feed" role="log" aria-label="Mensagens do Maestro"
+          aria-live="polite" scrollToBottomOnRunStart={false}>
+          <ThreadPrimitive.Messages components={MESSAGE_COMPONENTS} />
+          {children}
+        </ThreadPrimitive.Viewport>
+        <ThreadPrimitive.ScrollToBottom className="maestro-scroll-latest" behavior="instant" aria-label="Ir para a última mensagem">
+          <ArrowDown size={15} /> Última mensagem
+        </ThreadPrimitive.ScrollToBottom>
+      </div>
+    </ConversationContext.Provider>
+  );
 }

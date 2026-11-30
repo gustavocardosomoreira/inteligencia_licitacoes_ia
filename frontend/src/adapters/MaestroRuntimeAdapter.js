@@ -1,5 +1,5 @@
-import { useState, useEffect, useRef, useCallback } from 'react';
-import { useExternalStoreRuntime } from '@assistant-ui/react';
+import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import { useAui, useAuiState, useExternalStoreRuntime, useRemoteThreadListRuntime } from '@assistant-ui/react';
 import { useWorkspaceStore } from '../store/workspaceStore';
 import { API_BASE } from '../config/api';
 
@@ -78,8 +78,11 @@ function extractCandidateIds(userContent) {
 export function toAssistantUIMessage(message) {
   const content = typeof message.content === 'string'
     ? [{ type: 'text', text: message.content }]
-    : (message.content || []).map((part) => part.type === 'reasoning'
-      ? { type: 'reasoning', text: part.text || part.reasoning || '' } : part);
+    : (message.content || []).map((part) => {
+        if (part.type !== 'reasoning') return part;
+        const { reasoning, ...rest } = part;
+        return { ...rest, type: 'reasoning', text: part.text || reasoning || '' };
+      });
   const custom = {
     ...message.metadata?.custom,
     ...((message.turn_id || message.metadata?.turn_id) ? { turn_id: message.turn_id || message.metadata.turn_id } : {}),
@@ -89,6 +92,165 @@ export function toAssistantUIMessage(message) {
     metadata: { custom },
     ...(message.role === 'assistant' ? { status: message.status } : {}),
   };
+}
+
+function messageTurnId(message) {
+  return message?.turn_id || message?.metadata?.custom?.turn_id || message?.metadata?.turn_id || null;
+}
+
+function isVerifiedChildActivity(item) {
+  return item?.trajectory_kind === 'child'
+    && item?.trajectory_attribution === 'verified'
+    && Boolean(item?.trajectory_id);
+}
+
+function activityForMessage(messages, message, activity) {
+  if (message?.role !== 'assistant' || !Array.isArray(activity)) return [];
+  const turnId = messageTurnId(message);
+  if (turnId) {
+    if (messages.filter((entry) => entry.role === 'assistant' && messageTurnId(entry) === turnId).at(-1)?.id !== message.id) return [];
+    return activity.filter((item) => item?.turn_id === turnId
+      || (item?.parent_turn_id === turnId && isVerifiedChildActivity(item)));
+  }
+  // Legacy messages without a durable turn id cannot own another run's events.
+  return [];
+}
+
+function activityParentId(item) {
+  return isVerifiedChildActivity(item) ? `maestro-trajectory:${item.trajectory_id}` : undefined;
+}
+
+function activityReasoningPart(item, text) {
+  return {
+    type: 'reasoning',
+    id: `activity:${item.id}`,
+    text,
+    ...(activityParentId(item) ? { parentId: activityParentId(item) } : {}),
+    ...(item.event_type === 'error' || item.status === 'failed'
+      ? { status: { type: 'incomplete', reason: 'error' } }
+      : {}),
+  };
+}
+
+function activityToolPart(item) {
+  const running = item.status === 'started' || item.status === 'running';
+  const failed = item.status === 'failed';
+  return {
+    type: 'tool-call',
+    toolCallId: `activity:${item.id}`,
+    toolName: item.metadata?.tool_name || 'ferramenta',
+    // The public activity projection intentionally carries no provider arguments.
+    args: {},
+    argsText: '{}',
+    providerExecuted: true,
+    ...(activityParentId(item) ? { parentId: activityParentId(item) } : {}),
+    ...(running
+      ? { isPreliminary: true }
+      : { result: item.summary || (failed ? 'Falha na execução.' : 'Concluída.') }),
+    ...(failed ? { isError: true } : {}),
+  };
+}
+
+function shouldProjectActivityItem(item, showReasoning) {
+  if (!item) return false;
+  if (item.event_type === 'turn') return false;
+  if (item.event_type === 'message' && !isVerifiedChildActivity(item)) return false;
+  if (item.event_type === 'progress'
+      && item.metadata?.step === 'agent_run'
+      && item.status === 'completed') return false;
+  if (item.event_type === 'reasoning' && !showReasoning) return false;
+  return true;
+}
+
+export function projectAssistantRuntimeMessages(messages, activity = [], turns = [], showReasoning = true) {
+  const sourceMessages = Array.isArray(messages) ? messages : [];
+  const assignedActivityIds = new Set();
+  const turnById = new Map((Array.isArray(turns) ? turns : []).map((turn) => [turn.id, turn]));
+
+  const projectMessage = (message, assigned = []) => {
+    if (message.role !== 'assistant') return message;
+    assigned.forEach((item) => assignedActivityIds.add(item.id));
+    const sourceParts = typeof message.content === 'string'
+      ? [{ type: 'text', text: message.content }]
+      : (Array.isArray(message.content) ? message.content : []);
+    const providerReasoning = showReasoning
+      ? sourceParts.filter((part) => part.type === 'reasoning')
+      : [];
+    const remainingReasoning = [...providerReasoning];
+    const projected = [];
+
+    assigned.forEach((item) => {
+      if (!shouldProjectActivityItem(item, showReasoning)) return;
+      if (item.event_type === 'tool') {
+        projected.push(activityToolPart(item));
+        return;
+      }
+      if (item.event_type === 'reasoning') {
+        const exactIndex = remainingReasoning.findIndex((part) => (
+          String(part.id || '') === String(item.id)
+          || String(part.id || '') === String(item.step_id || '')
+        ));
+        const providerPart = exactIndex >= 0
+          ? remainingReasoning.splice(exactIndex, 1)[0]
+          : remainingReasoning.shift();
+        const text = providerPart?.reasoning || providerPart?.text || item.summary;
+        if (text?.trim()) projected.push(activityReasoningPart(item, text));
+        return;
+      }
+      projected.push(activityReasoningPart(item, item.summary || 'Atividade atualizada.'));
+    });
+
+    remainingReasoning.forEach((part, index) => {
+      const text = part.reasoning || part.text || '';
+      if (!text.trim()) return;
+      projected.push({
+        type: 'reasoning',
+        id: part.id || `${message.id}:reasoning:${index}`,
+        text,
+      });
+    });
+    projected.push(...sourceParts.filter((part) => part.type !== 'reasoning'));
+
+    const turnId = messageTurnId(message);
+    const turn = turnById.get(turnId);
+    return {
+      ...message,
+      content: projected,
+      metadata: {
+        ...(message.metadata || {}),
+        custom: {
+          ...(message.metadata?.custom || {}),
+          ...(turnId ? { turn_id: turnId } : {}),
+          ...(turn?.outcome_status ? { run_outcome: turn.outcome_status } : {}),
+          ...(turn?.started_at ? { run_started_at: turn.started_at } : {}),
+          ...(turn?.completed_at ? { run_completed_at: turn.completed_at } : {}),
+        },
+      },
+    };
+  };
+
+  const projectedMessages = sourceMessages.map((message) => (
+    projectMessage(message, activityForMessage(sourceMessages, message, activity))
+  ));
+
+  const unassigned = activity.filter((item) => !assignedActivityIds.has(item.id));
+  const groups = new Map();
+  unassigned.forEach((item) => {
+    const key = item.parent_turn_id || item.turn_id || 'unassigned';
+    groups.set(key, [...(groups.get(key) || []), item]);
+  });
+  groups.forEach((items, turnId) => {
+    if (!items.some((item) => shouldProjectActivityItem(item, showReasoning))) return;
+    projectedMessages.push(projectMessage({
+      id: `activity-only:${turnId}`,
+      role: 'assistant',
+      status: { type: 'complete' },
+      content: [],
+      ...(turnId !== 'unassigned' ? { turn_id: turnId } : {}),
+      metadata: { custom: turnId !== 'unassigned' ? { turn_id: turnId } : {} },
+    }, items));
+  });
+  return projectedMessages;
 }
 
 export function buildCheckpointInputPayload(checkpointId, response) {
@@ -465,7 +627,7 @@ export function projectLiveTurnActivity(eventType, data = {}, index = 0) {
     id: data.activity_id || `live-${Date.now()}-${index}`,
     turn_id: data.turn_id,
     sequence: index,
-    step_id: data.step_id,
+    step_id: data.step_id || (eventTypeValue === 'reasoning' ? `reasoning:${index}` : undefined),
     event_type: eventTypeValue,
     status,
     summary: data.pergunta || data.mensagem,
@@ -667,7 +829,19 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
     const byStep = new Map();
     projectedActivity.forEach((item) => {
       const key = `${item.turn_id || item.id}:${item.trajectory_id || 'main'}:${item.step_id}`;
-      byStep.set(key, item);
+      const previous = byStep.get(key);
+      // Completion updates a tool invocation in place; another invocation of
+      // the same tool starts a new row. Reasoning envelopes remain ordered.
+      if (item.event_type === 'tool' && previous
+          && !['started', 'running'].includes(previous.status) && previous.id !== item.id) {
+        byStep.set(`${key}:${previous.id}`, previous);
+        byStep.delete(key);
+      }
+      const current = byStep.get(key);
+      byStep.set(item.event_type === 'reasoning' ? `${key}:${item.id}` : key,
+        current && item.event_type === 'tool'
+          ? { ...item, created_at: current.created_at, sequence: current.sequence }
+          : item);
     });
     const safeActivity = Array.from(byStep.values()).sort((left, right) => {
       const leftTime = left.created_at ? Date.parse(left.created_at) : 0;
@@ -1238,13 +1412,13 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
   );
 
   const onNewMessage = useCallback(
-    async (userContent) => {
+    async (userContent, targetThreadId = null) => {
       const text = extractUserText(userContent);
       const candidateIds = extractCandidateIds(userContent);
       const streamWorkspaceId = workspaceId;
       const initialStoreState = useWorkspaceStore.getState();
       const showReasoning = initialStoreState.showThinking === true;
-      const streamThreadId = initialStoreState.activeThreadId;
+      const streamThreadId = targetThreadId || initialStoreState.activeThreadId;
       if (!text || !workspaceId) return;
 
       setSendError(null);
@@ -1686,13 +1860,125 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
     [workspaceId, apiBase, appendLiveActivity, saveChatHistory, sdkConversationId, setActiveStreamTurn, updateThreadMessages, updateThreadState]
   );
 
-  const runtime = useExternalStoreRuntime({
-    messages,
-    convertMessage: toAssistantUIMessage,
-    isRunning,
-    onNew: onNewMessage,
-    onCancel: cancelTurn,
+  function useCurrentMaestroThreadRuntime() {
+    const aui = useAui();
+    const showReasoning = useWorkspaceStore(state => state.showThinking === true);
+    const remoteThreadId = useAuiState((state) => state.threadListItem.remoteId);
+    const hostedThread = useWorkspaceStore((state) => (
+      remoteThreadId ? state.threads.find((thread) => thread.id === remoteThreadId) : undefined
+    ));
+    const hostedProjectedMessages = useMemo(
+      () => projectAssistantRuntimeMessages(
+        hostedThread ? (hostedThread.messages?.length ? hostedThread.messages : [WELCOME_MESSAGE]) : [],
+        hostedThread?.activity || [],
+        hostedThread?.turns || [],
+        showReasoning,
+      ),
+      [hostedThread, showReasoning],
+    );
+    const runningThreadId = activeStreamThreadIdRef.current || activeThreadId;
+    const handleHostedNew = async (message) => {
+      // RemoteThreadResource starts initialization for drafts before onNew,
+      // while regular threads resolve their existing identity here without
+      // creating anything. Await the runtime-owned seam so the Maestro
+      // transport always receives the durable Workspace conversation id.
+      const { remoteId: targetThreadId } = await aui.threadListItem.initialize();
+      return onNewMessage(message, targetThreadId);
+    };
+
+    return useExternalStoreRuntime({
+      messages: hostedProjectedMessages,
+      convertMessage: toAssistantUIMessage,
+      isRunning: isRunning && remoteThreadId === runningThreadId,
+      onNew: handleHostedNew,
+      onCancel: cancelTurn,
+    });
+  }
+
+  const pendingNewThreadRef = useRef(false);
+  const prepareNewThread = useCallback(() => {
+    pendingNewThreadRef.current = true;
+    useWorkspaceStore.setState({ activeThreadId: null });
+  }, []);
+
+  const threadListAdapter = useMemo(() => {
+    const toRemoteThread = (thread) => ({
+      status: 'regular',
+      remoteId: thread.id,
+      title: thread.title || 'Nova Conversa',
+      ...(thread.updatedAt || thread.createdAt
+        ? { lastMessageAt: new Date(thread.updatedAt || thread.createdAt) }
+        : {}),
+    });
+    const getThread = (threadId) => useWorkspaceStore.getState().threads.find((thread) => thread.id === threadId);
+    return {
+      storeKey: `maestro-workspace:${workspaceId || 'unbound'}`,
+      list: async () => ({
+        threads: useWorkspaceStore.getState().threads.map(toRemoteThread),
+      }),
+      fetch: async (threadId) => {
+        const thread = getThread(threadId);
+        if (!thread) throw new Error(`Conversa ${threadId} não encontrada.`);
+        return toRemoteThread(thread);
+      },
+      initialize: async () => {
+        const state = useWorkspaceStore.getState();
+        if (!pendingNewThreadRef.current) {
+          const existing = state.threads.find((thread) => thread.id === state.activeThreadId);
+          if (existing) return { remoteId: existing.id };
+        }
+        pendingNewThreadRef.current = false;
+        const thread = await useWorkspaceStore.getState().createThread('Nova Conversa');
+        if (!thread) throw new Error('Não foi possível criar a conversa.');
+        return { remoteId: thread.id };
+      },
+      rename: async (threadId, title) => {
+        const renamed = await useWorkspaceStore.getState().renameThread(threadId, title);
+        if (!renamed) throw new Error('Não foi possível renomear a conversa.');
+      },
+      delete: async (threadId) => {
+        const deleted = await useWorkspaceStore.getState().deleteThread(threadId);
+        if (!deleted) throw new Error('Não foi possível excluir a conversa.');
+      },
+      archive: async () => {
+        throw new Error('Arquivamento de conversas não é suportado pelo WorkspaceStore.');
+      },
+      generateTitle: async () => new ReadableStream({
+        start(controller) {
+          controller.close();
+        },
+      }),
+    };
+  }, [workspaceId]);
+
+  const handleThreadIdChange = useCallback((threadId) => {
+    if (!threadId) {
+      pendingNewThreadRef.current = true;
+      useWorkspaceStore.setState({ activeThreadId: null });
+      return;
+    }
+    pendingNewThreadRef.current = false;
+    const state = useWorkspaceStore.getState();
+    if (state.activeThreadId !== threadId && state.threads.some((thread) => thread.id === threadId)) {
+      state.switchThread(threadId);
+    }
+  }, []);
+
+  const runtime = useRemoteThreadListRuntime({
+    adapter: threadListAdapter,
+    runtimeHook: useCurrentMaestroThreadRuntime,
+    threadId: activeThreadId || undefined,
+    onThreadIdChange: handleThreadIdChange,
   });
+
+  const threadListVersion = useWorkspaceStore(state => JSON.stringify(state.threads.map(({ id, title }) => [id, title])));
+  useEffect(() => { void runtime.threads.reload(); }, [runtime, threadListVersion]);
+
+  const sendToCurrentThread = async (content) => {
+    const target = useWorkspaceStore.getState().activeThreadId;
+    const threadId = target || (await runtime.threads.mainItem.initialize()).remoteId;
+    return onNewMessage(content, threadId);
+  };
 
   return {
     runtime,
@@ -1704,13 +1990,14 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
     sdkConversationId,
     activeTurn,
     activeStreamTurnId,
+    prepareNewThread,
     setMessages,
     setThoughts,
     setSdkConversationId,
     setActiveCheckpoint,
     isRunning,
     sendError,
-    onNewMessage,
+    onNewMessage: sendToCurrentThread,
     resumeCheckpoint,
     cancelTurn,
     stopStream

@@ -25,6 +25,31 @@ primitives diretamente, com CSS local, sem adicionar uma segunda infraestrutura
 de estilos para copiar o template completo. Esta é a fronteira de composição
 documentada pela biblioteca para layouts específicos.
 
+## Fronteiras após a simplificação estrutural
+
+A conversa ficou dividida por responsabilidade, sem alterar contratos ou
+funcionalidades do Maestro:
+
+- `AgentChatWindow` mantém o shell responsivo, abertura/minimização, foco e a
+  composição do runtime;
+- `MaestroConversation` concentra a thread nativa da Assistant UI, mensagens,
+  Markdown, cópia e rolagem;
+- `ChatComposer` concentra a composição do `ComposerPrimitive`; autocomplete,
+  referências canônicas e steering especial ficam isolados em
+  `MaestroComposerExtensions`;
+- `MaestroThreadSwitcher` concentra criação, troca, renomeação e exclusão das
+  conversas persistidas;
+- `MaestroCheckpointDialog` contém somente a apresentação HITL e
+  `useMaestroCheckpointController` contém resolução/retomada do checkpoint;
+- `MaestroConversationSurface` escolhe entre conversa, índice de investigações,
+  inspeção de trajetória e Research Artifact, preservando exatamente as
+  superfícies existentes.
+
+Essa separação reduz o número de responsabilidades que compartilham o mesmo
+componente. Investigações, trajetórias, artefatos, referências, steering e HITL
+continuam com o mesmo comportamento e os mesmos contratos; a refatoração não
+removeu nem reinterpretou essas funcionalidades.
+
 ## Extensões necessárias
 
 Orientações enviadas durante a execução precisam chegar imediatamente ao
@@ -50,6 +75,10 @@ contraste calculado em cabeçalhos/células, cópia do Markdown, linhas adiciona
 rascunho/foco ao reabrir, largura em 320/390 px, layouts flutuante/lateral,
 posição de leitura durante atualizações e orientações sucessivas num único SSE.
 Esses cenários interceptam transporte; não avaliam inferência nem Railway.
+
+Após a separação estrutural, a suíte frontend completa passou com **441/441**
+testes em 40 arquivos; build e `oxlint --quiet` passaram; o Playwright dedicado
+à conversa Assistant UI passou **6/6** cenários.
 
 ## Fontes
 

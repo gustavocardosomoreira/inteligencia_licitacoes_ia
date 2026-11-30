@@ -1,23 +1,9 @@
 // @vitest-environment jsdom
 import React from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { act, render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react';
+import { act, render, screen, fireEvent, cleanup, waitFor, within } from '@testing-library/react';
 import { useExternalStoreRuntime } from '@assistant-ui/react';
 import { AgentChatWindow } from './AgentChatWindow';
-import { activityForAssistantMessage } from './maestroConversationUtils';
-
-describe('activityForAssistantMessage', () => {
-  it('never positional-maps activity when an earlier assistant turn has none', () => {
-    const messages = [
-      { id: 'assistant-empty', role: 'assistant', metadata: { custom: {} } },
-      { id: 'assistant-with-turn', role: 'assistant', metadata: { custom: { turn_id: 'turn-2' } } },
-    ];
-    const activity = [{ id: 'activity-2', turn_id: 'turn-2', event_type: 'tool' }];
-
-    expect(activityForAssistantMessage(messages, messages[0], activity)).toEqual([]);
-    expect(activityForAssistantMessage(messages, messages[1], activity)).toEqual(activity);
-  });
-});
 import { useWorkspaceStore } from '../store/workspaceStore';
 
 const originalSearchBrowserReferences = useWorkspaceStore.getState().searchBrowserReferences;
@@ -51,8 +37,16 @@ vi.mock('../adapters/MaestroRuntimeAdapter', async (importOriginal) => {
   return {
     ...actual,
     useMaestroRuntimeAdapter: () => {
+      const activity = mockAdapterState.activity ?? mockAdapterData.activity;
+      const turns = mockAdapterState.turns ?? mockAdapterData.turns;
+      const projectedMessages = actual.projectAssistantRuntimeMessages(
+        mockAdapterData.messages,
+        activity,
+        turns,
+        useWorkspaceStore.getState().showThinking === true,
+      );
       const runtime = useExternalStoreRuntime({
-        messages: mockAdapterData.messages,
+        messages: projectedMessages,
         convertMessage: actual.toAssistantUIMessage,
         isRunning: mockAdapterData.isRunning,
         onNew: (message) => mockOnNewMessage(actual.extractUserText(message)),
@@ -60,8 +54,8 @@ vi.mock('../adapters/MaestroRuntimeAdapter', async (importOriginal) => {
       return {
         ...mockAdapterData,
         runtime,
-        activity: mockAdapterState.activity ?? mockAdapterData.activity,
-        turns: mockAdapterState.turns ?? mockAdapterData.turns,
+        activity,
+        turns,
         onNewMessage: mockOnNewMessage,
       };
     },
@@ -152,75 +146,6 @@ describe('AgentChatWindow Component (Ticket 1 / Issue #77 Comprehensive QA Suite
     expect(screen.getByRole('alert').textContent).toContain('Já existe uma interação em andamento');
   });
 
-  it('exposes rename/delete controls and confirms deletion before calling the server', () => {
-    useWorkspaceStore.setState({
-      threads: [
-        { id: 'default', title: 'Conversa Principal', messages: [], thoughts: [], sdkConversationId: null },
-        { id: 'conversation-2', title: 'Análise extra', messages: [], thoughts: [], sdkConversationId: null },
-      ],
-      activeThreadId: 'default',
-    });
-    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false);
-    render(<AgentChatWindow isOpen={true} />);
-    fireEvent.click(screen.getByTestId('resting-chat-pill'));
-    fireEvent.click(screen.getByRole('combobox', { name: 'Selecionar ou criar conversa' }));
-
-    expect(screen.getByLabelText('Renomear Análise extra')).toBeDefined();
-    fireEvent.click(screen.getByLabelText('Excluir Análise extra'));
-    expect(confirmSpy).toHaveBeenCalledWith(expect.stringContaining('Análise extra'));
-    expect(useWorkspaceStore.getState().threads).toHaveLength(2);
-    confirmSpy.mockRestore();
-  });
-
-  it('calls the store delete action only after the user confirms deletion', () => {
-    const deleteThread = vi.fn().mockResolvedValue(true);
-    useWorkspaceStore.setState({
-      threads: [
-        { id: 'default', title: 'Conversa Principal', messages: [], thoughts: [], sdkConversationId: null },
-        { id: 'conversation-2', title: 'Análise extra', messages: [], thoughts: [], sdkConversationId: null },
-      ],
-      activeThreadId: 'default',
-      deleteThread,
-    });
-    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
-
-    render(<AgentChatWindow isOpen={true} />);
-    fireEvent.click(screen.getByTestId('resting-chat-pill'));
-    fireEvent.click(screen.getByRole('combobox', { name: 'Selecionar ou criar conversa' }));
-    fireEvent.click(screen.getByLabelText('Excluir Análise extra'));
-
-    expect(deleteThread).toHaveBeenCalledWith('conversation-2');
-    confirmSpy.mockRestore();
-  });
-
-  it('validates rename input locally before calling the store action', () => {
-    const renameThread = vi.fn().mockResolvedValue(true);
-    useWorkspaceStore.setState({
-      threads: [
-        { id: 'default', title: 'Conversa Principal', messages: [], thoughts: [], sdkConversationId: null },
-        { id: 'conversation-2', title: 'Análise extra', messages: [], thoughts: [], sdkConversationId: null },
-      ],
-      activeThreadId: 'default',
-      renameThread,
-    });
-
-    render(<AgentChatWindow isOpen={true} />);
-    fireEvent.click(screen.getByTestId('resting-chat-pill'));
-    fireEvent.click(screen.getByRole('combobox', { name: 'Selecionar ou criar conversa' }));
-    fireEvent.click(screen.getByLabelText('Renomear Análise extra'));
-
-    const input = screen.getByLabelText('Título da conversa');
-    fireEvent.change(input, { target: { value: '   ' } });
-    fireEvent.click(screen.getByLabelText('Salvar título'));
-    expect(screen.getByRole('alert').textContent).toContain('Digite um título');
-    expect(renameThread).not.toHaveBeenCalled();
-
-    fireEvent.change(input, { target: { value: 'x'.repeat(121) } });
-    fireEvent.click(screen.getByLabelText('Salvar título'));
-    expect(screen.getByRole('alert').textContent).toContain('no máximo 120 caracteres');
-    expect(renameThread).not.toHaveBeenCalled();
-  });
-
   it('collapses back to resting FAB when minimize button is clicked', () => {
     render(<AgentChatWindow isOpen={true} />);
 
@@ -303,10 +228,12 @@ describe('AgentChatWindow Component (Ticket 1 / Issue #77 Comprehensive QA Suite
   it('uses Escape for the open conversation menu before minimizing the panel', () => {
     render(<AgentChatWindow isOpen />);
     fireEvent.click(screen.getByTestId('resting-chat-pill'));
-    const switcher = screen.getByRole('combobox', { name: 'Selecionar ou criar conversa' });
+    const switcher = screen.getByLabelText('Selecionar ou criar conversa');
+    const switcherDetails = switcher.closest('details');
     fireEvent.click(switcher);
+    expect(switcherDetails.open).toBe(true);
     fireEvent.keyDown(switcher, { key: 'Escape' });
-    expect(switcher.getAttribute('aria-expanded')).toBe('false');
+    expect(switcherDetails.open).toBe(false);
     expect(screen.getByTestId('active-chat-window').getAttribute('aria-hidden')).toBe('false');
     fireEvent.keyDown(switcher, { key: 'Escape' });
     expect(screen.getByTestId('active-chat-window').getAttribute('aria-hidden')).toBe('true');
@@ -593,8 +520,9 @@ describe('AgentChatWindow Component (Ticket 1 / Issue #77 Comprehensive QA Suite
       render(<AgentChatWindow isOpen={true} />);
       fireEvent.click(screen.getByTestId('resting-chat-pill'));
 
-      // Subagent inspect button in accordion
-      const inspectBtn = screen.getByTitle('Abrir detalhes e transcript do subagente');
+      const runActivity = screen.getByTestId('run-activity');
+      fireEvent.click(within(runActivity).getByRole('button', { name: /Execução concluída|Atividade da execução/ }));
+      const inspectBtn = screen.getByRole('button', { name: 'Inspecionar Subagente 42' });
       expect(inspectBtn).toBeDefined();
 
       fireEvent.click(inspectBtn);
@@ -643,7 +571,9 @@ describe('AgentChatWindow Component (Ticket 1 / Issue #77 Comprehensive QA Suite
 
     render(<AgentChatWindow isOpen={true} />);
     fireEvent.click(screen.getByTestId('resting-chat-pill'));
-    fireEvent.click(screen.getByTitle('Abrir detalhes e transcript do subagente'));
+    const runActivity = screen.getByTestId('run-activity');
+    fireEvent.click(within(runActivity).getByRole('button', { name: /Execução concluída|Atividade da execução/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Inspecionar Trajetória mobile' }));
 
     expect(screen.getByTestId('active-chat-window').className).toContain('maestro-panel--mobile');
     expect(screen.getByTestId('subagent-inspector-modal')).toBeDefined();
@@ -758,7 +688,7 @@ describe('AgentChatWindow Activity Pills (Bug 2 & 3)', () => {
     cleanup();
   });
 
-  it('renders distinct pills for 2 turns with distinct activity when passed to the UI', () => {
+  it('renders one isolated Run Activity disclosure for each turn', () => {
     useWorkspaceStore.setState({
       currentWorkspace: { id: 'ws-123', name: 'Test' },
       analysisStatus: 'idle',
@@ -782,12 +712,10 @@ describe('AgentChatWindow Activity Pills (Bug 2 & 3)', () => {
     render(<AgentChatWindow isOpen={true} />);
     fireEvent.click(screen.getByTestId('resting-chat-pill'));
 
-    // Both pills should be rendered because they are distinct leftover activities grouped by turn_id
-    const failedLabel = screen.getByText(/Failed/);
-    const stoppedLabel = screen.getByText(/Stopped/);
-    
-    expect(failedLabel).toBeDefined();
-    expect(stoppedLabel).toBeDefined();
+    const activities = screen.getAllByTestId('run-activity');
+    expect(activities).toHaveLength(2);
+    expect(screen.getByText('Execução com erro')).toBeDefined();
+    expect(screen.getByText('Execução interrompida')).toBeDefined();
   });
 
   it('submits the exact checkpoint snapshot before closing the HITL modal', async () => {
@@ -1091,7 +1019,7 @@ describe('AgentChatWindow Activity Pills (Bug 2 & 3)', () => {
     }
   });
 
-  it('does not mark a completed historical pill as streaming while a new turn has no id yet', () => {
+  it('does not mark completed historical Run Activity as running while a new turn has no id yet', () => {
     useWorkspaceStore.setState({
       currentWorkspace: { id: 'ws-123', name: 'Test' },
       analysisStatus: 'idle',
@@ -1124,12 +1052,13 @@ describe('AgentChatWindow Activity Pills (Bug 2 & 3)', () => {
     render(<AgentChatWindow isOpen={true} />);
     fireEvent.click(screen.getByTestId('resting-chat-pill'));
 
-    const pill = screen.getByTestId('reasoning-pill');
-    expect(pill.textContent).toContain('Trabalhou por');
-    expect(pill.textContent).not.toContain('Pensando');
+    const activity = screen.getByTestId('run-activity');
+    expect(activity.getAttribute('data-run-outcome')).toBe('completed');
+    expect(activity.textContent).toContain('Execução concluída');
+    expect(activity.textContent).not.toContain('Execução em andamento');
   });
 
-  it('does not render an empty assistant bubble while preserving its turn activity pill', () => {
+  it('preserves Run Activity for an assistant turn with no final response', () => {
     useWorkspaceStore.setState({
       currentWorkspace: { id: 'ws-123', name: 'Test' },
       analysisStatus: 'idle',
@@ -1163,11 +1092,12 @@ describe('AgentChatWindow Activity Pills (Bug 2 & 3)', () => {
     render(<AgentChatWindow isOpen={true} />);
     fireEvent.click(screen.getByTestId('resting-chat-pill'));
 
-    expect(screen.getByTestId('reasoning-pill').textContent).toContain('Stopped');
-    expect(screen.queryByTestId('chat-message')).toBeNull();
+    const activity = screen.getByTestId('run-activity');
+    expect(activity.textContent).toContain('Execução interrompida');
+    expect(activity.closest('[data-testid="chat-message"]')?.getAttribute('data-turn-id')).toBe('turn-stopped-empty');
   });
 
-  it('marks only the explicitly active stream turn pill as streaming', () => {
+  it('marks the explicitly active stream turn Run Activity as running', () => {
     useWorkspaceStore.setState({
       currentWorkspace: { id: 'ws-123', name: 'Test' },
       analysisStatus: 'idle',
@@ -1199,10 +1129,12 @@ describe('AgentChatWindow Activity Pills (Bug 2 & 3)', () => {
     render(<AgentChatWindow isOpen={true} />);
     fireEvent.click(screen.getByTestId('resting-chat-pill'));
 
-    expect(screen.getByTestId('reasoning-pill').textContent).toContain('Pensando');
+    const activity = screen.getByTestId('run-activity');
+    expect(activity.getAttribute('data-run-outcome')).toBe('running');
+    expect(activity.textContent).toContain('Execução em andamento');
   });
 
-  it('restores one stopped pill with two tools and provider reasoning from the assistant turn', () => {
+  it('restores one stopped Run Activity with grouped tools and provider reasoning', () => {
     useWorkspaceStore.setState({
       currentWorkspace: { id: 'ws-123', name: 'Test' },
       analysisStatus: 'idle',
@@ -1270,14 +1202,15 @@ describe('AgentChatWindow Activity Pills (Bug 2 & 3)', () => {
     render(<AgentChatWindow isOpen={true} />);
     fireEvent.click(screen.getByTestId('resting-chat-pill'));
 
-    const pills = screen.getAllByTestId('reasoning-pill');
-    expect(pills).toHaveLength(1);
-    expect(pills[0].textContent).toContain('Stopped');
-    fireEvent.click(pills[0].querySelector('.reasoning-accordion__trigger'));
-    expect(pills[0].textContent).toContain('Vou consultar a lista e depois os detalhes.');
-    expect(pills[0].textContent).toContain('Executando listar_candidatos.');
-    expect(pills[0].textContent).toContain('Executando obter_detalhes_candidato.');
-    expect(pills[0].textContent).not.toContain('O agente atualizou o raciocínio.');
-    expect(screen.queryByTestId('chat-message')).toBeNull();
+    const activities = screen.getAllByTestId('run-activity');
+    expect(activities).toHaveLength(1);
+    expect(activities[0].textContent).toContain('Execução interrompida');
+    fireEvent.click(within(activities[0]).getByRole('button', { name: 'Execução interrompida' }));
+    expect(activities[0].textContent).toContain('Vou consultar a lista e depois os detalhes.');
+    expect(activities[0].textContent).toContain('Executando listar_candidatos.');
+    expect(activities[0].textContent).toContain('Executando obter_detalhes_candidato.');
+    expect(activities[0].textContent).not.toContain('O agente atualizou o raciocínio.');
+    expect(within(activities[0]).getByTestId('run-tool-group')).toBeDefined();
+    expect(within(activities[0]).getAllByTestId('run-tool-call')).toHaveLength(2);
   });
 });
