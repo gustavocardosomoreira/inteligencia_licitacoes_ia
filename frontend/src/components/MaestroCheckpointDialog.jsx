@@ -46,6 +46,56 @@ function CheckpointChoice({ checkpoint, onClose, onAction }) {
   );
 }
 
+// The adapter exposes all questions in each interrupt. Submit one native resume
+// entry per interrupt; never synthesize tool results or a new user message.
+function NativeCheckpointChoice({ checkpoint, onClose, onAction }) {
+  const questions = checkpoint.interrupts.flatMap(interrupt =>
+    (interrupt.metadata?.questions || [{ question: interrupt.message, options: [] }])
+      .map((question, index) => ({ ...question, interruptId: interrupt.id, key: `${interrupt.id}:${index}` })));
+  const [answers, setAnswers] = useState({});
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState(null);
+  const answer = question => answers[question.key] || { ids: [], text: '' };
+  const update = (question, patch) => setAnswers(previous => ({ ...previous, [question.key]: { ...answer(question), ...patch } }));
+  const confirm = async () => {
+    setSubmitting(true);
+    setError(null);
+    try {
+      await onAction(checkpoint.interrupts.map(interrupt => ({
+        interruptId: interrupt.id, status: 'resolved', payload: { responses: questions.filter(q => q.interruptId === interrupt.id).map(q => {
+          const { ids, text } = answer(q);
+          return text.trim() ? { freeform_response: text.trim() } : ids.length ? { selected_option_ids: ids } : { skipped: true };
+        }) },
+      })), null, checkpoint);
+    } catch (err) { setError(err.message); }
+    finally { setSubmitting(false); }
+  };
+  return <>
+    <div className="maestro-decision-body">
+      {questions.map(question => <fieldset key={question.key} disabled={submitting}>
+        <legend>{question.question}</legend>
+        <div className="maestro-decision-options">
+          {(question.options || []).map(option => <label key={option.id} className="maestro-decision-option">
+            <input type={question.is_multi_select ? 'checkbox' : 'radio'} name={question.key}
+              checked={answer(question).ids.includes(option.id)} onChange={event => update(question, {
+                ids: question.is_multi_select ? (event.target.checked ? [...answer(question).ids, option.id] : answer(question).ids.filter(id => id !== option.id)) : [option.id],
+              })} />
+            <span>{option.text}</span>
+          </label>)}
+        </div>
+        <input className="maestro-decision-custom" aria-label="Critérios adicionais" value={answer(question).text}
+          onChange={event => update(question, { text: event.target.value })} />
+      </fieldset>)}
+      {error && <p role="alert">{error}</p>}
+    </div>
+    <div className="maestro-decision-footer">
+      <button onClick={onClose} className="codex-pill-btn codex-pill-btn-secondary interactive-btn">Pular</button>
+      <button disabled={submitting || !questions.some(q => answer(q).ids.length || answer(q).text.trim())}
+        onClick={confirm} className="codex-pill-btn interactive-btn maestro-decision-confirm">Confirmar Decisão</button>
+    </div>
+  </>;
+}
+
 export function MaestroCheckpointDialog({ isOpen, checkpointData, onClose, onAction }) {
   const renderedCheckpointRef = useRef(null);
   if (!isOpen) renderedCheckpointRef.current = null;
@@ -62,7 +112,8 @@ export function MaestroCheckpointDialog({ isOpen, checkpointData, onClose, onAct
           <span id="maestro-question-title">AGY 2.0 • Decisão do Usuário (HITL)</span>
           <button onClick={onClose} className="interactive-btn" aria-label="Fechar modal de decisão"><X size={16} /></button>
         </div>
-        <CheckpointChoice key={checkpoint.checkpoint_id} checkpoint={checkpoint} onClose={onClose} onAction={onAction} />
+        {checkpoint.interrupts ? <NativeCheckpointChoice key={checkpoint.checkpoint_id} checkpoint={checkpoint} onClose={onClose} onAction={onAction} />
+          : <CheckpointChoice key={checkpoint.checkpoint_id} checkpoint={checkpoint} onClose={onClose} onAction={onAction} />}
       </div>
     </div>
   );

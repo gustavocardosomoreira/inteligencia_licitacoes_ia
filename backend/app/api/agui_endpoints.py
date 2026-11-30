@@ -49,7 +49,7 @@ def create_agui_router(resolve_agent: AgentResolver) -> APIRouter:
                 async for event in stream:
                     yield {"data": event.model_dump_json(by_alias=True, exclude_none=True)}
 
-        return EventSourceResponse(events())
+        return EventSourceResponse(events(), sep="\n")
 
     @router.post(base + "/runs/{run_id}/cancel")
     async def cancel(workspace_id: str, conversation_id: str, run_id: str, request: Request):
@@ -89,7 +89,7 @@ def create_product_agui_router(runtime: MaestroAguiRuntime) -> APIRouter:
                 async for event in stream:
                     yield {"data": event.model_dump_json(by_alias=True, exclude_none=True)}
 
-        return EventSourceResponse(events())
+        return EventSourceResponse(events(), sep="\n")
 
     @router.get(base + "/history")
     async def history(scope: ProductScope = Depends(get_product_scope)):
