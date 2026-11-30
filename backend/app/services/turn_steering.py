@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 from datetime import datetime, timezone
-from typing import Any, Iterable
+from typing import Any
 
 from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
@@ -263,39 +263,6 @@ class TurnSteeringService:
             .all()
         )
 
-    def list_for_turn(
-        self,
-        turn_id: str,
-        *,
-        statuses: Iterable[str] | None = None,
-    ) -> list[WorkspaceTurnSteering]:
-        query = self.db.query(WorkspaceTurnSteering).filter_by(turn_id=turn_id)
-        if statuses is not None:
-            query = query.filter(WorkspaceTurnSteering.status.in_(tuple(statuses)))
-        return query.order_by(WorkspaceTurnSteering.sequence.asc()).all()
-
-    def mark_applied(self, admission_ids: Iterable[str]) -> list[WorkspaceTurnSteering]:
-        ids = [item for item in admission_ids if item]
-        if not ids:
-            return []
-        rows = (
-            self.db.query(WorkspaceTurnSteering)
-            .filter(WorkspaceTurnSteering.id.in_(ids))
-            .order_by(WorkspaceTurnSteering.requested_at.asc(), WorkspaceTurnSteering.sequence.asc())
-            .all()
-        )
-        now = datetime.now(timezone.utc)
-        for row in rows:
-            if row.status == "applied":
-                continue
-            row.status = "applied"
-            row.delivery_mode = row.delivery_mode or "queued"
-            row.applied_at = now
-            row.message.delivery_state = "applied"
-        self.db.commit()
-        return rows
-
-
 def serialize_queue_admission(row: WorkspaceTurnSteering) -> dict[str, Any]:
     envelope = None
     if row.envelope_json:
@@ -316,8 +283,3 @@ def serialize_queue_admission(row: WorkspaceTurnSteering) -> dict[str, Any]:
         "applied_at": row.applied_at.isoformat() if row.applied_at else None,
         "promoted_at": row.promoted_at.isoformat() if row.promoted_at else None,
     }
-
-
-# Historical readers may still use the legacy name. It is read-only
-# compatibility; there is no same-root scheduler behind it after T09.
-serialize_steering = serialize_queue_admission

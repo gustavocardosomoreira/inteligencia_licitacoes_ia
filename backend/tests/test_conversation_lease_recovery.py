@@ -57,6 +57,7 @@ async def test_leased_event_stream_fences_slow_source_when_renewal_loses_ownersh
         _Session,
         ExecutionContext.system("ws-lease", subject="test"),
         "ws-lease",
+        "conversation-lease",
     )
     original_start = lease.start
 
@@ -96,6 +97,7 @@ async def test_leased_event_stream_releases_lease_when_source_cleanup_fails():
         _Session,
         ExecutionContext.system("ws-cleanup", subject="test"),
         "ws-cleanup",
+        "conversation-cleanup",
     )
 
     class FailingCleanupSource:
@@ -139,6 +141,7 @@ async def test_close_does_not_confirm_readiness_without_consumer_finalization():
         _Session,
         ExecutionContext.system("ws-unfinalized", subject="test"),
         "ws-unfinalized",
+        "conversation-unfinalized",
     )
 
     readiness = await lease.close()
@@ -157,6 +160,7 @@ async def test_close_does_not_confirm_readiness_for_nonterminal_consumer_outcome
         _Session,
         ExecutionContext.system("ws-awaiting-input", subject="test"),
         "ws-awaiting-input",
+        "conversation-awaiting-input",
     )
     lease._consumer_cleanup_succeeded = True
     lease.mark_consumer_finalized("awaiting_input")
@@ -177,6 +181,7 @@ async def test_close_does_not_confirm_readiness_when_cleanup_failed_after_finali
         _Session,
         ExecutionContext.system("ws-cleanup-failed", subject="test"),
         "ws-cleanup-failed",
+        "conversation-cleanup-failed",
     )
     lease._consumer_cleanup_succeeded = False
     lease.mark_consumer_finalized("completed")
@@ -203,6 +208,7 @@ async def test_close_does_not_confirm_readiness_when_lease_release_fails():
         _Session,
         ExecutionContext.system("ws-release-failed", subject="test"),
         "ws-release-failed",
+        "conversation-release-failed",
     )
     lease._consumer_cleanup_succeeded = True
     lease.mark_consumer_finalized("completed")

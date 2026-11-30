@@ -134,7 +134,7 @@ function RunActivity({ part, children, message }) {
   const failed = outcome === 'failed';
   const label = failed ? 'Execução com erro'
     : ['stopped', 'cancelled'].includes(outcome) ? 'Execução interrompida'
-      : ['awaiting_input', 'waiting_for_input'].includes(outcome) ? 'Execução aguardando decisão'
+      : ['awaiting_input'].includes(outcome) ? 'Execução aguardando decisão'
         : outcome === 'completed' ? 'Execução concluída'
           : running ? 'Execução em andamento' : 'Atividade da execução';
   return (
@@ -252,13 +252,6 @@ export function MaestroConversation({
               >
                 Tentar novamente
               </button>
-            </div>
-          )}
-          {activityHistoryStatus === 'unsupported' && (
-            <div role="status" data-testid="activity-history-unsupported" style={{
-              padding: '8px 10px', color: '#fde68a', fontSize: '11px', textAlign: 'center',
-            }}>
-              O servidor não informou se há mais atividade; o histórico pode estar incompleto.
             </div>
           )}
           {activityHistoryStatus === 'ready' && activityHistoryHasMore === true && (

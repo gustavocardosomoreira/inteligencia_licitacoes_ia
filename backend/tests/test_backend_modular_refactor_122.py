@@ -22,7 +22,6 @@ WORKSPACE_RETIRED_ROUTES = {
     "toggle_llm_batch",
     "evaluate_batch",
     "rerank_workspace",
-    "steer_workspace_turn",
 }
 
 WORKSPACE_SUPPORTED_ROUTES = {
@@ -62,14 +61,9 @@ WORKSPACE_SUPPORTED_ROUTES = {
     "answer_workspace_turn",
     "enqueue_workspace_conversation_message",
     "get_workspace_conversation_queue",
-    "run_agent_task",
-    "workspace_chat",
     "workspace_chat_stream",
     "get_workspace_activity",
-    "get_workspace_chat",
-    "save_workspace_chat",
     "get_conversation_chat",
-    "save_conversation_chat",
     "get_candidate_detail",
     "set_candidate_hydration_focus",
     "get_workspace_browser",

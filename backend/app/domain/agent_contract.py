@@ -41,7 +41,6 @@ class AgentInputContext:
     criterios: dict[str, Any]
     maestro_instructions: str  # Experiential memory / instructions
     user_message: str  # Prompt or user command
-    chat_history: list[dict[str, Any]] = field(default_factory=list)
     session_id: str | None = None  # sdk_conversation_id for resumption
     tools: list[Callable[..., Any]] = field(default_factory=list)
     metadata: dict[str, Any] = field(default_factory=dict)

@@ -24,7 +24,7 @@ test('E2E-02 — mensagem simples não ecoa nem duplica e persiste após reload'
     await expect(page.getByRole('button', { name: 'Interromper' })).toHaveCount(0);
 
     const history = await request.get(
-      `/api/workspace/${workspace.workspace_id}/chat?conversation_id=${workspace.conversation_id}`,
+      `/api/workspace/${workspace.workspace_id}/conversations/${workspace.conversation_id}/chat`,
     );
     expect(history.ok()).toBeTruthy();
     const payload = await history.json();

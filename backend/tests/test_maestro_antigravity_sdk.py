@@ -1,3 +1,4 @@
+from pathlib import Path
 import asyncio
 import json
 import threading
@@ -12,7 +13,6 @@ from sqlalchemy.orm import sessionmaker
 from app.db.models import Base
 from app.db.workspace_models import Workspace, WorkspaceCandidate
 from app.domain.agent_contract import AgentEvent, AgentInputContext, AgentEventType
-from app.domain.hitl import HitlCheckpointInterrupt, HitlState
 from app.price_research import PriceResearchCases
 from app.services.candidate_decision_service import CandidateDecisionService
 from app.services.maestro_agent import (
@@ -20,7 +20,6 @@ from app.services.maestro_agent import (
     InvalidSavedAgentConversationError,
     MaestroAgentService,
     WorkspaceAgentRuntime,
-    PersistentLocalOpenAIAgentConfig,
     default_agy_app_data_dir,
     default_sdk_storage_path,
     validate_saved_agent_conversation_id,
@@ -36,7 +35,9 @@ from app.workspace_core import (
     ReferentialRevisionService,
     WorkspaceCoreService,
 )
+from google.antigravity import LocalOpenAIAgentConfig
 from google.antigravity import types as agy_types
+from tests.maestro_hook_support import dispatch_native_tool_completion
 
 
 @pytest.fixture
@@ -58,11 +59,12 @@ def _runtime_persistence(db_session, workspace_id: str) -> ScopedAgentRuntimeBin
         subject="runtime-test",
         origin=ExecutionOrigin.SYSTEM,
     )
-    return ScopedAgentRuntimeBinding(scoped_session, cases, context, workspace_id)
+    conversation = core.list_conversations(db_session, workspace_id)[0]
+    return ScopedAgentRuntimeBinding(scoped_session, cases, context, workspace_id, conversation.id)
 
 
-def test_persistent_config_preserves_native_continuation_and_compaction(tmp_path):
-    config = PersistentLocalOpenAIAgentConfig(
+def test_local_config_preserves_native_continuation_and_compaction(tmp_path):
+    config = LocalOpenAIAgentConfig(
         model="router-maestro",
         base_url="http://127.0.0.1:1234",
         conversation_id="c" * 32,
@@ -72,104 +74,9 @@ def test_persistent_config_preserves_native_continuation_and_compaction(tmp_path
         compaction_config=agy_types.CompactionConfig(token_threshold=50000),
     )
 
-    strategy = config.create_strategy(tool_runner=None, hook_runner=None)
-    assert strategy._session_continuation_mode is agy_types.SessionContinuationMode.RESUME
-    assert strategy._compaction_config.token_threshold == 50000
-    assert strategy._app_data_dir == str(tmp_path / "app-data")
-
-
-@pytest.mark.asyncio
-async def test_persistent_config_captures_real_local_tool_completion_by_exact_call_id(
-    monkeypatch, tmp_path
-):
-    from google.antigravity.connections.local import event_processor
-    try:
-        from google.antigravity.connections.local import local_openai_connection
-    except ImportError:
-        from google.antigravity.connections.local import litert_connection as local_openai_connection
-    from google.antigravity.tools.tool_runner import ToolRunner
-
-    sent_input_events = []
-    captured_completions = []
-
-    async def send_input_event(event):
-        sent_input_events.append(event)
-
-    class FakeConnection:
-        def __init__(self, *, tool_runner, hook_runner):
-            self._processor = event_processor.LocalHarnessEventProcessor(
-                send_input_event_fn=send_input_event,
-                hook_runner=hook_runner,
-                tool_runner=tool_runner,
-            )
-
-    class FakeStrategy:
-        def __init__(self, *, tool_runner, hook_runner, **kwargs):
-            self.kwargs = kwargs
-            self._connection = FakeConnection(
-                tool_runner=tool_runner,
-                hook_runner=hook_runner,
-            )
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *_):
-            return None
-
-        def connect(self):
-            return self._connection
-
-    monkeypatch.setattr(
-        local_openai_connection,
-        "LocalOpenAIConnectionStrategy",
-        FakeStrategy,
-    )
-
-    executions = []
-
-    def listar_candidatos(private=None):
-        executions.append(private)
-        return {"private": f"result-{private}"}
-
-    async def capture_completion(tool_name, call_id, status):
-        captured_completions.append((tool_name, call_id, status))
-
-    config = PersistentLocalOpenAIAgentConfig(
-        model="router-maestro",
-        base_url="http://127.0.0.1:1234",
-        save_dir=str(tmp_path / "agy"),
-        local_tool_completion_callback=capture_completion,
-    )
-    strategy = config.create_strategy(
-        tool_runner=ToolRunner(tools=[listar_candidatos]),
-        hook_runner=None,
-    )
-
-    async with strategy:
-        processor = strategy.connect()._processor
-        await processor.handle_tool_call(
-            event_processor.localharness_pb2.ToolCall(
-                id="call-a",
-                name="listar_candidatos",
-                arguments_json='{"private":"secret-a"}',
-            )
-        )
-        await processor.handle_tool_call(
-            event_processor.localharness_pb2.ToolCall(
-                id="call-b",
-                name="listar_candidatos",
-                arguments_json='{"private":"secret-b"}',
-            )
-        )
-
-    assert executions == ["secret-a", "secret-b"]
-    assert len(sent_input_events) == 2
-    assert captured_completions == [
-        ("listar_candidatos", "call-a", "completed"),
-        ("listar_candidatos", "call-b", "completed"),
-    ]
-    assert all("secret" not in repr(completion) for completion in captured_completions)
+    assert config.session_continuation_mode is agy_types.SessionContinuationMode.RESUME
+    assert config.compaction_config.token_threshold == 50000
+    assert config.app_data_dir == str(tmp_path / "app-data")
 
 
 def test_tool_step_without_concrete_calls_does_not_emit_generic_tool_activity():
@@ -264,7 +171,7 @@ def test_benchmarking_investigation_does_not_require_price_synthesis_in_price_wo
 
 
 @pytest.mark.asyncio
-async def test_workspace_runtime_completes_repeated_local_tools_from_completion_callback_when_terminal_steps_are_suppressed():
+async def test_workspace_runtime_completes_local_tools_from_native_hooks_when_terminal_steps_are_suppressed():
     class Bridge:
         model = "router-maestro"
         base_url = "http://127.0.0.1:1234/v1"
@@ -347,11 +254,12 @@ async def test_workspace_runtime_completes_repeated_local_tools_from_completion_
             pass
 
         async def chat(self, _prompt):
-            await self.config.local_tool_completion_callback(
+            await dispatch_native_tool_completion(
+                self.config,
                 "listar_candidatos", "call-a", "completed"
             )
-            await self.config.local_tool_completion_callback(
-                "listar_candidatos", "call-b", "completed"
+            await dispatch_native_tool_completion(
+                self.config, "listar_candidatos", "call-b", "error"
             )
             return Response()
 
@@ -385,8 +293,12 @@ async def test_workspace_runtime_completes_repeated_local_tools_from_completion_
         "call-a", "call-a", "call-b", "call-b",
     ]
     assert [event.payload.get("status") for event in tool_events] == [
-        None, "completed", None, "completed",
+        None, "completed", None, "error",
     ]
+    assert tool_events[1].payload["trajectory_id"] == tool_events[0].payload["trajectory_id"]
+    assert tool_events[1].payload["step_id"] == tool_events[0].payload["step_id"]
+    assert tool_events[3].payload["trajectory_id"] == tool_events[2].payload["trajectory_id"]
+    assert tool_events[3].payload["step_id"] == tool_events[2].payload["step_id"]
     assert all("args" not in event.payload for event in tool_events)
     assert all("result" not in event.payload for event in tool_events)
 
@@ -414,46 +326,37 @@ async def test_price_research_terminal_attempt_requires_canonical_synthesis_afte
         }
         return {"canonical_finding_ids": []}
 
+    receivers = []
+    decisions = []
+
     class Conversation:
         def __init__(self, owner):
             self.owner = owner
 
         async def receive_steps(self):
-            tool_name = (
-                "buscar_evidencias_preco"
-                if self.owner.chat_count == 1
-                else "registrar_sintese_pesquisa_precos"
-            )
+            from google.antigravity.hooks.hooks import StopHook
+
+            receivers.append(self)
             tools = {tool.__name__: tool for tool in self.owner.config.tools}
-            tools[tool_name]()
-            yield type(
-                "ToolStep",
-                (),
-                {
-                    "type": agy_types.StepType.TOOL_CALL,
-                    "status": agy_types.StepStatus.DONE,
-                    "trajectory_id": "main",
-                    "step_index": 1,
-                    "tool_calls": [
-                        agy_types.ToolCall(
-                            name=tool_name,
-                            id=f"{tool_name}-{self.owner.chat_count}",
-                            args={},
-                        )
-                    ],
-                },
-            )()
-            yield type(
-                "FinishStep",
-                (),
-                {
-                    "type": agy_types.StepType.FINISH,
-                    "status": agy_types.StepStatus.DONE,
-                    "trajectory_id": "main",
-                    "step_index": 1,
-                    "tool_calls": [],
-                },
-            )()
+            stop_hook = next(hook for hook in self.owner.config.hooks if isinstance(hook, StopHook))
+            for index, tool_name in enumerate([
+                "buscar_evidencias_preco", "registrar_sintese_pesquisa_precos",
+            ]):
+                tools[tool_name]()
+                yield SimpleNamespace(
+                    type=agy_types.StepType.TOOL_CALL, status=agy_types.StepStatus.DONE,
+                    trajectory_id="main", step_index=index,
+                    tool_calls=[agy_types.ToolCall(name=tool_name, id=tool_name, args={})],
+                )
+                yield SimpleNamespace(
+                    type=agy_types.StepType.FINISH, status=agy_types.StepStatus.DONE,
+                    trajectory_id="main", step_index=index, tool_calls=[],
+                )
+                result = await stop_hook.run(
+                    context=None,
+                    data=agy_types.StopArgs(trajectory_id="main", continuation_count=index),
+                )
+                decisions.append(result.decision)
 
     class Response:
         async def cancel(self):
@@ -505,10 +408,16 @@ async def test_price_research_terminal_attempt_requires_canonical_synthesis_afte
         async for event in runtime.stream_run(context, turn_control=control)
     ]
 
-    assert len(prompts) == 2
-    assert "registrar_sintese_pesquisa_precos" in prompts[1]
-    assert "Continue the original request now" in prompts[1]
-    assert "Do not call any other tool before it" not in prompts[1]
+    assert len(prompts) == len(receivers) == 1
+    assert decisions == [agy_types.StopDecision.CONTINUE, agy_types.StopDecision.ALLOW_STOP]
+    assert context.metadata["investigation_synthesis_record"]["checkpoint_id"] == "saved-checkpoint"
+    assert not any(event.event_type is AgentEventType.ERROR for event in _events)
+    assert sum(
+        event.event_type is AgentEventType.PIPELINE_STEP
+        and event.payload.get("step") == "agent_run"
+        and event.payload.get("status") == "completed"
+        for event in _events
+    ) == 1
 
 
 def test_domain_tool_invocations_use_independent_database_sessions(monkeypatch):
@@ -685,9 +594,8 @@ def test_build_system_prompt_explains_same_turn_hitl_replay_contract():
     prompt = MaestroAgentService(MagicMock()).build_system_prompt(context)
 
     assert "# REPLAY HITL NO MESMO TURNO" in prompt
-    assert "repetir semanticamente a mesma chamada `ask_question`" in prompt
-    assert "reutiliza automaticamente a resposta já aceita" in prompt
-    assert "Execute a chamada repetida sem pedir confirmação" in prompt
+    assert "O runtime reutiliza a resposta aceita" in prompt
+    assert "semanticamente equivalente se repete no mesmo turno" in prompt
     assert "pergunta ou opções semanticamente diferentes" in prompt
     assert "checkpoint distinto" in prompt
     assert "# CONTINUIDADE E CONTAGEM NO MESMO TURNO" in prompt
@@ -731,55 +639,6 @@ def test_saved_agent_conversation_id_rejects_ids_outside_the_sdk_contract(conver
 
 
 @pytest.mark.asyncio
-async def test_stream_run_catches_hitl_interrupt(db_session):
-    ws = Workspace(
-        id="ws-hitl-stream",
-        descricao_necessidade="Licitação servidor",
-        criterios_json='{"objeto": "servidor"}'
-    )
-    db_session.add(ws)
-    db_session.commit()
-
-    context = AgentInputContext(
-        workspace_id=ws.id,
-        workspace_type="pesquisa_precos",
-        descricao_necessidade=ws.descricao_necessidade,
-        criterios={"objeto": "servidor"},
-        maestro_instructions="",
-        user_message="Executar pesquisa"
-    )
-
-    service = MaestroAgentService()
-
-    class InterruptingRuntime:
-        async def stream_run(self, *_args, **_kwargs):
-            raise HitlCheckpointInterrupt(
-                pergunta="Aprovar contratação parcial?",
-                opcoes=["sim", "não"],
-                checkpoint_id="cp_test_99",
-                conversation_history=[{"role": "user", "content": "Executar pesquisa"}],
-                pending_tool_call_id="call_tool_1"
-            )
-            yield  # make it an async generator
-
-    service.runtime = InterruptingRuntime()
-
-    events = []
-    async for event in service.stream_run(context, db=db_session):
-        events.append(event)
-
-    assert len(events) == 1
-    assert events[0].event_type == AgentEventType.CHECKPOINT
-    assert events[0].payload["checkpoint_id"] == "cp_test_99"
-
-    # Confirma que o estado foi persistido na tabela Workspaces
-    db_ws = db_session.query(Workspace).filter_by(id=ws.id).first()
-    assert db_ws.hitl_state_json is not None
-    restored_state = HitlState.model_validate_json(db_ws.hitl_state_json)
-    assert restored_state.pergunta == "Aprovar contratação parcial?"
-
-
-@pytest.mark.asyncio
 async def test_maestro_stream_close_closes_workspace_runtime(db_session):
     ws = Workspace(
         id="ws-runtime-close",
@@ -812,6 +671,7 @@ async def test_maestro_stream_close_closes_workspace_runtime(db_session):
                 runtime_closed.set()
 
     service = MaestroAgentService(runtime=Runtime())
+    context.metadata["conversation_id"] = WorkspaceCoreService().list_conversations(db_session, context.workspace_id)[0].id
     stream = service.stream_run(context, db=db_session)
 
     first = await anext(stream)
@@ -855,6 +715,7 @@ async def test_stream_run_returns_deep_analysis_placeholder_when_feature_is_disa
 
     service.runtime = UnexpectedRuntime()
 
+    context.metadata["conversation_id"] = WorkspaceCoreService().list_conversations(db_session, context.workspace_id)[0].id
     events = [event async for event in service.stream_run(context, db=db_session)]
 
     assert runtime_called is False
@@ -864,36 +725,6 @@ async def test_stream_run_returns_deep_analysis_placeholder_when_feature_is_disa
     ]
     assert "temporariamente indisponível" in events[0].payload["text"].lower()
     assert events[1].payload == {"step": "agent_run", "status": "completed"}
-
-
-def test_build_resume_history(db_session):
-    hitl_state = HitlState(
-        checkpoint_id="cp_test_99",
-        pergunta="Aprovar?",
-        opcoes=["sim", "não"],
-        conversation_history=[{"role": "user", "content": "Executar"}],
-        pending_tool_call_id="call_tool_1"
-    )
-    ws = Workspace(
-        id="ws-resume-1",
-        descricao_necessidade="Servidor",
-        criterios_json="{}",
-        hitl_state_json=hitl_state.model_dump_json()
-    )
-    db_session.add(ws)
-    db_session.commit()
-
-    service = MaestroAgentService()
-    resumed_history = service.build_resume_history(db_session, ws.id, "sim")
-
-    assert len(resumed_history) == 2
-    assert resumed_history[1]["role"] == "tool"
-    assert resumed_history[1]["tool_call_id"] == "call_tool_1"
-    assert "sim" in resumed_history[1]["content"]
-
-    # Confirma que o hitl_state_json no banco foi limpo
-    db_ws = db_session.query(Workspace).filter_by(id=ws.id).first()
-    assert db_ws.hitl_state_json is None
 
 
 @pytest.mark.asyncio
@@ -1188,7 +1019,7 @@ async def test_workspace_runtime_reuses_persisted_sdk_identity_after_restart(
 
     _ = [event async for event in runtime.stream_run(context, persistence=persistence)]
 
-    assert first_path == default_sdk_storage_path(ws.id)
+    assert first_path == str(Path(default_sdk_storage_path(ws.id)) / persistence.load().conversation_record_id)
     assert configs[0].save_dir == first_path
     assert configs[1].save_dir == first_path
     assert configs[1].conversation_id == "e" * 32
@@ -1521,7 +1352,8 @@ async def test_satisfied_price_target_can_finish_without_app_forcing_more_search
             )()
 
             result = registrar_comparabilidade_preco()
-            await self.owner.config.local_tool_completion_callback(
+            await dispatch_native_tool_completion(
+                self.owner.config,
                 "registrar_comparabilidade_preco",
                 "comparison-satisfies-target",
                 "completed",
@@ -1738,7 +1570,7 @@ async def test_satisfied_price_target_shifts_to_pending_target_before_finishing_
             lambda **kwargs: SimpleNamespace(**kwargs),
         )
         monkeypatch.setattr(
-            "app.services.maestro_agent.PersistentLocalOpenAIAgentConfig",
+            "app.services.maestro_agent.LocalOpenAIAgentConfig",
             lambda **kwargs: SimpleNamespace(**kwargs),
         )
         monkeypatch.setattr(
@@ -1815,7 +1647,8 @@ async def test_satisfied_price_target_shifts_to_pending_target_before_finishing_
             self.tool_calls.append(state_call)
             initial = tools[state_call.name](**state_call.args)
             observed["calls"].append((state_call.name, None))
-            await self.config.local_tool_completion_callback(
+            await dispatch_native_tool_completion(
+                self.config,
                 state_call.name, state_call.id, "completed"
             )
 
@@ -1842,7 +1675,8 @@ async def test_satisfied_price_target_shifts_to_pending_target_before_finishing_
             comparison = tools[comparison_call.name](**comparison_call.args)
             observed["calls"].append((comparison_call.name, next_target_key))
             observed["post_comparison_state"] = comparison["research_state"]
-            await self.config.local_tool_completion_callback(
+            await dispatch_native_tool_completion(
+                self.config,
                 comparison_call.name, comparison_call.id, "completed"
             )
             return Response()
@@ -1863,6 +1697,7 @@ async def test_satisfied_price_target_shifts_to_pending_target_before_finishing_
     )
     service = MaestroAgentService(MagicMock(), runtime=runtime)
 
+    context.metadata["conversation_id"] = WorkspaceCoreService().list_conversations(db_session, context.workspace_id)[0].id
     events = [event async for event in service.stream_run(context, db=db_session)]
 
     assert observed["user_prompt"] == context.user_message

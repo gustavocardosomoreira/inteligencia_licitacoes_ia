@@ -1,3 +1,4 @@
+from app.workspace_core import WorkspaceCoreService
 """Integration seams for the additive workspace intelligence projections."""
 
 import json
@@ -115,6 +116,7 @@ def test_workspace_service_builds_directory_and_only_focuses_requested_candidate
     agent_context = _workspace_turn_context(
         workspace,
         "@candidate-1 confira os itens",
+        conversation=WorkspaceCoreService().list_conversations(db, workspace.id)[0],
         db=db,
         context_service=WorkspaceContextService(procurement_acquisition=_NoopProcurement()),
     )
@@ -123,6 +125,7 @@ def test_workspace_service_builds_directory_and_only_focuses_requested_candidate
     ordinary = _workspace_turn_context(
         workspace,
         "continue a pesquisa",
+        conversation=WorkspaceCoreService().list_conversations(db, workspace.id)[0],
         db=db,
         context_service=WorkspaceContextService(procurement_acquisition=_NoopProcurement()),
     )
@@ -132,6 +135,7 @@ def test_workspace_service_builds_directory_and_only_focuses_requested_candidate
     autonomous = _workspace_turn_context(
         workspace,
         "execute the selected autonomous focus",
+        conversation=WorkspaceCoreService().list_conversations(db, workspace.id)[0],
         db=db,
         context_service=WorkspaceContextService(procurement_acquisition=_NoopProcurement()),
         autonomous_candidate_id=2,
@@ -211,6 +215,8 @@ def test_chat_reference_ids_are_scoped_deduplicated_and_use_one_canonical_focus_
     request = WorkspaceChatRequest(
         message="@candidate-111 [Ata ARP 111/2026] compare os documentos",
         candidate_ids=[alias.id, parent.id, alias.id],
+        conversation_id=WorkspaceCoreService().list_conversations(db, workspace.id)[0].id,
+        client_message_id="reference-root",
     )
     service = WorkspaceContextService(procurement_acquisition=_NoopProcurement())
     canonical_ids = service.resolve_candidate_ids(db, workspace.id, request.candidate_ids)
@@ -219,6 +225,7 @@ def test_chat_reference_ids_are_scoped_deduplicated_and_use_one_canonical_focus_
     agent_context = _workspace_turn_context(
         workspace,
         request.message,
+        conversation=WorkspaceCoreService().list_conversations(db, workspace.id)[0],
         db=db,
         context_service=service,
         referenced_candidate_ids=request.candidate_ids,
@@ -956,6 +963,7 @@ def test_workspace_turn_context_hydrates_only_explicit_autonomous_candidate():
     ordinary = _workspace_turn_context(
         workspace,
         "mostre o panorama",
+        conversation=WorkspaceCoreService().list_conversations(db, workspace.id)[0],
         db=db,
         context_service=service,
     )
@@ -964,6 +972,7 @@ def test_workspace_turn_context_hydrates_only_explicit_autonomous_candidate():
     autonomous = _workspace_turn_context(
         workspace,
         "continue pelo candidato escolhido",
+        conversation=WorkspaceCoreService().list_conversations(db, workspace.id)[0],
         db=db,
         context_service=service,
         autonomous_candidate_id=1,

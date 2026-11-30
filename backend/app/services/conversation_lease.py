@@ -34,7 +34,7 @@ class ConversationLease:
         session_factory: Callable[[], Session],
         context: ExecutionContext,
         workspace_id: str,
-        conversation_id=None,
+        conversation_id: str,
     ):
         self.cases = cases
         self.session_factory = session_factory
@@ -172,7 +172,7 @@ def acquire_workspace_lease(
     context: ExecutionContext,
     db: Session,
     workspace_id: str,
-    conversation_id=None,
+    conversation_id: str,
 ):
     """Create and acquire the lease for one endpoint conversation."""
     if db.in_transaction():

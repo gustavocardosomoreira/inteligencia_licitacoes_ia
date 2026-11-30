@@ -1,0 +1,122 @@
+{
+  "chat": {
+    "conversation_id": "conv-a",
+    "sdk_conversation_id": null,
+    "messages": [
+      {
+        "id": 1,
+        "candidate_id": null,
+        "content": "Resposta legada",
+        "client_message_id": null,
+        "delivery_state": null,
+        "created_at": "2026-11-28T21:40:18.204212",
+        "workspace_id": "ws-one",
+        "conversation_id": "conv-a",
+        "role": "assistant",
+        "reasoning": "Comparei os critérios.",
+        "turn_id": "771904c44c7d486ea946029fc195518b"
+      }
+    ]
+  },
+  "timeline": {
+    "conversation_id": "conv-a",
+    "turn_id": null,
+    "turns": [
+      {
+        "id": "771904c44c7d486ea946029fc195518b",
+        "conversation_id": "conv-a",
+        "started_at": "2026-11-28T21:40:18.150691",
+        "completed_at": "2026-11-28T21:40:18.206686",
+        "execution_ready_at": "2026-11-28T21:40:18.216837",
+        "ready_for_next_run": true,
+        "outcome_status": "completed",
+        "parent_turn_id": null,
+        "trajectory_kind": "main",
+        "trajectory_label": null
+      },
+      {
+        "id": "ea0108e89eda4a2fa1e8d6e3ef394791",
+        "conversation_id": "conv-a",
+        "started_at": "2026-11-28T21:40:18.184235",
+        "completed_at": "2026-11-28T21:40:18.211968",
+        "execution_ready_at": null,
+        "ready_for_next_run": false,
+        "outcome_status": "completed",
+        "parent_turn_id": "771904c44c7d486ea946029fc195518b",
+        "trajectory_kind": "child",
+        "trajectory_label": null,
+        "subagent_id": "child-52c11998859c4574aaaad53648b9a769"
+      }
+    ],
+    "activity": [
+      {
+        "id": 1,
+        "conversation_id": "conv-a",
+        "turn_id": "771904c44c7d486ea946029fc195518b",
+        "sequence": 0,
+        "event_type": "message",
+        "type": "message",
+        "status": "updated",
+        "summary": "Resposta atualizada.",
+        "label": "message",
+        "detail": "Resposta atualizada.",
+        "subagent_id": null,
+        "parent_turn_id": null,
+        "trajectory_kind": "main",
+        "trajectory_label": null,
+        "metadata": {
+          "trajectory_attribution": "verified"
+        },
+        "created_at": "2026-11-28T21:40:18.169405",
+        "updated_at": "2026-11-28T21:40:18.174722",
+        "trajectory_attribution": "verified"
+      },
+      {
+        "id": 2,
+        "conversation_id": "conv-a",
+        "turn_id": "ea0108e89eda4a2fa1e8d6e3ef394791",
+        "sequence": 0,
+        "event_type": "reasoning",
+        "type": "reasoning",
+        "status": "progress",
+        "summary": "O agente atualizou o raciocínio.",
+        "label": "reasoning",
+        "detail": "O agente atualizou o raciocínio.",
+        "subagent_id": "child-52c11998859c4574aaaad53648b9a769",
+        "parent_turn_id": "771904c44c7d486ea946029fc195518b",
+        "trajectory_kind": "child",
+        "trajectory_label": null,
+        "metadata": {
+          "trajectory_attribution": "verified"
+        },
+        "created_at": "2026-11-28T21:40:18.181703",
+        "updated_at": "2026-11-28T21:40:18.186961",
+        "trajectory_attribution": "verified"
+      },
+      {
+        "id": 3,
+        "conversation_id": "conv-a",
+        "turn_id": "771904c44c7d486ea946029fc195518b",
+        "sequence": 1,
+        "event_type": "reasoning",
+        "type": "reasoning",
+        "status": "progress",
+        "summary": "O agente atualizou o raciocínio.",
+        "label": "reasoning",
+        "detail": "O agente atualizou o raciocínio.",
+        "subagent_id": null,
+        "parent_turn_id": null,
+        "trajectory_kind": "main",
+        "trajectory_label": null,
+        "metadata": {
+          "trajectory_attribution": "verified"
+        },
+        "created_at": "2026-11-28T21:40:18.190867",
+        "updated_at": "2026-11-28T21:40:18.192626",
+        "trajectory_attribution": "verified"
+      }
+    ],
+    "has_more": false,
+    "next_cursor": null
+  }
+}

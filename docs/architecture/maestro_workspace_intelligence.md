@@ -164,6 +164,8 @@ Chat remains the single logical dialogue and control thread but need not always 
 
 During an active turn, the UI distinguishes user messages, safe live activity, and the final assistant response. Safe activity may show progress summaries, tool status, child attribution, evidence counts, requests, and errors. It must not expose raw tool arguments/results, provider payloads, secrets, signatures, or hidden chain-of-thought.
 
+Live SSE carries `activity: serialize_activity(row)`, the same public envelope as GET `/workspace/{id}/activity`, including application row ID, persisted sequence, type, status, safe summary and trajectory attribution. The browser validates/adapts that envelope into Assistant UI parts without deriving those fields from event names. Historical database rows also pass through the current serializer; they require no legacy wire-format mapper. The outer SSE `turn_id` addresses the root stream, while `activity.turn_id` may identify a child. The event payload remains alongside activity for response text/deltas and HITL questions/options. Opt-in provider reasoning is live only, outside the durable safe summary; `execution_readiness` remains a control event without activity.
+
 The composer remains available while work runs. New messages are addressed to Maestro and may steer the current work immediately or wait in order for the next safe boundary. Opening a child shows a related read-only activity/conversation panel with clear parent navigation and real lifecycle state; the main composer still directs Maestro.
 
 ### 5.3 User attention and decisions

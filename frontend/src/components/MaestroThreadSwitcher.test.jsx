@@ -2,10 +2,12 @@
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { AssistantRuntimeProvider, ComposerPrimitive } from '@assistant-ui/react';
+import { AssistantRuntimeProvider } from '@assistant-ui/react';
 import { useMaestroRuntimeAdapter } from '../adapters/MaestroRuntimeAdapter';
 import { useWorkspaceStore } from '../store/workspaceStore';
 import { MaestroThreadSwitcher } from './MaestroThreadSwitcher';
+import ChatComposer from './ChatComposer';
+import { MaestroWorkspaceRuntimes } from './MaestroWorkspaceRuntimes';
 
 const initialState = useWorkspaceStore.getState();
 let capturedRuntime;
@@ -18,10 +20,7 @@ function Harness() {
   return (
     <AssistantRuntimeProvider runtime={runtime}>
       <MaestroThreadSwitcher onNewThreadIntent={prepareNewThread} />
-      <ComposerPrimitive.Root aria-label="Composer de teste">
-        <ComposerPrimitive.Input aria-label="Mensagem de teste" />
-        <ComposerPrimitive.Send aria-label="Enviar mensagem de teste">Enviar</ComposerPrimitive.Send>
-      </ComposerPrimitive.Root>
+      <ChatComposer handleSendMessage={onNewMessage} isRunning={false} />
     </AssistantRuntimeProvider>
   );
 }
@@ -36,7 +35,6 @@ describe('MaestroThreadSwitcher with remote assistant-ui thread runtime', () => 
     title,
     created_at: null,
     updated_at: null,
-    sdk_conversation_id: null,
   });
 
   const catalogCalls = (method = undefined) => fetch.mock.calls.filter(([url, options = {}]) => (
@@ -52,7 +50,7 @@ describe('MaestroThreadSwitcher with remote assistant-ui thread runtime', () => 
   beforeEach(() => {
     window.localStorage.clear();
     catalog = [
-      conversation('default', 'Conversa Principal'),
+      conversation('conversation-primary', 'Conversa Principal'),
       conversation('conversation-2', 'Análise extra'),
     ];
     renameRequest = async (threadId, options) => {
@@ -77,9 +75,9 @@ describe('MaestroThreadSwitcher with remote assistant-ui thread runtime', () => 
     useWorkspaceStore.setState({
       ...initialState,
       currentWorkspace: { id: 'ws-thread-list', name: 'Workspace' },
-      activeThreadId: 'default',
+      activeThreadId: 'conversation-primary',
       threads: [
-        { id: 'default', messages: [], activity: [], turns: [], sdkConversationId: null },
+        { id: 'conversation-primary', activity: [], turns: [] },
       ],
       conversationsLoadedForWorkspace: 'ws-thread-list',
       showThinking: false,
@@ -116,7 +114,7 @@ describe('MaestroThreadSwitcher with remote assistant-ui thread runtime', () => 
         return deleteRequest(decodeURIComponent(match[1]), options);
       }
       if (target.includes('/chat')) return Response.json({ messages: [] });
-      if (target.includes('/activity')) return Response.json({ activity: [], turns: [] });
+      if (target.includes('/activity')) return Response.json({ activity: [], turns: [], has_more: false, next_cursor: null });
       return Response.json({});
     }));
   });
@@ -137,7 +135,7 @@ describe('MaestroThreadSwitcher with remote assistant-ui thread runtime', () => 
     fireEvent.click(screen.getByText('Análise extra'));
     await waitFor(() => expect(useWorkspaceStore.getState().activeThreadId).toBe('conversation-2'));
     expect(useWorkspaceStore.getState().threads.find((thread) => thread.id === 'conversation-2'))
-      .toMatchObject({ id: 'conversation-2', messages: [], activity: [], turns: [] });
+      .toMatchObject({ id: 'conversation-2', activity: [], turns: [] });
     expect(useWorkspaceStore.getState().threads.find((thread) => thread.id === 'conversation-2'))
       .not.toHaveProperty('title');
   });
@@ -157,9 +155,11 @@ describe('MaestroThreadSwitcher with remote assistant-ui thread runtime', () => 
     expect(capturedRuntime.threads.mainItem.getState().title).toBe('Análise extra');
     expect(useWorkspaceStore.getState().threads).toHaveLength(1);
     expect(useWorkspaceStore.getState().threads[0]).toMatchObject({
-      id: 'conversation-2', messages: [], activity: [], turns: [], sdkConversationId: null,
+      id: 'conversation-2', activity: [], turns: [],
     });
     expect(useWorkspaceStore.getState().threads[0]).not.toHaveProperty('title');
+    expect(useWorkspaceStore.getState().threads[0]).not.toHaveProperty('sdkConversationId');
+    expect(useWorkspaceStore.getState().threads[0]).not.toHaveProperty('messages');
   });
 
   it('surfaces retention failures from the remote catalog without installing a fallback owner', async () => {
@@ -175,9 +175,11 @@ describe('MaestroThreadSwitcher with remote assistant-ui thread runtime', () => 
     expect(catalogCalls('POST')).toHaveLength(0);
     expect(useWorkspaceStore.getState().threads).toHaveLength(1);
     expect(useWorkspaceStore.getState().threads[0]).toMatchObject({
-      id: 'default', messages: [], activity: [], turns: [], sdkConversationId: null,
+      id: 'conversation-primary', activity: [], turns: [],
     });
     expect(useWorkspaceStore.getState().threads[0]).not.toHaveProperty('title');
+    expect(useWorkspaceStore.getState().threads[0]).not.toHaveProperty('sdkConversationId');
+    expect(useWorkspaceStore.getState().threads[0]).not.toHaveProperty('messages');
   });
 
   it('persists new, rename and confirmed delete directly through the remote catalog', async () => {
@@ -187,9 +189,9 @@ describe('MaestroThreadSwitcher with remote assistant-ui thread runtime', () => 
 
     fireEvent.click(screen.getByRole('button', { name: 'Nova Conversa' }));
     await waitFor(() => expect(capturedRuntime.threads.mainItem.getState().status).toBe('new'));
-    await act(async () => {
-      await capturedRuntime.thread.append('Mensagem na nova conversa');
-    });
+    fireEvent.change(screen.getByTestId('chat-composer-input'), { target: { value: 'Mensagem na nova conversa' } });
+    fireEvent.click(screen.getByTestId('chat-send'));
+    await waitFor(() => expect(fetch.mock.calls.some(([url, options]) => String(url).endsWith('/chat/stream') && options?.method === 'POST')).toBe(true));
     await waitFor(() => expect(catalogCalls('POST')).toHaveLength(1));
     expect(JSON.parse(catalogCalls('POST')[0][1].body)).toEqual({ title: 'Nova Conversa' });
     const streamCall = fetch.mock.calls.find(([url, options]) => (
@@ -334,7 +336,6 @@ describe('MaestroThreadSwitcher with remote assistant-ui thread runtime', () => 
           { headers: { 'Content-Type': 'text/event-stream' } },
         );
       }
-      if (target.endsWith('/chat') && options.method === 'PUT') return Response.json({});
       if (target.includes('/activity')) return Response.json({ activity: [], turns: [], has_more: false });
       if (target.endsWith('/conversations')) return Response.json([]);
       if (target.endsWith('/chat')) return Response.json({ messages: [] });
@@ -343,15 +344,12 @@ describe('MaestroThreadSwitcher with remote assistant-ui thread runtime', () => 
 
     function WorkspaceHarness() {
       const workspaceId = useWorkspaceStore((state) => state.currentWorkspace?.id);
-      const { runtime } = useMaestroRuntimeAdapter({ workspaceId, apiBase: 'http://test-api' });
-      capturedRuntime = runtime;
       return (
-        <AssistantRuntimeProvider runtime={runtime}>
-          <ComposerPrimitive.Root aria-label="Composer ownership">
-            <ComposerPrimitive.Input aria-label="Mensagem ownership" />
-            <ComposerPrimitive.Send aria-label="Enviar ownership">Enviar</ComposerPrimitive.Send>
-          </ComposerPrimitive.Root>
-        </AssistantRuntimeProvider>
+        <MaestroWorkspaceRuntimes workspaceId={workspaceId} apiBase="http://test-api">
+          {(adapter, ownerId) => ownerId === workspaceId
+            ? <ChatComposer handleSendMessage={adapter.onNewMessage} isRunning={adapter.isRunning} />
+            : null}
+        </MaestroWorkspaceRuntimes>
       );
     }
 
@@ -363,10 +361,10 @@ describe('MaestroThreadSwitcher with remote assistant-ui thread runtime', () => 
     });
     render(<WorkspaceHarness />);
 
-    fireEvent.change(screen.getByLabelText('Mensagem ownership'), {
+    fireEvent.change(screen.getByTestId('chat-composer-input'), {
       target: { value: 'intenção de A' },
     });
-    fireEvent.click(screen.getByLabelText('Enviar ownership'));
+    fireEvent.click(screen.getByTestId('chat-send'));
     await waitFor(() => expect(calls.some((call) => (
       call.target.endsWith('/workspace/A/conversations') && call.method === 'POST'
     ))).toBe(true));
@@ -395,10 +393,10 @@ describe('MaestroThreadSwitcher with remote assistant-ui thread runtime', () => 
     ))).toHaveLength(0);
     expect(useWorkspaceStore.getState().currentWorkspace?.id).toBe('B');
     expect(useWorkspaceStore.getState().conversationsLoadedForWorkspace).toBe('B');
-    fireEvent.change(screen.getByLabelText('Mensagem ownership'), {
+    fireEvent.change(screen.getByTestId('chat-composer-input'), {
       target: { value: 'intenção de B' },
     });
-    fireEvent.click(screen.getByLabelText('Enviar ownership'));
+    fireEvent.click(screen.getByTestId('chat-send'));
     await waitFor(() => expect(calls.filter((call) => (
       call.target.endsWith('/chat/stream') && call.method === 'POST'
     ))).toHaveLength(1));
@@ -430,7 +428,6 @@ describe('MaestroThreadSwitcher with remote assistant-ui thread runtime', () => 
           { headers: { 'Content-Type': 'text/event-stream' } },
         );
       }
-      if (target.endsWith('/chat') && options.method === 'PUT') return Response.json({});
       if (target.includes('/activity')) return Response.json({ activity: [], turns: [], has_more: false });
       if (target.endsWith('/conversations')) return Response.json([]);
       if (target.endsWith('/chat')) return Response.json({ messages: [] });
@@ -491,7 +488,7 @@ describe('MaestroThreadSwitcher with remote assistant-ui thread runtime', () => 
     await screen.findByText('Análise extra');
     expect(catalogCalls()).toHaveLength(1);
     act(() => useWorkspaceStore.setState((state) => ({ threads: [...state.threads,
-      { id: 'late-conversation', messages: [], activity: [], turns: [] },
+      { id: 'late-conversation', activity: [], turns: [] },
     ] })));
     expect(screen.queryByText('Carregada depois')).toBeNull();
     await act(async () => { await Promise.resolve(); });
@@ -504,7 +501,7 @@ describe('MaestroThreadSwitcher with remote assistant-ui thread runtime', () => 
     useWorkspaceStore.setState({
       activeThreadId: 'conversation-only',
       threads: [
-        { id: 'conversation-only', messages: [], activity: [], turns: [] },
+        { id: 'conversation-only', activity: [], turns: [] },
       ],
     });
 

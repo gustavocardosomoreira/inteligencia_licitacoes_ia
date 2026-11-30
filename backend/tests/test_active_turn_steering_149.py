@@ -367,37 +367,6 @@ def test_root_binding_consumes_only_matching_pending_envelope_without_duplicatio
     assert service.list_pending_for_conversation(conversation.id) == []
 
 
-def test_stale_history_save_cannot_downgrade_server_owned_queue_state(db_session):
-    workspace, conversation, turn = _seed_running_turn(db_session)
-    service = TurnSteeringService(db_session)
-    queued = service.enqueue(
-        workspace.id,
-        conversation.id,
-        turn.id,
-        content="Preserve esta fila.",
-        client_message_id="normal-preserved",
-        idempotency_key="normal-preserved",
-        envelope={"message": "Preserve esta fila.", "candidate_ids": []},
-    )
-    service.mark_applied([queued.id])
-
-    saved = WorkspaceCoreService().save_workspace_chat_history(
-        db_session,
-        workspace.id,
-        [{
-            "role": "user",
-            "content": "Preserve esta fila.",
-            "turn_id": turn.id,
-            "client_message_id": "normal-preserved",
-            "delivery_state": "pending",
-        }],
-        conversation_id=conversation.id,
-    )
-
-    assert saved[0].delivery_state == "applied"
-    assert db_session.query(WorkspaceTurnSteering).filter_by(id=queued.id).one().status == "applied"
-
-
 def test_historical_legacy_steering_row_remains_readable(db_session):
     workspace, conversation, turn = _seed_running_turn(db_session)
     message = WorkspaceChat(
