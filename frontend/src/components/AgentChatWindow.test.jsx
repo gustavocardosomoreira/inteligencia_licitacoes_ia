@@ -23,6 +23,11 @@ const mockAdapterData = {
   ],
   turns: [],
   thoughts: [],
+  activityHistoryHasMore: null,
+  activityHistoryStatus: 'idle',
+  activityHistoryLoading: false,
+  activityHistoryError: null,
+  loadMoreActivity: vi.fn(),
   isRunning: false,
   activeStreamTurnId: null,
 };
@@ -66,6 +71,11 @@ describe('AgentChatWindow Component (Ticket 1 / Issue #77 Comprehensive QA Suite
   beforeEach(() => {
     mockOnNewMessage.mockClear();
     mockAdapterData.resumeCheckpoint = undefined;
+    mockAdapterData.activityHistoryHasMore = null;
+    mockAdapterData.activityHistoryStatus = 'idle';
+    mockAdapterData.activityHistoryLoading = false;
+    mockAdapterData.activityHistoryError = null;
+    mockAdapterData.loadMoreActivity.mockClear();
     mockAdapterState.activity = null;
     mockAdapterState.turns = null;
     window.innerWidth = 1024;
@@ -103,9 +113,34 @@ describe('AgentChatWindow Component (Ticket 1 / Issue #77 Comprehensive QA Suite
     fireEvent.click(restingBtn);
 
     expect(screen.getByTestId('active-chat-window')).toBeDefined();
-    expect(screen.getByText('Conversa Principal')).toBeDefined();
+    expect(screen.getByText('Agente Maestro')).toBeDefined();
     expect(screen.getByText('Cascavel/PR')).toBeDefined();
     expect(screen.getByText('R$ 685.000')).toBeDefined();
+  });
+
+  it('shows pending activity continuation and retries without hiding loaded history', () => {
+    mockAdapterData.activityHistoryHasMore = true;
+    mockAdapterData.activityHistoryStatus = 'error';
+    mockAdapterData.activityHistoryError = 'Não foi possível carregar a continuação do histórico. A atividade já exibida foi preservada.';
+
+    render(<AgentChatWindow isOpen={true} />);
+    fireEvent.click(screen.getByTestId('resting-chat-pill'));
+
+    expect(screen.getByTestId('activity-history-error').textContent).toContain('atividade já exibida foi preservada');
+    fireEvent.click(screen.getByTestId('activity-history-retry'));
+    expect(mockAdapterData.loadMoreActivity).toHaveBeenCalledTimes(1);
+  });
+
+  it('offers an explicit continuation when the loaded activity page has a cursor', () => {
+    mockAdapterData.activityHistoryHasMore = true;
+    mockAdapterData.activityHistoryStatus = 'ready';
+
+    render(<AgentChatWindow isOpen={true} />);
+    fireEvent.click(screen.getByTestId('resting-chat-pill'));
+
+    expect(screen.getByText('Há mais atividade registrada para esta conversa.')).toBeDefined();
+    fireEvent.click(screen.getByText('Carregar mais atividade'));
+    expect(mockAdapterData.loadMoreActivity).toHaveBeenCalledTimes(1);
   });
 
   it('consumes a Deep Analysis UI intent through the ordinary Maestro message path', async () => {
@@ -276,6 +311,31 @@ describe('AgentChatWindow Component (Ticket 1 / Issue #77 Comprehensive QA Suite
     expect(mockOnNewMessage).toHaveBeenCalledWith({
       text: '@candidate-37 Verifique a garantia', candidateIds: [37],
     });
+  });
+
+  it('does not carry a selected candidate reference into another thread in the same workspace', async () => {
+    useWorkspaceStore.setState({
+      activeThreadId: 'thread-A',
+      threads: [
+        { id: 'thread-A', messages: [], activity: [], turns: [] },
+        { id: 'thread-B', messages: [], activity: [], turns: [] },
+      ],
+      searchBrowserReferences: vi.fn().mockResolvedValue([
+        { candidate_id: 37, reference: '@candidate-37', title: 'Equipamento de A' },
+      ]),
+    });
+    render(<AgentChatWindow isOpen />);
+    fireEvent.click(screen.getByTestId('resting-chat-pill'));
+    const input = screen.getByTestId('chat-composer-input');
+    fireEvent.change(input, { target: { value: '@equipa' } });
+    fireEvent.click(await screen.findByRole('option', { name: /Equipamento de A/ }));
+
+    act(() => useWorkspaceStore.getState().switchThread('thread-B'));
+    expect(useWorkspaceStore.getState().activeThreadId).toBe('thread-B');
+    fireEvent.change(input, { target: { value: 'Mensagem exclusiva de B' } });
+    fireEvent.submit(input.closest('form'));
+
+    await waitFor(() => expect(mockOnNewMessage).toHaveBeenCalledWith('Mensagem exclusiva de B'));
   });
 
   it('uses immediate scrolling for reduced motion when following new output', async () => {
@@ -1132,6 +1192,46 @@ describe('AgentChatWindow Activity Pills (Bug 2 & 3)', () => {
     const activity = screen.getByTestId('run-activity');
     expect(activity.getAttribute('data-run-outcome')).toBe('running');
     expect(activity.textContent).toContain('Execução em andamento');
+  });
+
+  it('renders distinct A, tool and B parts in protocol order in verbose mode', () => {
+    const previous = { ...mockAdapterData };
+    useWorkspaceStore.setState({
+      currentWorkspace: { id: 'ws-123', name: 'Test' },
+      analysisStatus: 'idle', showThinking: true,
+    });
+    Object.assign(mockAdapterData, {
+      messages: [{
+        id: 'ordered-answer', role: 'assistant', turn_id: 'ordered-turn',
+        status: { type: 'complete' },
+        content: [
+          { type: 'reasoning', id: '101', reasoning: 'Texto A' },
+          { type: 'reasoning', id: '103', reasoning: 'Texto B' },
+          { type: 'text', text: 'Resposta final' },
+        ],
+      }],
+      activity: [
+        { id: '101', turn_id: 'ordered-turn', event_type: 'reasoning', summary: 'Resumo A' },
+        { id: '102', turn_id: 'ordered-turn', event_type: 'tool', status: 'completed',
+          metadata: { tool_name: 'listar_candidatos' }, summary: 'Consulta concluída' },
+        { id: '103', turn_id: 'ordered-turn', event_type: 'reasoning', summary: 'Resumo B' },
+      ],
+      turns: [{ id: 'ordered-turn', outcome_status: 'completed' }],
+      isRunning: false,
+    });
+    try {
+      render(<AgentChatWindow isOpen={true} />);
+      fireEvent.click(screen.getByTestId('resting-chat-pill'));
+      const activity = screen.getByTestId('run-activity');
+      fireEvent.click(within(activity).getByRole('button', { name: 'Execução concluída' }));
+      const parts = activity.querySelectorAll('[data-testid="run-reasoning"], [data-testid="run-tool-call"]');
+      expect(Array.from(parts, (part) => part.textContent)).toEqual([
+        'Texto A', 'listar_candidatosConsulta concluída', 'Texto B',
+      ]);
+      expect(screen.getByText('Resposta final')).toBeDefined();
+    } finally {
+      Object.assign(mockAdapterData, previous);
+    }
   });
 
   it('restores one stopped Run Activity with grouped tools and provider reasoning', () => {

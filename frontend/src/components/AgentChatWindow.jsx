@@ -57,6 +57,11 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
     messages,
     activity,
     turns,
+    activityHistoryHasMore,
+    activityHistoryStatus,
+    activityHistoryLoading,
+    activityHistoryError,
+    loadMoreActivity,
     isRunning,
     sendError,
     activeStreamTurnId,
@@ -620,6 +625,11 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
           messages={messages}
           activity={activity}
           turns={turns}
+          activityHistoryHasMore={activityHistoryHasMore}
+          activityHistoryStatus={activityHistoryStatus}
+          activityHistoryLoading={activityHistoryLoading}
+          activityHistoryError={activityHistoryError}
+          onLoadMoreActivity={loadMoreActivity}
           showThinking={showThinking}
           isRunning={isRunning}
           activeStreamTurnId={activeStreamTurnId}

@@ -20,6 +20,7 @@ import {
 export default function ChatComposer({ handleSendMessage, isRunning, draftRef, keyboardOpen = false }) {
   const searchBrowserReferences = useWorkspaceStore(state => state.searchBrowserReferences);
   const workspaceId = useWorkspaceStore(state => state.currentWorkspace?.id);
+  const activeThreadId = useWorkspaceStore(state => state.activeThreadId);
 
   const composer = useAui().composer;
   const draft = useAuiState((s) => s.composer.text);
@@ -39,6 +40,7 @@ export default function ChatComposer({ handleSendMessage, isRunning, draftRef, k
     inputRef,
     handleSendMessage,
     cacheKey: workspaceId,
+    conversationKey: activeThreadId,
   });
   const {
     handleRunningKeyDown,

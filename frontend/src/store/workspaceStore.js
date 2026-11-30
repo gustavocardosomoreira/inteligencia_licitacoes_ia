@@ -110,9 +110,13 @@ function readStoredActiveConversation(workspaceId) {
 }
 
 function persistActiveConversation(workspaceId, conversationId) {
-  if (!workspaceId || !conversationId || typeof window === 'undefined' || !window.localStorage) return;
+  if (!workspaceId || typeof window === 'undefined' || !window.localStorage) return;
   try {
-    window.localStorage.setItem(activeConversationStorageKey(workspaceId), conversationId);
+    if (conversationId) {
+      window.localStorage.setItem(activeConversationStorageKey(workspaceId), conversationId);
+    } else {
+      window.localStorage.removeItem(activeConversationStorageKey(workspaceId));
+    }
   } catch {
     // Browser storage is a convenience for restoring UI focus. Durable chat
     // data remains server-owned, so storage failures must not block the app.
@@ -151,14 +155,12 @@ function hydrateCandidateFromDetail(candidate, detail) {
   };
 }
 
-function createThreadStateFromConversation(conversation) {
+function createConversationRuntimeState(conversation) {
   return {
     id: conversation.id,
-    title: conversation.title,
-    createdAt: conversation.created_at ? new Date(conversation.created_at).getTime() : Date.now(),
-    updatedAt: conversation.updated_at ? new Date(conversation.updated_at).getTime() : undefined,
     messages: [],
-    thoughts: [],
+    activity: [],
+    turns: [],
     sdkConversationId: conversation.sdk_conversation_id || null,
   };
 }
@@ -199,7 +201,7 @@ export const useWorkspaceStore = create((set, get) => ({
   workspacesHistory: [],
 
   // Multi-Thread State
-  threads: [{ id: 'default', title: 'Conversa Principal', createdAt: Date.now(), messages: [], thoughts: [], activity: [], sdkConversationId: null }],
+  threads: [{ id: 'default', title: 'Conversa Principal', createdAt: Date.now(), messages: [], activity: [], sdkConversationId: null }],
   activeThreadId: 'default',
   conversationsLoadedForWorkspace: null,
 
@@ -400,7 +402,7 @@ export const useWorkspaceStore = create((set, get) => ({
       selectedCandidateDetail: null,
       isPreviewOpen: false,
       expandedCandidateId: null,
-      threads: [{ id: 'default', title: 'Conversa Principal', createdAt: Date.now(), messages: [], thoughts: [], activity: [], sdkConversationId: null }],
+      threads: [{ id: 'default', title: 'Conversa Principal', createdAt: Date.now(), messages: [], activity: [], sdkConversationId: null }],
       activeThreadId: 'default',
       conversationsLoadedForWorkspace: null,
       pendingMaestroIntent: null,
@@ -458,37 +460,7 @@ export const useWorkspaceStore = create((set, get) => ({
     }
   },
 
-  // Thread Actions
-  loadConversations: async (workspaceId, options = {}) => {
-    if (!workspaceId) return [];
-    try {
-      const res = await fetch(`${API_BASE}/workspace/${workspaceId}/conversations`);
-      if (!res.ok) throw new Error(`Erro ao carregar conversas: ${res.status}`);
-      const data = await res.json();
-      const threads = (Array.isArray(data) ? data : []).map(createThreadStateFromConversation);
-      if (options.isCurrentRequest && !options.isCurrentRequest()) return threads;
-      if (threads.length > 0) {
-        const currentActiveThreadId = get().activeThreadId;
-        const storedActiveThreadId = readStoredActiveConversation(workspaceId);
-        const nextActiveThreadId = threads.some(t => t.id === storedActiveThreadId)
-          ? storedActiveThreadId
-          : threads.some(t => t.id === currentActiveThreadId)
-            ? currentActiveThreadId
-            : threads[0].id;
-        set({
-          threads,
-          activeThreadId: nextActiveThreadId,
-          conversationsLoadedForWorkspace: workspaceId,
-        });
-        persistActiveConversation(workspaceId, nextActiveThreadId);
-      }
-      return threads;
-    } catch (err) {
-      console.error('Error loading workspace conversations:', err);
-      if (!options.isCurrentRequest || options.isCurrentRequest()) set({ error: err.message });
-      return [];
-    }
-  },
+  // Conversation runtime actions. Catalog metadata belongs to RemoteThreadListAdapter.
   loadCandidateDecisionStates: async (workspaceId, options = {}) => {
     if (!workspaceId) return {};
     try {
@@ -519,96 +491,46 @@ export const useWorkspaceStore = create((set, get) => ({
       return {};
     }
   },
-  createThread: async (title) => {
-    const workspaceId = get().currentWorkspace?.id;
-    if (!workspaceId) return null;
-    try {
-      const res = await fetch(`${API_BASE}/workspace/${workspaceId}/conversations`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ title: title || 'Nova Conversa' }),
-      });
-      if (!res.ok) throw new Error(`Erro ao criar conversa: ${res.status}`);
-      const conversation = await res.json();
-      const newThread = createThreadStateFromConversation(conversation);
-      set(state => ({
-        threads: [...state.threads, newThread],
-        activeThreadId: newThread.id,
-      }));
-      persistActiveConversation(workspaceId, newThread.id);
-      return newThread;
-    } catch (err) {
-      console.error('Error creating workspace conversation:', err);
-      set({ error: err.message });
-      return null;
-    }
+  ensureConversationRuntime: (conversation) => {
+    const conversationId = typeof conversation === 'string' ? conversation : conversation?.id;
+    if (!conversationId) return null;
+    set(state => {
+      const current = state.threads.find((thread) => thread.id === conversationId);
+      if (current) {
+        const sdkConversationId = typeof conversation === 'object'
+          ? conversation.sdk_conversation_id || conversation.sdkConversationId
+          : null;
+        if (!sdkConversationId || current.sdkConversationId === sdkConversationId) return state;
+        return {
+          threads: state.threads.map((thread) => thread.id === conversationId
+            ? { ...thread, sdkConversationId }
+            : thread),
+        };
+      }
+      const seed = typeof conversation === 'string' ? { id: conversation } : conversation;
+      return { threads: [...state.threads, createConversationRuntimeState(seed)] };
+    });
+    return get().threads.find((thread) => thread.id === conversationId) || null;
   },
-  switchThread: (threadId) => {
+  switchThread: (threadId, conversation = null) => {
     const state = get();
-    if (!state.threads.some(t => t.id === threadId)) return;
+    if (!threadId) {
+      set({ activeThreadId: null });
+      persistActiveConversation(state.currentWorkspace?.id, null);
+      return;
+    }
+    get().ensureConversationRuntime(conversation || threadId);
     set({ activeThreadId: threadId });
     persistActiveConversation(state.currentWorkspace?.id, threadId);
   },
-  deleteThread: async (threadId) => {
+  removeConversationRuntime: (threadId) => {
+    if (!threadId) return;
     const workspaceId = get().currentWorkspace?.id;
-    if (!workspaceId || !threadId) return false;
-    try {
-      const res = await fetch(`${API_BASE}/workspace/${workspaceId}/conversations/${threadId}`, {
-        method: 'DELETE',
-      });
-      if (!res.ok) {
-        const detail = await res.json().catch(() => ({}));
-        throw new Error(detail.detail || `Erro ao excluir conversa: ${res.status}`);
-      }
-      const data = await res.json();
-      const replacement = data.replacement_conversation;
-      set(state => {
-        const remaining = state.threads.filter(t => t.id !== threadId);
-        if (replacement && !remaining.some(t => t.id === replacement.id)) {
-          remaining.push(createThreadStateFromConversation(replacement));
-        }
-        return {
-          threads: remaining,
-          activeThreadId: state.activeThreadId === threadId
-            ? (replacement?.id || remaining[0]?.id || null)
-            : state.activeThreadId,
-        };
-      });
-      persistActiveConversation(workspaceId, get().activeThreadId);
-      return true;
-    } catch (err) {
-      console.error('Error deleting workspace conversation:', err);
-      set({ error: err.message });
-      return false;
-    }
-  },
-  renameThread: async (threadId, newTitle) => {
-    const workspaceId = get().currentWorkspace?.id;
-    if (!workspaceId || !threadId) return false;
-    try {
-      const res = await fetch(`${API_BASE}/workspace/${workspaceId}/conversations/${threadId}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ title: newTitle }),
-      });
-      if (!res.ok) {
-        const detail = await res.json().catch(() => ({}));
-        throw new Error(detail.detail || `Erro ao renomear conversa: ${res.status}`);
-      }
-      const conversation = await res.json();
-      set(state => ({
-        threads: state.threads.map(t => t.id === threadId ? {
-          ...t,
-          title: conversation.title,
-          updatedAt: conversation.updated_at ? new Date(conversation.updated_at).getTime() : t.updatedAt,
-        } : t),
-      }));
-      return true;
-    } catch (err) {
-      console.error('Error renaming workspace conversation:', err);
-      set({ error: err.message });
-      return false;
-    }
+    set(state => ({
+      threads: state.threads.filter((thread) => thread.id !== threadId),
+      activeThreadId: state.activeThreadId === threadId ? null : state.activeThreadId,
+    }));
+    persistActiveConversation(workspaceId, get().activeThreadId);
   },
   updateThreadState: (threadId, updates) => set(state => ({
     threads: state.threads.map(t => t.id === threadId ? { ...t, ...updates } : t)
@@ -663,12 +585,11 @@ export const useWorkspaceStore = create((set, get) => ({
         isLoadingWorkspace: false,
         activeTab: 'workspace',
         threads: [],
-        activeThreadId: null,
+        activeThreadId: readStoredActiveConversation(ws.id),
         conversationsLoadedForWorkspace: null,
         isSwitchingWorkspaceCapability: false,
         workspaceCapabilityError: null,
       });
-      await get().loadConversations(ws.id);
       await get().loadBrowserPage(ws.id, { view: 'editais', offset: 0, query: '' });
       await get().loadCandidateDecisionStates(ws.id);
       get().fetchWorkspacesHistory();
@@ -710,15 +631,13 @@ export const useWorkspaceStore = create((set, get) => ({
         isLoadingWorkspace: false,
         activeTab: 'workspace',
         threads: [],
-        activeThreadId: null,
+        activeThreadId: readStoredActiveConversation(ws.id),
         conversationsLoadedForWorkspace: null,
         ...(isDifferentWorkspace ? {
           isSwitchingWorkspaceCapability: false,
           workspaceCapabilityError: null,
         } : {}),
       });
-      await get().loadConversations(workspaceId, { isCurrentRequest });
-      if (!isCurrentRequest()) return null;
       await get().loadBrowserPage(workspaceId, { view: 'editais', offset: 0, query: '', isCurrentRequest });
       if (!isCurrentRequest()) return null;
       await get().loadCandidateDecisionStates(workspaceId, { isCurrentRequest });

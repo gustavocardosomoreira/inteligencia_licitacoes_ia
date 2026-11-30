@@ -35,6 +35,7 @@ from app.db.workspace_models import (
     WorkspaceConversation,
     WorkspaceConversationLease,
     WorkspaceTurn,
+    WorkspaceTurnActivity,
     WorkspaceTurnSteering,
 )
 from app.investigation.persistence import WorkspaceInvestigation
@@ -436,7 +437,8 @@ def test_get_workspace_activity_returns_only_safe_ordered_projection(client, db_
     assert payload["turns"][0]["started_at"] is not None
     assert payload["turns"][0]["completed_at"] is not None
     assert [item["sequence"] for item in payload["activity"]] == [0]
-    assert payload["activity"][0]["step_id"] == "tool:buscar_pncp"
+    assert payload["activity"][0]["id"]
+    assert "step_id" not in payload["activity"][0]
     assert payload["activity"][0]["metadata"] == {"tool_name": "buscar_pncp"}
     assert "workspace_id" not in payload
     assert all("workspace_id" not in item for item in payload["turns"])
@@ -445,6 +447,266 @@ def test_get_workspace_activity_returns_only_safe_ordered_projection(client, db_
     assert all("trajectory_id" not in item for item in payload["activity"])
     assert "secret" not in response.text
     assert "arguments" not in response.text
+
+
+def test_workspace_activity_cursor_pages_turns_and_activity_without_duplicates(client, db_session):
+    workspace_id = client.post("/api/workspace", json={
+        "descricao_necessidade": "Histórico longo",
+        "criterios": {"objeto": "histórico"},
+        "max_pncp_results": 10,
+    }).json()["id"]
+    conversation_id = client.post(
+        f"/api/workspace/{workspace_id}/conversations",
+        json={"title": "Histórico longo"},
+    ).json()["id"]
+    service = TurnActivityService(db_session)
+
+    for index in range(5):
+        turn_id = service.start_turn(workspace_id, conversation_id=conversation_id)
+        service.record_event(
+            workspace_id,
+            turn_id,
+            AgentEvent(AgentEventType.TOOL_CALL, {"tool_name": f"tool_{index}"}),
+            conversation_id=conversation_id,
+        )
+        service.finish_turn(workspace_id, turn_id, conversation_id=conversation_id)
+
+    expected_turn_ids = [row.id for row in db_session.query(WorkspaceTurn)
+        .filter_by(workspace_id=workspace_id, conversation_id=conversation_id)
+        .order_by(WorkspaceTurn.started_at.asc(), WorkspaceTurn.id.asc()).all()]
+    expected_activity_ids = [row.id for row in db_session.query(WorkspaceTurnActivity)
+        .filter_by(workspace_id=workspace_id, conversation_id=conversation_id)
+        .order_by(
+            WorkspaceTurnActivity.created_at.asc(),
+            WorkspaceTurnActivity.sequence.asc(),
+            WorkspaceTurnActivity.id.asc(),
+        ).all()]
+
+    turns = []
+    activities = []
+    cursors = set()
+    params = {"conversation_id": conversation_id, "limit": 2}
+    while True:
+        response = client.get(f"/api/workspace/{workspace_id}/activity", params=params)
+        assert response.status_code == 200
+        page = response.json()
+        turns.extend(row["id"] for row in page["turns"])
+        activities.extend(row["id"] for row in page["activity"])
+        if not page["has_more"]:
+            assert page["next_cursor"] is None
+            break
+        cursor = page["next_cursor"]
+        assert isinstance(cursor, str) and cursor
+        assert workspace_id not in cursor
+        assert cursor not in cursors
+        cursors.add(cursor)
+        params["cursor"] = cursor
+
+    assert turns == expected_turn_ids
+    assert activities == expected_activity_ids
+    assert len(turns) == len(set(turns))
+    assert len(activities) == len(set(activities))
+    assert len(cursors) == 2
+
+
+def test_workspace_activity_cursor_pages_one_turn_by_sequence_and_binds_turn_filter(client, db_session):
+    workspace_id = client.post("/api/workspace", json={
+        "descricao_necessidade": "Histórico de um turno",
+        "criterios": {"objeto": "histórico"},
+        "max_pncp_results": 10,
+    }).json()["id"]
+    conversation_id = client.post(
+        f"/api/workspace/{workspace_id}/conversations",
+        json={"title": "Turno longo"},
+    ).json()["id"]
+    service = TurnActivityService(db_session)
+    turn_id = service.start_turn(workspace_id, conversation_id=conversation_id)
+    for index in range(5):
+        service.record_event(
+            workspace_id,
+            turn_id,
+            AgentEvent(AgentEventType.TOOL_CALL, {"tool_name": f"tool_{index}"}),
+            conversation_id=conversation_id,
+        )
+    service.finish_turn(workspace_id, turn_id, conversation_id=conversation_id)
+
+    other_turn_id = service.start_turn(workspace_id, conversation_id=conversation_id)
+    service.record_event(
+        workspace_id,
+        other_turn_id,
+        AgentEvent(AgentEventType.MESSAGE, {"text": "Outro turno"}),
+        conversation_id=conversation_id,
+    )
+    service.finish_turn(workspace_id, other_turn_id, conversation_id=conversation_id)
+
+    expected_ids = [row.id for row in db_session.query(WorkspaceTurnActivity)
+        .filter_by(workspace_id=workspace_id, turn_id=turn_id)
+        .order_by(WorkspaceTurnActivity.sequence.asc(), WorkspaceTurnActivity.id.asc()).all()]
+    activity_ids = []
+    params = {"turn_id": turn_id, "conversation_id": conversation_id, "limit": 2}
+    page_number = 0
+    while True:
+        response = client.get(f"/api/workspace/{workspace_id}/activity", params=params)
+        assert response.status_code == 200
+        page = response.json()
+        activity_ids.extend(item["id"] for item in page["activity"])
+        if page_number == 0:
+            assert [item["id"] for item in page["turns"]] == [turn_id]
+        else:
+            assert page["turns"] == []
+        if not page["has_more"]:
+            assert page["next_cursor"] is None
+            break
+        params["cursor"] = page["next_cursor"]
+        page_number += 1
+
+    assert activity_ids == expected_ids
+    assert len(activity_ids) == len(set(activity_ids))
+    assert page_number == 2
+
+    rejected = client.get(
+        f"/api/workspace/{workspace_id}/activity",
+        params={
+            "turn_id": other_turn_id,
+            "conversation_id": conversation_id,
+            "limit": 2,
+            "cursor": params["cursor"],
+        },
+    )
+    assert rejected.status_code == 400
+
+
+def test_workspace_activity_cursor_keeps_advancing_turns_after_activity_is_exhausted(client, db_session):
+    workspace_id = client.post("/api/workspace", json={
+        "descricao_necessidade": "Turnos sem atividade",
+        "criterios": {"objeto": "histórico"},
+        "max_pncp_results": 10,
+    }).json()["id"]
+    conversation_id = client.post(
+        f"/api/workspace/{workspace_id}/conversations",
+        json={"title": "Histórico misto"},
+    ).json()["id"]
+    service = TurnActivityService(db_session)
+    for index in range(5):
+        turn_id = service.start_turn(workspace_id, conversation_id=conversation_id)
+        if index < 2:
+            service.record_event(
+                workspace_id,
+                turn_id,
+                AgentEvent(AgentEventType.MESSAGE, {"text": f"Resposta {index}"}),
+                conversation_id=conversation_id,
+            )
+        service.finish_turn(workspace_id, turn_id, conversation_id=conversation_id)
+
+    expected_turn_ids = [row.id for row in db_session.query(WorkspaceTurn)
+        .filter_by(workspace_id=workspace_id, conversation_id=conversation_id)
+        .order_by(WorkspaceTurn.started_at.asc(), WorkspaceTurn.id.asc()).all()]
+    expected_activity_ids = [row.id for row in db_session.query(WorkspaceTurnActivity)
+        .filter_by(workspace_id=workspace_id, conversation_id=conversation_id)
+        .order_by(
+            WorkspaceTurnActivity.created_at.asc(),
+            WorkspaceTurnActivity.sequence.asc(),
+            WorkspaceTurnActivity.id.asc(),
+        ).all()]
+    turn_ids = []
+    activity_ids = []
+    params = {"conversation_id": conversation_id, "limit": 1}
+    while True:
+        response = client.get(f"/api/workspace/{workspace_id}/activity", params=params)
+        assert response.status_code == 200
+        page = response.json()
+        turn_ids.extend(item["id"] for item in page["turns"])
+        activity_ids.extend(item["id"] for item in page["activity"])
+        if not page["has_more"]:
+            assert page["next_cursor"] is None
+            break
+        params["cursor"] = page["next_cursor"]
+
+    assert turn_ids == expected_turn_ids
+    assert activity_ids == expected_activity_ids
+
+
+def test_workspace_activity_rejects_cursor_from_another_conversation(client, db_session):
+    workspace_id = client.post("/api/workspace", json={
+        "descricao_necessidade": "Cursor vinculado",
+        "criterios": {"objeto": "cursor"},
+        "max_pncp_results": 10,
+    }).json()["id"]
+    conversations = [client.post(
+        f"/api/workspace/{workspace_id}/conversations",
+        json={"title": f"Conversa {index}"},
+    ).json()["id"] for index in range(2)]
+    service = TurnActivityService(db_session)
+    for conversation_id in conversations:
+        for _ in range(2):
+            turn_id = service.start_turn(workspace_id, conversation_id=conversation_id)
+            service.record_event(
+                workspace_id,
+                turn_id,
+                AgentEvent(AgentEventType.MESSAGE, {"text": "Resposta"}),
+                conversation_id=conversation_id,
+            )
+            service.finish_turn(workspace_id, turn_id, conversation_id=conversation_id)
+
+    first_page = client.get(
+        f"/api/workspace/{workspace_id}/activity",
+        params={"conversation_id": conversations[0], "limit": 1},
+    ).json()
+    assert first_page["has_more"] is True
+
+    response = client.get(
+        f"/api/workspace/{workspace_id}/activity",
+        params={"conversation_id": conversations[1], "limit": 1, "cursor": first_page["next_cursor"]},
+    )
+
+    assert response.status_code == 400
+
+
+def test_workspace_activity_includes_legacy_rows_scoped_through_their_turn(client, db_session):
+    workspace_id = client.post("/api/workspace", json={
+        "descricao_necessidade": "Atividade legada",
+        "criterios": {"objeto": "atividade"},
+        "max_pncp_results": 10,
+    }).json()["id"]
+    conversation_id = client.post(
+        f"/api/workspace/{workspace_id}/conversations",
+        json={"title": "Conversa legada"},
+    ).json()["id"]
+    service = TurnActivityService(db_session)
+    turn_id = service.start_turn(workspace_id, conversation_id=conversation_id)
+    row = service.record_event(
+        workspace_id,
+        turn_id,
+        AgentEvent(AgentEventType.MESSAGE, {"text": "Resposta legada"}),
+        conversation_id=conversation_id,
+    )
+    row.conversation_id = None
+    db_session.commit()
+
+    response = client.get(
+        f"/api/workspace/{workspace_id}/activity",
+        params={"conversation_id": conversation_id},
+    )
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert [item["id"] for item in payload["activity"]] == [row.id]
+    assert payload["activity"][0]["conversation_id"] == conversation_id
+
+
+def test_workspace_activity_rejects_invalid_cursor_without_returning_a_partial_page(client):
+    workspace_id = client.post("/api/workspace", json={
+        "descricao_necessidade": "Cursor inválido",
+        "criterios": {"objeto": "cursor inválido"},
+        "max_pncp_results": 10,
+    }).json()["id"]
+
+    response = client.get(
+        f"/api/workspace/{workspace_id}/activity",
+        params={"cursor": "cursor-corrompido"},
+    )
+
+    assert response.status_code == 400
 
 
 def test_workspace_chat_not_found(client):
@@ -1090,6 +1352,80 @@ def test_workspace_chat_stream_exposes_bounded_provider_reasoning_only_when_requ
     assert len(reasoning_rows) == 1
     assert reasoning_rows[0]["summary"] == "O agente atualizou o raciocínio."
     assert provider_reasoning not in json.dumps(reasoning_rows, ensure_ascii=False)
+
+
+@pytest.mark.parametrize("with_step_ids", [True, False])
+def test_workspace_chat_stream_preserves_thinking_steps_around_a_tool(client, with_step_ids):
+    from types import SimpleNamespace
+    from google.antigravity import types as agy_types
+    from app.services.maestro_agent import WorkspaceAgentRuntime
+
+    workspace_id = client.post("/api/workspace", json={
+        "descricao_necessidade": "Pesquisa de elevador",
+        "criterios": {"objeto": "elevador"},
+    }).json()["id"]
+    conversation_id = client.post(
+        f"/api/workspace/{workspace_id}/conversations",
+        json={"title": "Atividade ordenada"},
+    ).json()["id"]
+    steps = [
+        SimpleNamespace(type=agy_types.StepType.THINKING, trajectory_id="sdk-main",
+                        step_index=1 if with_step_ids else None, thinking_delta="Texto A"),
+        SimpleNamespace(type=agy_types.StepType.THINKING, trajectory_id="sdk-main",
+                        step_index=1 if with_step_ids else None, thinking_delta=" completo"),
+        SimpleNamespace(type=agy_types.StepType.TOOL_CALL, trajectory_id="sdk-main",
+                        step_index=2, tool_calls=[agy_types.ToolCall(
+                            name="listar_candidatos", id="private-call", args={"secret": "PRIVATE"},
+                        )]),
+        SimpleNamespace(type=agy_types.StepType.THINKING, trajectory_id="sdk-main",
+                        step_index=3 if with_step_ids else None, thinking_delta="Texto B"),
+    ]
+
+    async def agy_stream(_context, *, db, execution_context=None):
+        for step in steps:
+            for event in WorkspaceAgentRuntime._events_for_step(step):
+                yield event
+        yield AgentEvent(AgentEventType.THOUGHT, {
+            "trajectory_id": "sdk-main", "text": "Texto B completo", "delta": False,
+            **({"step_id": "agy:sdk-main:3"} if with_step_ids else {}),
+        })
+        yield AgentEvent(AgentEventType.MESSAGE, {"text": "Resposta final"})
+        yield AgentEvent(AgentEventType.PIPELINE_STEP, {"step": "agent_run", "status": "completed"})
+
+    with patch("app.services.maestro_agent.MaestroAgentService") as agent_service:
+        agent_service.return_value.stream_run = agy_stream
+        response = client.post(f"/api/workspace/{workspace_id}/chat/stream", json={
+            "message": "Pesquise", "conversation_id": conversation_id, "show_reasoning": True,
+        })
+
+    assert response.status_code == 200
+    frames = [json.loads(frame.split("data: ", 1)[1])
+              for frame in response.text.replace("\r\n", "\n").split("\n\n")
+              if frame.startswith(("event: thought\n", "event: tool_call\n"))]
+    assert [frame.get("text") for frame in frames] == [
+        "Texto A", " completo", None, "Texto B", "Texto B completo",
+    ]
+    assert frames[4]["delta"] is False
+    assert frames[3]["activity_id"] == frames[4]["activity_id"]
+    assert frames[0]["activity_id"] == frames[1]["activity_id"]
+    assert frames[0]["activity_id"] != frames[3]["activity_id"]
+    assert all("step_id" not in frame for frame in frames)
+    assert "agy:sdk-main:" not in response.text
+    assert frames[0]["sequence"] < frames[2]["sequence"] < frames[3]["sequence"]
+    assert "PRIVATE" not in response.text and "private-call" not in response.text
+
+    activity = client.get(f"/api/workspace/{workspace_id}/activity", params={
+        "conversation_id": conversation_id,
+    }).json()["activity"]
+    segments = [item for item in activity if item["event_type"] in {"reasoning", "tool"}]
+    assert [item["event_type"] for item in segments] == ["reasoning", "tool", "reasoning"]
+    assert [item["id"] for item in segments] == [frames[index]["activity_id"] for index in (0, 2, 3)]
+    assert all("step_id" not in item for item in activity)
+    assert "agy:sdk-main:" not in json.dumps(activity)
+    assert "Texto A" not in json.dumps(activity) and "Texto B" not in json.dumps(activity)
+    history = client.get(f"/api/workspace/{workspace_id}/conversations/{conversation_id}/chat").json()
+    assert history["messages"][-1]["content"] == "Resposta final"
+    assert history["messages"][-1]["reasoning"] is None
 
 
 def test_workspace_chat_stream_persists_reasoning_once_while_streaming_every_delta(

@@ -22,6 +22,11 @@ export function MaestroConversationSurface({
   messages,
   activity,
   turns,
+  activityHistoryHasMore,
+  activityHistoryStatus,
+  activityHistoryLoading,
+  activityHistoryError,
+  onLoadMoreActivity,
   showThinking,
   isRunning,
   activeStreamTurnId,
@@ -67,6 +72,11 @@ export function MaestroConversationSurface({
       messages={messages}
       activity={activity}
       turns={turns || []}
+      activityHistoryHasMore={activityHistoryHasMore}
+      activityHistoryStatus={activityHistoryStatus}
+      activityHistoryLoading={activityHistoryLoading}
+      activityHistoryError={activityHistoryError}
+      onLoadMoreActivity={onLoadMoreActivity}
       showThinking={showThinking}
       isRunning={isRunning}
       activeStreamTurnId={activeStreamTurnId}
