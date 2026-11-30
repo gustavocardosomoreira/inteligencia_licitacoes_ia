@@ -680,7 +680,7 @@ def test_inconsistent_canonical_scope_aborts_real_retention_atomically(database)
     assert retained.continuation_status is TrajectoryContinuationStatus.RESUMABLE
 
 
-def test_active_lease_rejects_delete_before_retention_preflight(database):
+def test_live_runtime_rejects_delete_before_retention_preflight(database):
     db = database()
     workspace_id = "ws-152-lease"
     db.add(
@@ -697,9 +697,8 @@ def test_active_lease_rejects_delete_before_retention_preflight(database):
     )
     db.add(conversation)
     db.commit()
-    service = WorkspaceCoreService()
-    assert service.acquire_conversation_lease(
-        db, workspace_id, "lease-owner-152", conversation.id
+    service = WorkspaceCoreService(
+        conversation_active=lambda w, c: (w, c) == (workspace_id, conversation.id),
     )
 
     class SpyRetention:

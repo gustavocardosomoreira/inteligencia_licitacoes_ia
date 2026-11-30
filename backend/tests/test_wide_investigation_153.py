@@ -17,6 +17,7 @@ from app.db.workspace_models import (
     ResearchReferentialRevision,
     Workspace,
     WorkspaceCandidate,
+    WorkspaceConversation,
 )
 from app.investigation import (
     CaptureInvestigationScopeRequest,
@@ -83,6 +84,7 @@ def _seed(db, *, count: int = 5) -> None:
             modo_operacao="pesquisa_precos",
         )
     )
+    db.add(WorkspaceConversation(id="conversation-153", workspace_id="ws-153"))
     db.add(
         ResearchReferentialRevision(
             workspace_id="ws-153",
@@ -733,7 +735,7 @@ async def test_maestro_can_activate_wide_plan_through_investigation_tool(databas
         criterios={},
         maestro_instructions="",
         user_message="Como estes serviços foram enquadrados entre os candidatos?",
-        metadata={"investigation_id": investigation.id},
+        metadata={"investigation_id": investigation.id, "conversation_id": "conversation-153"},
     )
 
     events = [event async for event in service.stream_run(context)]
@@ -817,7 +819,7 @@ async def test_new_wide_chat_can_open_investigation_lazily_before_any_child(data
         criterios={},
         maestro_instructions="",
         user_message="Como estes serviços foram enquadrados entre os candidatos?",
-        metadata={"turn_id": "turn-153-new-wide"},
+        metadata={"turn_id": "turn-153-new-wide", "conversation_id": "conversation-153"},
     )
 
     events = [event async for event in service.stream_run(context)]
@@ -980,7 +982,7 @@ async def test_lazy_price_research_investigation_requires_terminal_synthesis(dat
         criterios={},
         maestro_instructions="",
         user_message="Execute a pesquisa de preços e conclua.",
-        metadata={"turn_id": "turn-153-lazy-terminal"},
+        metadata={"turn_id": "turn-153-lazy-terminal", "conversation_id": "conversation-153"},
     )
 
     turn_execution_registry.register(context.workspace_id, context.metadata["turn_id"])

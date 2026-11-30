@@ -158,10 +158,8 @@ function hydrateCandidateFromDetail(candidate, detail) {
 function createConversationRuntimeState(conversation) {
   return {
     id: conversation.id,
-    messages: [],
     activity: [],
     turns: [],
-    sdkConversationId: conversation.sdk_conversation_id || null,
   };
 }
 
@@ -201,8 +199,8 @@ export const useWorkspaceStore = create((set, get) => ({
   workspacesHistory: [],
 
   // Multi-Thread State
-  threads: [{ id: 'default', title: 'Conversa Principal', createdAt: Date.now(), messages: [], activity: [], sdkConversationId: null }],
-  activeThreadId: 'default',
+  threads: [],
+  activeThreadId: null,
   conversationsLoadedForWorkspace: null,
 
   isLoadingWorkspace: false,
@@ -215,11 +213,6 @@ export const useWorkspaceStore = create((set, get) => ({
   expandedCandidateId: null,
   error: null,
 
-  // Deep Analysis SSE State
-  analysisStatus: 'idle',
-  analysisProgress: { atual: 0, total: 0 },
-  analysisMessage: '',
-  checkpointData: null,
   pendingMaestroIntent: null,
 
   // PNCP Queue Engine Rate Limiter (3 Tiers: 1s top 3, 4s items 4-15, 7s items 16+ until last entry)
@@ -402,8 +395,8 @@ export const useWorkspaceStore = create((set, get) => ({
       selectedCandidateDetail: null,
       isPreviewOpen: false,
       expandedCandidateId: null,
-      threads: [{ id: 'default', title: 'Conversa Principal', createdAt: Date.now(), messages: [], activity: [], sdkConversationId: null }],
-      activeThreadId: 'default',
+      threads: [],
+      activeThreadId: null,
       conversationsLoadedForWorkspace: null,
       pendingMaestroIntent: null,
       isSwitchingWorkspaceCapability: false,
@@ -496,17 +489,7 @@ export const useWorkspaceStore = create((set, get) => ({
     if (!conversationId) return null;
     set(state => {
       const current = state.threads.find((thread) => thread.id === conversationId);
-      if (current) {
-        const sdkConversationId = typeof conversation === 'object'
-          ? conversation.sdk_conversation_id || conversation.sdkConversationId
-          : null;
-        if (!sdkConversationId || current.sdkConversationId === sdkConversationId) return state;
-        return {
-          threads: state.threads.map((thread) => thread.id === conversationId
-            ? { ...thread, sdkConversationId }
-            : thread),
-        };
-      }
+      if (current) return state;
       const seed = typeof conversation === 'string' ? { id: conversation } : conversation;
       return { threads: [...state.threads, createConversationRuntimeState(seed)] };
     });
@@ -1366,62 +1349,6 @@ export const useWorkspaceStore = create((set, get) => ({
     const intent = get().pendingMaestroIntent;
     if (intent) set({ pendingMaestroIntent: null });
     return intent;
-  },
-
-  respondCheckpoint: async (payload) => {
-    const ws = get().currentWorkspace;
-    if (!ws) return;
-
-    try {
-      set({ analysisStatus: 'analisando', analysisMessage: 'Processando sua decisão...' });
-      const activeThread = get().threads.find((thread) => thread.id === get().activeThreadId);
-      const checkpointData = activeThread?.checkpointData || get().checkpointData;
-      const activeTurn = activeThread?.turns?.find((turn) => ['awaiting_input', 'waiting_for_input'].includes(turn.outcome_status));
-      const turnId = activeTurn?.id || checkpointData?.turn_id;
-      if (!turnId) throw new Error('Checkpoint sem turno ativo associado');
-      const endpoint = `${API_BASE}/workspace/${ws.id}/turns/${turnId}/input`;
-      const body = {
-        checkpoint_id: payload?.checkpoint_id || checkpointData?.checkpoint_id || '',
-        resposta: payload?.resposta || payload?.mensagem_livre || payload?.answer || '',
-        selected_option_ids: payload?.selected_option_ids || (payload?.acao ? [payload.acao] : undefined),
-      };
-      const response = await fetch(endpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body)
-      });
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      if (activeThread?.id) {
-        set((state) => ({
-          threads: state.threads.map((thread) => thread.id === activeThread.id
-            ? { ...thread, checkpointData: null, analysisStatus: 'analisando' }
-            : thread),
-        }));
-      }
-    } catch (err) {
-      console.error('Erro ao responder checkpoint:', err);
-      set({ analysisStatus: 'erro', analysisMessage: 'Não foi possível enviar sua resposta.' });
-    }
-  },
-
-  cancelDeepAnalysis: async () => {
-    const ws = get().currentWorkspace;
-    const activeThread = get().threads.find((thread) => thread.id === get().activeThreadId);
-    const activeTurn = activeThread?.turns?.find((turn) => ['running', 'awaiting_input', 'waiting_for_input'].includes(turn.outcome_status));
-    const turnId = activeTurn?.id;
-    if (ws && turnId) {
-      try {
-        const response = await fetch(`${API_BASE}/workspace/${ws.id}/turns/${turnId}/cancel`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-        });
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      } catch (err) {
-        console.error('Erro ao cancelar turno:', err);
-        return;
-      }
-    }
-    set({ analysisStatus: 'parado', analysisMessage: 'Stopped' });
   },
 
   fetchReportTargets: async () => {

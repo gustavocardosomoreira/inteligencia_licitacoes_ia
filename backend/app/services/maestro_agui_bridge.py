@@ -5,31 +5,18 @@ binding and configuration. AG-UI still owns run dispatch, tools and translation.
 """
 from __future__ import annotations
 
-import asyncio
-from contextlib import aclosing
-from collections.abc import Callable, Iterable, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Sequence
 
-from ag_ui.core import BaseEvent, RunAgentInput, RunErrorEvent
+from ag_ui.core import RunAgentInput
 from ag_ui_antigravity import AntigravityAgent
 from google.antigravity import types
 
 from app.llm.router_bridge import RouterLLMBridge
 from app.services.agent_runtime_binding import ScopedAgentRuntimeBinding
-from app.services.maestro_agui_history import StructuredToolHistory
-
-
-@dataclass
-class _RunTransport:
-    """Transient HTTP event delivery; AG-UI still serializes native sessions."""
-
-    events: asyncio.Queue[BaseEvent | None] = field(default_factory=asyncio.Queue)
-    task: asyncio.Task | None = None
-    detached: bool = False
-    active: bool = False
-    cancel_requested: bool = False
-    cancelled_cleanly: bool = False
-
+from app.services.maestro_agui_subagents import (
+    MaestroSubagentEventTranslator,
+    MaestroSubagentLifecycleHook,
+)
 
 class MaestroAguiAgent(AntigravityAgent):
     """One adapter for one authorized product conversation."""
@@ -40,13 +27,8 @@ class MaestroAguiAgent(AntigravityAgent):
         binding: ScopedAgentRuntimeBinding,
         router_bridge: RouterLLMBridge,
         app_data_dir: str,
-        forwarded_prompt_ids: Callable[[], Iterable[str]],
         product_hooks: Sequence = (),
         skills_paths: Sequence[str] = (),
-        structured_sessions=None,
-        completion_pending=lambda: False,
-        show_reasoning=True,
-        on_settled=None,
         **config,
     ):
         state = binding.load()
@@ -55,16 +37,11 @@ class MaestroAguiAgent(AntigravityAgent):
         self.thread_id = state.conversation_record_id
         self._binding = binding
         self._app_data_dir = app_data_dir
-        self._forwarded_prompt_ids = forwarded_prompt_ids
         self._product_hooks = tuple(product_hooks)
         self._skills_paths = list(skills_paths)
-        self._structured_sessions = structured_sessions
-        self._completion_pending = completion_pending
-        self._show_reasoning = show_reasoning
-        self._on_settled = on_settled
-        self._tool_events = {}
         self._parked_run_id = None
-        self._runs: dict[str, _RunTransport] = {}
+        self._active_run_ids: set[str] = set()
+        self._translator_reset_originals = {}
         # AGY registers custom functions globally; children reference the same
         # registered root tool by name instead of registering it a second time.
         root_tools = {tool.__name__: tool for tool in config.get("tools") or () if callable(tool)}
@@ -102,11 +79,78 @@ class MaestroAguiAgent(AntigravityAgent):
         )
         # Agent 0.1.24 snapshots hooks on construction, before __aenter__.
         agent._pending_hooks.extend(self._product_hooks)
+        agent._pending_hooks.append(
+            MaestroSubagentLifecycleHook(
+                lambda: getattr(bridge, "_maestro_subagent_translator", None),
+                bridge.emit,
+            )
+        )
         return agent
+
+    async def _steps_with_bridge(self, session, bridge):
+        # AntigravityAgent creates/captures the translator immediately before
+        # entering this iterator.  Any later reset must use the adapter's normal
+        # lifecycle again, otherwise a terminal reset would accidentally leave
+        # a fresh translator attached to the next turn.
+        self._restore_reset_stream(session)
+        async for step in super()._steps_with_bridge(session, bridge):
+            # AntigravityAgent checks step_failure() before calling translate(),
+            # so a failing child would otherwise skip SUBAGENT_ERROR entirely.
+            if (
+                step.status == types.StepStatus.ERROR
+                and isinstance(session.translator, MaestroSubagentEventTranslator)
+            ):
+                async for event in session.translator.translate_subagent_failure(step):
+                    bridge.emit(event)
+            yield step
+
+    def _install_subagent_translator(self, session) -> None:
+        if session.translator is not None:
+            return
+        session.translator = MaestroSubagentEventTranslator(
+            structured_output_as=self._structured_output_as,
+            emit_builtin_tool_calls=self._emit_builtin_tool_calls,
+        )
+        session.bridge._maestro_subagent_translator = session.translator
+        for name in session.bridge.frontend_tool_names | session.bridge.server_tool_names:
+            session.translator.suppress_tool(name)
+
+    def _arm_subagent_translator(self, session) -> None:
+        """Keep our translator across the adapter's new-turn preflight reset.
+
+        Adapter 0.2.1 exposes ``session.translator`` publicly but no translator
+        factory.  Its new-prompt path calls ``reset_stream()`` before creating
+        the translator, so simply pre-populating that slot is insufficient.
+        Wrap only that preflight window; ``_steps_with_bridge`` restores the
+        adapter method before stream consumption and terminal cleanup.
+        """
+        self._install_subagent_translator(session)
+        key = id(session)
+        if key in self._translator_reset_originals:
+            return
+        original = session.reset_stream
+
+        async def reset_stream_with_native_subagents():
+            failure = await original()
+            self._install_subagent_translator(session)
+            return failure
+
+        self._translator_reset_originals[key] = original
+        session.reset_stream = reset_stream_with_native_subagents
+
+    def _restore_reset_stream(self, session, *, clear_translator: bool = False) -> None:
+        original = self._translator_reset_originals.pop(id(session), None)
+        if original is None:
+            return
+        session.reset_stream = original
+        # If the base iterator never started (for example, stale-harness early
+        # return), the temporary translator was never captured for a turn.
+        if clear_translator:
+            session.translator = None
 
     @property
     def busy(self):
-        return bool(self._runs)
+        return bool(self._active_run_ids)
 
     @property
     def parked(self):
@@ -114,65 +158,29 @@ class MaestroAguiAgent(AntigravityAgent):
         return bool(session and session.is_parked)
 
     async def run(self, input_data: RunAgentInput):
-        async with aclosing(self.start_run(input_data)) as stream:
-            async for event in stream:
-                yield event
+        async for event in self.start_run(input_data):
+            yield event
 
     def start_run(self, input_data: RunAgentInput):
         if input_data.thread_id != self.thread_id:
             raise ValueError("AG-UI thread does not match the scoped conversation")
-        if input_data.run_id in self._runs:
-            raise ValueError("AG-UI run ID is already active")
-
-        transport = _RunTransport()
-        self._runs[input_data.run_id] = transport
-        # HTTP disconnect only detaches delivery. Explicit cancel is a separate
-        # scoped request; the producer is not owned by the SSE cancel scope.
+        if self._active_run_ids:
+            raise ValueError("Conversation already has an active AG-UI run")
+        self._active_run_ids.add(input_data.run_id)
         self._parked_run_id = None
-        transport.task = asyncio.create_task(self._produce(input_data, transport))
-        return self._deliver(transport)
+        return self._run_request(input_data)
 
-    async def _deliver(self, transport):
-        try:
-            while (event := await transport.events.get()) is not None:
-                yield event
-        finally:
-            transport.detached = True
-            while not transport.events.empty():
-                transport.events.get_nowait()
-
-    async def _produce(self, input_data, transport):
-        terminal = None
+    async def _run_request(self, input_data):
         try:
             async for event in super().run(input_data):
-                if event.type in {"RUN_FINISHED", "RUN_ERROR"}:
-                    terminal = event
-                elif not transport.detached:
-                    transport.events.put_nowait(event)
-        except asyncio.CancelledError:
-            if not transport.cancelled_cleanly:
-                raise
-            terminal = RunErrorEvent(type="RUN_ERROR", code="CANCELLED", message="Run cancelled")
-        except Exception as exc:
-            terminal = RunErrorEvent(type="RUN_ERROR", code="AGENT_ERROR", message=f"{type(exc).__name__}: {exc}")
+                yield event
         finally:
             self._parked_run_id = input_data.run_id if self.parked else None
-            self._runs.pop(input_data.run_id, None)
-            try:
-                if self._on_settled is not None and not self.parked:
-                    await self._on_settled(self)
-            except Exception as exc:
-                terminal = RunErrorEvent(type="RUN_ERROR", code="AGENT_ERROR", message=f"{type(exc).__name__}: {exc}")
-            finally:
-                if not transport.detached:
-                    if terminal is not None:
-                        transport.events.put_nowait(terminal)
-                    transport.events.put_nowait(None)
+            self._active_run_ids.discard(input_data.run_id)
 
     async def cancel(self, run_id: str) -> bool:
-        """Cancel exactly this run; wait for AGY idle before acknowledging."""
-        transport = self._runs.get(run_id)
-        if transport is None or transport.task is None or transport.task.done():
+        """Cancel exactly this run using AGY's conversation lifecycle."""
+        if run_id not in self._active_run_ids:
             session = self.session_manager.get(self.thread_id)
             if not session or self._parked_run_id != run_id:
                 return False
@@ -182,12 +190,16 @@ class MaestroAguiAgent(AntigravityAgent):
                 await self._cancel_session(session)
                 self._parked_run_id = None
                 return True
-        if not transport.cancel_requested:
-            transport.cancel_requested = True
-            if transport.active:
-                transport.task.cancel()
-        await asyncio.shield(transport.task)
-        return transport.cancelled_cleanly
+        session = self.session_manager.get(self.thread_id)
+        if session is None:
+            return False
+        await session.conversation.cancel()
+        # The upstream adapter owns the per-thread lock for the whole run.
+        # Waiting for it is enough to know cancellation cleanup completed,
+        # without creating a second task/queue lifecycle in Maestro.
+        async with session.lock:
+            pass
+        return True
 
     @staticmethod
     async def _cancel_session(session):
@@ -200,50 +212,6 @@ class MaestroAguiAgent(AntigravityAgent):
             session.harness_lost = True
             raise
 
-    def _record(self, method, **kwargs):
-        if self._structured_sessions is not None:
-            with self._structured_sessions() as db:
-                getattr(StructuredToolHistory(db, self.thread_id), method)(**kwargs)
-                db.commit()
-
-    def _observe(self, event, bridge):
-        if self._structured_sessions is None:
-            return
-        kind = event.type
-        call_id = getattr(event, "tool_call_id", None)
-        if kind == "TOOL_CALL_START":
-            name = event.tool_call_name
-            if name in bridge.server_tool_names or name in bridge.frontend_tool_names:
-                self._tool_events[call_id] = [name, "frontend" if name in bridge.frontend_tool_names else "server", ""]
-        elif call_id in self._tool_events:
-            record = self._tool_events[call_id]
-            if kind == "TOOL_CALL_ARGS":
-                record[2] += event.delta
-            elif kind == "TOOL_CALL_END":
-                self._record("record_call", tool_call_id=call_id, name=record[0], kind=record[1], arguments=record[2] or "{}")
-            elif kind == "TOOL_CALL_RESULT":
-                self._record("record_result", tool_call_id=call_id, message_id=event.message_id, content=event.content)
-                self._tool_events.pop(call_id, None)
-
-    def _apply_client_answers(self, bridge, input_data):
-        pending = bridge.pending_ids() - bridge.pending_interrupt_ids()
-        result = super()._apply_client_answers(bridge, input_data)
-        accepted = pending - bridge.pending_ids()
-        for message in reversed(input_data.messages):
-            call_id = getattr(message, "tool_call_id", None)
-            if message.role == "tool" and call_id in accepted and call_id in self._tool_events:
-                self._record("record_result", tool_call_id=call_id, message_id=message.id, content=message.content)
-                self._tool_events.pop(call_id, None)
-                accepted.remove(call_id)
-        return result
-
-    async def close(self):
-        tasks = [run.task for run in self._runs.values() if run.task is not None]
-        for task in tasks:
-            task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
-        await super().close()
-
     async def _run_locked(self, session, input_data):
         state = self._binding.load()
         if state is None or state.conversation_record_id != self.thread_id:
@@ -251,7 +219,6 @@ class MaestroAguiAgent(AntigravityAgent):
         identity = session.agent.conversation_id
         if state.sdk_conversation_id and identity and identity != state.sdk_conversation_id:
             raise RuntimeError("AGY did not resume the bound conversation")
-        session.forwarded_prompts.update(self._forwarded_prompt_ids())
 
         saved_id = state.sdk_conversation_id
 
@@ -265,36 +232,11 @@ class MaestroAguiAgent(AntigravityAgent):
                     raise RuntimeError('Cannot persist AGY conversation identity')
                 saved_id = identity
 
-        transport = self._runs[input_data.run_id]
-        if transport.cancel_requested:
-            transport.cancelled_cleanly = True
-            yield RunErrorEvent(type="RUN_ERROR", code="CANCELLED", message="Run cancelled")
-            return
-
-        transport.active = True
+        self._arm_subagent_translator(session)
         try:
             async for event in super()._run_locked(session, input_data):
                 persist()
-                self._observe(event, session.bridge)
-                if self._structured_sessions is not None and event.type in {"TOOL_CALL_RESULT", "RUN_FINISHED", "RUN_ERROR"}:
-                    with self._structured_sessions() as db:
-                        StructuredToolHistory(db, self.thread_id).bind_available(session.conversation)
-                        db.commit()
-                if event.type == "RUN_FINISHED" and not session.is_parked and self._completion_pending():
-                    yield RunErrorEvent(type="RUN_ERROR", code="AGENT_ERROR", message="Required synthesis was not registered")
-                elif self._show_reasoning or not getattr(event.type, "value", event.type).startswith(("REASONING", "THINKING")):
-                    yield event
-        except asyncio.CancelledError:
-            if transport.cancel_requested:
-                # This override runs inside the official session lock. Do
-                # not release it until the SDK can accept the next prompt.
-                try:
-                    await self._cancel_session(session)
-                    transport.cancelled_cleanly = True
-                except Exception:
-                    session.harness_lost = True
-                    raise
-            raise
+                yield event
         finally:
-            transport.active = False
+            self._restore_reset_stream(session, clear_translator=True)
             persist()

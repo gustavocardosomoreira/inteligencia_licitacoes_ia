@@ -37,11 +37,12 @@ const mockAdapterState = {
   activity: null,
   turns: null,
 };
-vi.mock('../adapters/MaestroRuntimeAdapter', async (importOriginal) => {
-  const actual = await importOriginal();
+// Legacy presentation fixtures retained for comparison until composed parity.
+vi.mock('../adapters/MaestroAgUiRuntimeAdapter', async () => {
+  const actual = await import('../test/maestroRuntimeTestUtils');
   return {
     ...actual,
-    useMaestroRuntimeAdapter: () => {
+    useMaestroAgUiRuntimeAdapter: () => {
       const activity = mockAdapterState.activity ?? mockAdapterData.activity;
       const turns = mockAdapterState.turns ?? mockAdapterData.turns;
       const projectedMessages = actual.projectAssistantRuntimeMessages(
@@ -121,31 +122,6 @@ describe('AgentChatWindow Component (Ticket 1 / Issue #77 Comprehensive QA Suite
     expect(screen.getByText('R$ 685.000')).toBeDefined();
   });
 
-  it('shows pending activity continuation and retries without hiding loaded history', () => {
-    mockAdapterData.activityHistoryHasMore = true;
-    mockAdapterData.activityHistoryStatus = 'error';
-    mockAdapterData.activityHistoryError = 'Não foi possível carregar a continuação do histórico. A atividade já exibida foi preservada.';
-
-    render(<AgentChatWindow isOpen={true} />);
-    fireEvent.click(screen.getByTestId('resting-chat-pill'));
-
-    expect(screen.getByTestId('activity-history-error').textContent).toContain('atividade já exibida foi preservada');
-    fireEvent.click(screen.getByTestId('activity-history-retry'));
-    expect(mockAdapterData.loadMoreActivity).toHaveBeenCalledTimes(1);
-  });
-
-  it('offers an explicit continuation when the loaded activity page has a cursor', () => {
-    mockAdapterData.activityHistoryHasMore = true;
-    mockAdapterData.activityHistoryStatus = 'ready';
-
-    render(<AgentChatWindow isOpen={true} />);
-    fireEvent.click(screen.getByTestId('resting-chat-pill'));
-
-    expect(screen.getByText('Há mais atividade registrada para esta conversa.')).toBeDefined();
-    fireEvent.click(screen.getByText('Carregar mais atividade'));
-    expect(mockAdapterData.loadMoreActivity).toHaveBeenCalledTimes(1);
-  });
-
   it('consumes a Deep Analysis UI intent through the ordinary Maestro message path', async () => {
     useWorkspaceStore.setState({
       pendingMaestroIntent: {
@@ -156,32 +132,12 @@ describe('AgentChatWindow Component (Ticket 1 / Issue #77 Comprehensive QA Suite
 
     render(<AgentChatWindow isOpen={true} />);
 
-    await waitFor(() => expect(mockOnNewMessage).toHaveBeenCalledWith(
-      'Faça análise profunda adaptativa de @candidate-37.',
-    ));
+    await waitFor(() => expect(mockOnNewMessage).toHaveBeenCalledWith({
+      text: 'Faça análise profunda adaptativa de @candidate-37.',
+      candidateIds: undefined,
+    }));
     expect(useWorkspaceStore.getState().pendingMaestroIntent).toBeNull();
     expect(screen.getByTestId('active-chat-window')).toBeDefined();
-  });
-
-  it('shows the safe thread error message for a rejected concurrent turn', () => {
-    useWorkspaceStore.setState({
-      threads: [{
-        id: 'default',
-        title: 'Conversa Principal',
-        messages: [],
-        thoughts: [],
-        activity: [],
-        sdkConversationId: null,
-        analysisStatus: 'erro',
-        analysisMessage: 'Já existe uma interação em andamento nesta conversa. Aguarde a conclusão e tente novamente.',
-      }],
-      activeThreadId: 'default',
-    });
-
-    render(<AgentChatWindow isOpen={true} />);
-    fireEvent.click(screen.getByTestId('resting-chat-pill'));
-
-    expect(screen.getByRole('alert').textContent).toContain('Já existe uma interação em andamento');
   });
 
   it('collapses back to resting FAB when minimize button is clicked', () => {
@@ -220,21 +176,14 @@ describe('AgentChatWindow Component (Ticket 1 / Issue #77 Comprehensive QA Suite
   });
 
   it.each([
-    ['idle', false, [], 'Disponível'],
-    ['analisando', false, [{ id: 'running', outcome_status: 'running' }], 'Em atividade'],
-    ['idle', true, [], 'Em atividade'],
-    ['checkpoint', true, [], 'Decisão pendente'],
-    ['erro', false, [], 'Erro'],
-    ['idle', false, [{ id: 'finished', outcome_status: 'completed' }], 'Concluído'],
-    ['parado', false, [], 'Stopped'],
-  ])('announces the real %s runtime state while minimized', (status, running, turns, label) => {
-    useWorkspaceStore.setState({ activeThreadId: 'conversation-1', threads: [{ id: 'conversation-1', analysisStatus: status, turns }] });
+    [false, 'Disponível'],
+    [true, 'Em atividade'],
+  ])('announces the assistant-ui runtime state while minimized', (running, label) => {
     const previousRunning = mockAdapterData.isRunning;
-    const previousTurns = mockAdapterData.turns;
-    Object.assign(mockAdapterData, { isRunning: running, turns });
+    mockAdapterData.isRunning = running;
     render(<AgentChatWindow isOpen />);
     expect(screen.getByTestId('resting-chat-pill').textContent).toContain(label);
-    Object.assign(mockAdapterData, { isRunning: previousRunning, turns: previousTurns });
+    mockAdapterData.isRunning = previousRunning;
   });
 
   it('does not pull the reader away from older messages when streaming updates arrive', async () => {
@@ -476,41 +425,6 @@ describe('AgentChatWindow Component (Ticket 1 / Issue #77 Comprehensive QA Suite
     expect(screen.getByTestId('active-chat-window').style.width).toBe('360px');
   });
 
-  it('renders AGY 2.0 Question Modal with dynamic options and dispatches decision', async () => {
-    const mockRespondCheckpoint = vi.fn().mockResolvedValue({ status: 'accepted' });
-    mockAdapterData.resumeCheckpoint = mockRespondCheckpoint;
-    useWorkspaceStore.setState({
-      activeThreadId: 'conversation-1',
-      threads: [{ id: 'conversation-1', analysisStatus: 'checkpoint', checkpointData: {
-        checkpoint_id: 'checkpoint-custom', turn_id: 'turn-custom',
-        pergunta: 'Dúvida de similaridade no item 3.',
-        opcoes: [
-          { id: 'opt_a', label: 'Opção Custom A', desc: 'Descrição da Opção A' },
-          { id: 'opt_b', label: 'Opção Custom B', desc: 'Descrição da Opção B' }
-        ],
-      }}],
-    });
-
-    render(<AgentChatWindow isOpen={true} />);
-
-    // Open chat
-    fireEvent.click(screen.getByTestId('resting-chat-pill'));
-
-    expect(screen.getByTestId('agy-question-modal-overlay')).toBeDefined();
-    expect(screen.getByText('Dúvida de similaridade no item 3.')).toBeDefined();
-    expect(screen.getByText('Opção Custom A')).toBeDefined();
-
-    // Select second option and confirm
-    fireEvent.click(screen.getByText('Opção Custom B'));
-    const confirmBtn = screen.getByText('Confirmar Decisão');
-    fireEvent.click(confirmBtn);
-
-    await waitFor(() => expect(mockRespondCheckpoint).toHaveBeenCalledWith(
-      'checkpoint-custom', { selectedOptionIds: ['opt_b'] },
-      { turnId: 'turn-custom', workspaceId: 'ws-123', conversationId: 'conversation-1' },
-    ));
-  });
-
   it('does not reopen a stale global checkpoint after the active thread clears it', () => {
     useWorkspaceStore.setState({
       analysisStatus: 'checkpoint',
@@ -537,25 +451,7 @@ describe('AgentChatWindow Component (Ticket 1 / Issue #77 Comprehensive QA Suite
     expect(screen.queryByText('Pergunta já respondida')).toBeNull();
   });
 
-  it('opens and closes the rich Subagent Inspector modal with canonical safe activity', async () => {
-    const originalFetch = global.fetch;
-    global.fetch = vi.fn().mockResolvedValue({
-      ok: true,
-      json: async () => ({
-        investigation_id: 'investigation-42',
-        question: 'Subagente 42',
-        status: 'completed',
-        trajectory: { id: '42' },
-        continuation: { status: 'resumable', next_steps: [], limitations: [] },
-        activity: [{
-          id: 'activity-child-1',
-          tool_name: 'ler_documento',
-          summary: 'Item 4.2 exige tração 4x4.',
-          status: 'completed',
-        }],
-        admitted_evidence: [],
-      }),
-    });
+  it('does not create a child inspector from legacy activity projection', () => {
     mockAdapterState.activity = [{
       id: 'activity-child-1',
       turn_id: 'turn-1',
@@ -579,35 +475,16 @@ describe('AgentChatWindow Component (Ticket 1 / Issue #77 Comprehensive QA Suite
       showThinking: true
     });
 
-    try {
-      render(<AgentChatWindow isOpen={true} />);
-      fireEvent.click(screen.getByTestId('resting-chat-pill'));
+    render(<AgentChatWindow isOpen={true} />);
+    fireEvent.click(screen.getByTestId('resting-chat-pill'));
 
-      const runActivity = screen.getByTestId('run-activity');
-      fireEvent.click(within(runActivity).getByRole('button', { name: /Execução concluída|Atividade da execução/ }));
-      const inspectBtn = screen.getByRole('button', { name: 'Inspecionar Subagente 42' });
-      expect(inspectBtn).toBeDefined();
-
-      fireEvent.click(inspectBtn);
-
-      // Subagent modal is now visible and hydrates only from the safe projection.
-      expect(screen.getByTestId('subagent-inspector-modal')).toBeDefined();
-      expect(screen.getAllByText(/Subagente 42/i).length).toBeGreaterThanOrEqual(1);
-      expect((await screen.findAllByText(/ler_documento/i)).length).toBeGreaterThanOrEqual(1);
-      expect(screen.getAllByText(/Item 4.2 exige tração 4x4./i).length).toBeGreaterThanOrEqual(1);
-      expect(global.fetch).toHaveBeenCalledWith(
-        '/api/workspace/ws-123/investigation-trajectories/42',
-      );
-      expect(screen.getByPlaceholderText('Digite sua instrução para o Agente Maestro... (@ ou /)')).toBeDefined();
-
-      // Click back button
-      const backBtn = screen.getByText('Voltar ao Chat Principal');
-      fireEvent.click(backBtn);
-
-      expect(screen.queryByTestId('subagent-inspector-modal')).toBeNull();
-    } finally {
-      global.fetch = originalFetch;
-    }
+    const runActivity = screen.getByTestId('run-activity');
+    fireEvent.click(within(runActivity).getByRole('button', { name: /Execução concluída|Atividade da execução/ }));
+    expect(within(runActivity).getByText('ler_documento')).toBeDefined();
+    expect(within(runActivity).getByText('Item 4.2 exige tração 4x4.')).toBeDefined();
+    expect(screen.queryByRole('button', { name: 'Inspecionar Subagente 42' })).toBeNull();
+    expect(screen.queryByTestId('subagent-inspector-modal')).toBeNull();
+    expect(screen.getByPlaceholderText('Digite sua instrução para o Agente Maestro... (@ ou /)')).toBeDefined();
   });
 
   it('keeps one principal mobile inspection surface with the Maestro composer available', () => {
@@ -636,18 +513,18 @@ describe('AgentChatWindow Component (Ticket 1 / Issue #77 Comprehensive QA Suite
     fireEvent.click(screen.getByTestId('resting-chat-pill'));
     const runActivity = screen.getByTestId('run-activity');
     fireEvent.click(within(runActivity).getByRole('button', { name: /Execução concluída|Atividade da execução/ }));
-    fireEvent.click(screen.getByRole('button', { name: 'Inspecionar Trajetória mobile' }));
-
     expect(screen.getByTestId('active-chat-window').className).toContain('maestro-panel--mobile');
-    expect(screen.getByTestId('subagent-inspector-modal')).toBeDefined();
-    expect(screen.queryByRole('log')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Inspecionar Trajetória mobile' })).toBeNull();
+    expect(screen.queryByTestId('subagent-inspector-modal')).toBeNull();
+    expect(screen.getByRole('log')).toBeDefined();
     expect(screen.getByPlaceholderText('Digite sua instrução para o Agente Maestro... (@ ou /)')).toBeDefined();
   });
 
   it('calls the conversation cancel controller when Interromper is clicked', () => {
     const mockCancel = vi.fn();
+    const previousRunning = mockAdapterData.isRunning;
     mockAdapterData.cancelTurn = mockCancel;
-    useWorkspaceStore.setState({ activeThreadId: 'conversation-1', threads: [{ id: 'conversation-1', analysisStatus: 'analisando' }] });
+    mockAdapterData.isRunning = true;
 
     render(<AgentChatWindow isOpen={true} />);
     fireEvent.click(screen.getByTestId('resting-chat-pill'));
@@ -657,6 +534,7 @@ describe('AgentChatWindow Component (Ticket 1 / Issue #77 Comprehensive QA Suite
 
     fireEvent.click(cancelBtn);
     expect(mockCancel).toHaveBeenCalled();
+    mockAdapterData.isRunning = previousRunning;
   });
 
   it('minimizes active window when Escape key is pressed', () => {
@@ -738,7 +616,6 @@ describe('AgentChatWindow Component (Ticket 1 / Issue #77 Comprehensive QA Suite
     fireEvent(window, new Event('resize'));
   });
 });
-
 describe('AgentChatWindow Activity Pills (Bug 2 & 3)', () => {
   const originalMockData = { ...mockAdapterData };
 
@@ -777,60 +654,6 @@ describe('AgentChatWindow Activity Pills (Bug 2 & 3)', () => {
     expect(activities).toHaveLength(2);
     expect(screen.getByText('Execução com erro')).toBeDefined();
     expect(screen.getByText('Execução interrompida')).toBeDefined();
-  });
-
-  it('submits the exact checkpoint snapshot before closing the HITL modal', async () => {
-    const resumeCheckpoint = vi.fn().mockResolvedValue({
-      status: 'accepted',
-      turn_id: 'turn-hitl',
-    });
-    mockAdapterData.resumeCheckpoint = resumeCheckpoint;
-    useWorkspaceStore.setState({
-      currentWorkspace: { id: 'ws-123', name: 'Test' },
-      analysisStatus: 'idle',
-      checkpointData: null,
-      activeThreadId: 'conversation-hitl',
-      threads: [{
-        id: 'conversation-hitl',
-        messages: [],
-        thoughts: [],
-        turns: [],
-        analysisStatus: 'checkpoint',
-        checkpointData: {
-          checkpoint_id: 'checkpoint-hitl',
-          turn_id: 'turn-hitl',
-          pergunta: 'Qual prioridade?',
-          opcoes: [{ id: 'fast', label: 'Rapidez' }],
-        },
-      }],
-    });
-
-    render(<AgentChatWindow isOpen={true} />);
-    fireEvent.click(screen.getByTestId('resting-chat-pill'));
-    const modal = screen.getByTestId('agy-question-modal-overlay');
-
-    // The live stream may report an error/terminal event immediately after the
-    // checkpoint and clear the store projection while the question is still
-    // visibly awaiting the user's decision. The rendered modal must retain the
-    // exact checkpoint identity it showed to the user.
-    useWorkspaceStore.setState((state) => ({
-      threads: state.threads.map((thread) => thread.id === 'conversation-hitl'
-        ? { ...thread, analysisStatus: 'erro', checkpointData: null }
-        : thread),
-      analysisStatus: 'erro',
-      checkpointData: null,
-    }));
-    await waitFor(() => expect(screen.getByTestId('agy-question-modal-overlay')).toBeDefined());
-    expect(screen.getByText('Qual prioridade?')).toBeDefined();
-
-    fireEvent.click(screen.getByText('Confirmar Decisão'));
-
-    await waitFor(() => expect(resumeCheckpoint).toHaveBeenCalledWith(
-      'checkpoint-hitl',
-      { selectedOptionIds: ['fast'] },
-      { turnId: 'turn-hitl', workspaceId: 'ws-123', conversationId: 'conversation-hitl' },
-    ));
-    await waitFor(() => expect(modal.isConnected).toBe(false));
   });
 
   it('keeps the main composer addressed to Maestro while a HITL checkpoint is pending', async () => {
@@ -900,79 +723,6 @@ describe('AgentChatWindow Activity Pills (Bug 2 & 3)', () => {
       text: `@candidate-61 [Ata ARP 61/2026 · ${ataId}] compare os documentos`,
       candidateIds: [61],
     }));
-  });
-
-  it('recovers pending HITL identity from canonical activity when checkpoint projection lost it', async () => {
-    const resumeCheckpoint = vi.fn().mockResolvedValue({
-      status: 'accepted',
-      turn_id: 'turn-activity-hitl',
-    });
-    mockAdapterData.resumeCheckpoint = resumeCheckpoint;
-    mockAdapterData.activityHistoryHasMore = false;
-    mockAdapterState.turns = [{ id: 'turn-activity-hitl', outcome_status: 'awaiting_input' }];
-    mockAdapterState.activity = [{
-      id: 'checkpoint-activity',
-      turn_id: 'turn-activity-hitl',
-      event_type: 'checkpoint',
-      status: 'awaiting_input',
-      summary: 'Qual prioridade?',
-      metadata: {
-        checkpoint_id: 'checkpoint-from-activity',
-        options: [
-          { id: '1', label: 'Rapidez' },
-          { id: '2', label: 'Precisão' },
-        ],
-      },
-    }];
-    useWorkspaceStore.setState({
-      currentWorkspace: { id: 'ws-123', name: 'Test' },
-      analysisStatus: 'checkpoint',
-      checkpointData: {
-        pergunta: 'Qual prioridade?',
-        opcoes: [
-          { id: '1', label: 'Rapidez' },
-          { id: '2', label: 'Precisão' },
-        ],
-      },
-      activeThreadId: 'conversation-activity-hitl',
-      threads: [{
-        id: 'conversation-activity-hitl',
-        messages: [],
-        thoughts: [],
-        turns: [],
-        analysisStatus: 'checkpoint',
-        checkpointData: null,
-      }],
-    });
-
-    render(<AgentChatWindow isOpen={true} />);
-    fireEvent.click(screen.getByTestId('resting-chat-pill'));
-    fireEvent.click(screen.getByText('Confirmar Decisão'));
-
-    await waitFor(() => expect(resumeCheckpoint).toHaveBeenCalledWith(
-      'checkpoint-from-activity',
-      { selectedOptionIds: ['1'] },
-      { turnId: 'turn-activity-hitl', workspaceId: 'ws-123', conversationId: 'conversation-activity-hitl' },
-    ));
-    await waitFor(() => expect(screen.queryByTestId('agy-question-modal-overlay')).toBeNull());
-  });
-
-  it('does not offer a decision from an incomplete activity page or an unrelated child', async () => {
-    mockAdapterData.activityHistoryHasMore = true;
-    mockAdapterState.turns = [{ id: 'root-waiting', outcome_status: 'awaiting_input' }];
-    mockAdapterState.activity = [{ id: 'child-checkpoint', turn_id: 'child-waiting', event_type: 'checkpoint',
-      status: 'awaiting_input', summary: 'Pergunta filha', metadata: { checkpoint_id: 'child', options: ['A'] } }];
-    useWorkspaceStore.setState({ activeThreadId: 'conversation-1', threads: [{ id: 'conversation-1', analysisStatus: 'checkpoint' }] });
-    const view = render(<AgentChatWindow isOpen />);
-    fireEvent.click(screen.getByTestId('resting-chat-pill'));
-    expect(screen.queryByTestId('agy-question-modal-overlay')).toBeNull();
-    expect(screen.getByText('Responder Pergunta →').disabled).toBe(true);
-    mockAdapterData.activityHistoryHasMore = false;
-    mockAdapterState.activity = [...mockAdapterState.activity, { id: 'root-checkpoint', turn_id: 'root-waiting', event_type: 'checkpoint',
-      status: 'awaiting_input', summary: 'Pergunta raiz', metadata: { checkpoint_id: 'root', options: ['B'] } }];
-    view.rerender(<AgentChatWindow isOpen />);
-    await waitFor(() => expect(screen.getByText('Pergunta raiz')).toBeDefined());
-    expect(screen.queryByText('Pergunta filha')).toBeNull();
   });
 
   it('does not mark completed historical Run Activity as running while a new turn has no id yet', () => {

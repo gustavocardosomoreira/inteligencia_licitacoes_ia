@@ -1,49 +1,31 @@
 # Price Research effectiveness — active handoff
 
-Updated: 2026-11-26. Canonical integration target: `main`.
+Updated: 2026-11-30. Canonical integration target: `main`.
 
-## Maestro — migração da conversa para Assistant UI em branch isolada
+## Maestro — ponte AGY -> AG-UI -> Assistant UI
 
-Implementação na branch `codex/maestro-assistant-ui`: mensagens, Markdown,
-rolagem e composer passam a usar primitives oficiais. Contraste das tabelas,
-entrada multilinha e cópia melhorados; extensões de steering, referências,
-atividade/HITL e pesquisa preservadas. Sem integração em `main`. Branch publicada para teste no DEV, com base atualizada
-para compatibilidade com o banco já migrado desse ambiente.
-Escopo e validação em [migração da conversa](../architecture/maestro_assistant_ui_migration.md).
+A implementação atual está em `codex/maestro-agui-full-bridge`. O objetivo é
+delegar o ciclo genérico de conversa às bibliotecas: AGY executa e persiste a
+conversa do agente, AG-UI transporta eventos e Assistant UI controla runtime,
+composer, transcript live e fila local. O Maestro mantém somente responsabilidades
+de produto e lacunas upstream comprovadas.
 
-Simplificação estrutural posterior preservou funcionalidade e separou o shell,
-thread switcher, checkpoint/HITL, superfícies de investigação e extensões do
-composer em módulos próprios. `AgentChatWindow` caiu de 1.090 para 602 linhas e
-`ChatComposer` de 324 para 122. Validação pós-refatoração: frontend 441/441,
-build e lint verdes, Playwright Assistant UI 6/6. Investigações, trajetórias e
-Research Artifact não foram redesenhados nesta etapa.
+Foram removidos o runtime frontend antigo, parser/SSE e montagem manual paralela,
+scheduler/readiness/leases próprios do chat, espelho de mensagens e transporte
+backend destacando tasks. Cancelamento usa o lifecycle/lock do AGY; reasoning é
+somente apresentação frontend. A fila não enviada não precisa sobreviver a restart
+e um processo que morre durante o turno pode perder apenas aquele turno.
 
-Correção de deploy em 2026-11-18: a branch foi rebaseada sobre `origin/main` para
-preservar as atualizações de backend já presentes no DEV e reconhecer as
-migrações `f178e5f6a7b8`/`f179f6a7b8c9`. A tentativa anterior falhou no
-pré-deploy com `Can't locate revision identified by f179f6a7b8c9`.
-Nenhuma migração foi reescrita e nenhum dado foi alterado manualmente.
-Validação após atualizar a base: 470/470 testes frontend, 6/6 Playwright,
-build/lint aprovados, resolução da revisão Alembic confirmada e teste de
-migração com preservação dos dados aprovado.
+Seams customizados que permanecem: auth/workspace e contexto de licitações,
+RouterLLMBridge, `StopHook` de síntese, vínculo persistente conversa do produto ->
+conversa/save-dir AGY, sidecar mínimo de resultado de tool frontend + binding único
+de id quando o provider id aparece depois, tradução temporária de subagentes para
+`SUBAGENT_*`, e a pequena extensão privada de config exigida pelas versões AGY/
+ag-ui-antigravity instaladas. Nenhum deles deve virar segundo transcript, fila ou
+state machine.
 
-### T09/X3 — fila NORMAL nativa, candidata isolada
-
-Em `codex/maestro-t09-queue`, sobre a base composta T07/X1 + T08, o ownership de
-scheduling/drain foi cortado para uma única Message Queue nativa do External Store.
-NORMAL entra com `steer:false` e FIFO; CANCEL pausa a fila durável sem consumir a
-próxima NORMAL; somente uma nova NORMAL reativa a fila, preservando B antes de C.
-HITL continua em `/input` e não reativa a fila. O backend mantém apenas
-admissão/ledger/envelope/recovery duráveis e a prontidão T08 governa o próximo
-dispatch; o antigo `/steering` same-root ficou somente como tombstone HTTP 410.
-
-Validação local cobre A/B/C, CANCEL, HITL, reload, refs/envelope,
-`client_message_id`, idempotência inclusive após troca do turno bloqueador,
-parada sem nova continuação/tool após CANCEL e roundtrip da migração aditiva.
-Permanecem pendentes, por restrição desta execução, o gate de dois clientes com
-lease/Postgres real e a avaliação focal com Maestro/provider real confirmando
-instrução + refs no novo turno. Nenhum Railway, deploy, banco persistente do
-usuário ou provider pago foi usado.
+Contrato atual: [ponte completa](../architecture/maestro_agui_full_bridge_contract.md)
+e [migração da conversa](../architecture/maestro_assistant_ui_migration.md).
 
 ## Goal
 

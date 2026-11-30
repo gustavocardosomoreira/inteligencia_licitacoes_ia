@@ -80,6 +80,7 @@ app.include_router(api_router)
 app.include_router(hydration_router)
 app.include_router(workspace_router)
 maestro_agui_runtime = MaestroAguiRuntime()
+app.state.maestro_agui_runtime = maestro_agui_runtime
 app.include_router(create_product_agui_router(maestro_agui_runtime))
 app.router.add_event_handler("shutdown", maestro_agui_runtime.close)
 app.include_router(price_evidence_router)

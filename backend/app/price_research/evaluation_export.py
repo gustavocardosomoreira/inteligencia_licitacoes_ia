@@ -284,7 +284,7 @@ def capture_evaluation_packet_payload(
     services.  It performs no writes.
     """
 
-    from app.db.workspace_models import WorkspaceChat, WorkspaceTurn
+    from app.db.workspace_models import WorkspaceConversation, WorkspaceTurn
     from app.services.candidate_decision_service import CandidateDecisionService
     from app.services.price_evidence_service import PriceEvidenceService
     from app.workspace_core.referential import ReferentialRevisionService
@@ -317,12 +317,31 @@ def capture_evaluation_packet_payload(
         )
     ]
 
-    chat_query = db.query(WorkspaceChat).filter_by(workspace_id=workspace_id, role="assistant")
-    if conversation_id is not None:
-        chat_query = chat_query.filter_by(conversation_id=conversation_id)
+    turn = None
     if turn_id is not None:
-        chat_query = chat_query.filter_by(turn_id=turn_id)
-    final_message = chat_query.order_by(WorkspaceChat.created_at.desc(), WorkspaceChat.id.desc()).first()
+        turn = db.query(WorkspaceTurn).filter_by(id=turn_id, workspace_id=workspace_id).first()
+        if turn is not None:
+            if conversation_id is not None and conversation_id != turn.conversation_id:
+                raise ValueError("turn belongs to another conversation")
+            conversation_id = turn.conversation_id
+
+    conversations = db.query(WorkspaceConversation).filter_by(workspace_id=workspace_id)
+    if conversation_id is not None:
+        conversation = conversations.filter_by(id=conversation_id).one_or_none()
+        if conversation is None:
+            raise ValueError("conversation not found in workspace")
+    else:
+        initialized = conversations.filter(WorkspaceConversation.sdk_conversation_id.isnot(None)).all()
+        if len(initialized) > 1:
+            raise ValueError("select a conversation explicitly when multiple AGY histories exist")
+        conversation = initialized[0] if initialized else None
+
+    final_answer = None
+    if conversation is not None:
+        conversation_id = conversation.id
+        final_answer = _read_agy_final_answer(db, workspace_id, conversation, turn_id, referentials)
+    elif turn_id is not None:
+        raise ValueError("requested turn has no authoritative AGY conversation")
 
     boundary_metadata: dict[str, Any] = dict(metadata or {})
     boundary_metadata.update(
@@ -334,16 +353,14 @@ def capture_evaluation_packet_payload(
             "referential_confirmed_at": revision.confirmed_at,
         }
     )
-    if turn_id is not None:
-        turn = db.query(WorkspaceTurn).filter_by(id=turn_id, workspace_id=workspace_id).first()
-        if turn is not None:
-            boundary_metadata.update(
-                {
-                    "turn_outcome": turn.outcome_status,
-                    "turn_started_at": turn.started_at,
-                    "turn_completed_at": turn.completed_at,
-                }
-            )
+    if turn is not None:
+        boundary_metadata.update(
+            {
+                "turn_outcome": turn.outcome_status,
+                "turn_started_at": turn.started_at,
+                "turn_completed_at": turn.completed_at,
+            }
+        )
 
     return build_evaluation_packet_payload(
         case_id=case_id,
@@ -356,6 +373,39 @@ def capture_evaluation_packet_payload(
         observations=observations,
         assessments=assessments,
         transformations=transformations,
-        final_answer=final_message.content if final_message is not None else None,
+        final_answer=final_answer,
         metadata=boundary_metadata,
     )
+
+
+def _read_agy_final_answer(db, workspace_id, conversation, turn_id, referentials):
+    """Use the same cold AGY resume seam as the product history endpoint."""
+    import asyncio
+
+    from sqlalchemy.orm import sessionmaker
+
+    from app.api.workspace_endpoints import get_conversation_retention
+    from app.services.maestro_agui_runtime import MaestroAguiRuntime, ProductScope
+    from app.workspace_core import (
+        AgentTurnCases, ConversationCases, ExecutionContext,
+        PermitAllAuthorizationPolicy, WorkspaceCoreService, WorkspaceLifecycleCases,
+    )
+
+    if not conversation.sdk_conversation_id:
+        if turn_id is not None:
+            raise ValueError("requested turn has no authoritative AGY conversation")
+        return None
+    if not conversation.sdk_storage_path:
+        raise ValueError("AGY conversation has no storage binding")
+
+    policy = PermitAllAuthorizationPolicy()
+    core = WorkspaceCoreService()
+    scope = ProductScope(
+        workspace_id, conversation.id, ExecutionContext.system(workspace_id, subject="evaluation-export"),
+        policy, sessionmaker(bind=db.get_bind(), expire_on_commit=False),
+        WorkspaceLifecycleCases(core, policy, referentials),
+        ConversationCases(core, policy, get_conversation_retention(policy)),
+        AgentTurnCases(core, policy), None,
+    )
+    runtime = MaestroAguiRuntime()
+    return asyncio.run(runtime.final_answer(scope, turn_id))

@@ -14,11 +14,12 @@ personalizado e fortalecer a interface principal da conversa.
   horizontal acessível. Citações documentais continuam sendo extensão do domínio.
 - `ComposerPrimitive.Root`, `Input` e `Send` oferecem rascunho no runtime,
   entrada multilinha, envio comum e tratamento de teclado/IME da biblioteca.
-- O adaptador converte o formato persistido para o formato da Assistant UI:
-  reasoning usa `text`, status fica restrito a mensagens do assistente e a
-  identidade do turno é preservada nos metadados. Essa projeção não altera o
-  formato persistido do Maestro, que continua carregando o status canônico.
-  O transporte continua próprio.
+- O runtime AG-UI da Assistant UI recebe eventos do adaptador oficial
+  `ag-ui-antigravity`. O histórico concluído vem da conversa AGY e só acrescenta
+  um sidecar mínimo para o conteúdo de resultados de ferramentas frontend, que o
+  AGY não persiste em `Conversation.history`.
+- A fila de mensagens, o composer, o estado live e a montagem do transcript ficam
+  no runtime nativo da Assistant UI; o backend não mantém scheduler paralelo.
 
 Os componentes do catálogo são composições dos primitives. Este app usa os
 primitives diretamente, com CSS local, sem adicionar uma segunda infraestrutura
@@ -52,43 +53,26 @@ removeu nem reinterpretou essas funcionalidades.
 
 ## Extensões necessárias
 
-Orientações enviadas durante a execução precisam chegar imediatamente ao
-endpoint de steering. O envio padrão da biblioteca bloqueia o composer ocupado;
-por isso, apenas esse caminho e o envio de referências canônicas usam o handler
-do Maestro. Não há fila local de instruções. A sincronização do snapshot do
-stream preserva essas mensagens nos deltas posteriores e na gravação final.
+O Maestro conserva somente extensões de produto que as bibliotecas não podem
+assumir: auth/escopo de workspace, contexto e ferramentas de licitações,
+RouterLLMBridge, a regra de síntese via `StopHook`, o vínculo persistente
+WorkspaceConversation -> conversa/save-dir do AGY, e pequenos adaptadores para
+lacunas comprovadas nas versões instaladas.
 
-Autocomplete de candidatos/comandos, atividade por turno, filhos verificados,
-checkpoints, investigações, artefatos e o shell responsivo continuam compostos
-com a conversa. O campo principal permanece endereçado ao Maestro, inclusive
-quando há uma pergunta pendente ou uma trajetória em inspeção.
+As duas lacunas técnicas atuais são delimitadas: tradução de subagentes AGY para
+eventos nativos `SUBAGENT_*` do AG-UI e persistência do payload de resultado de
+ferramenta frontend. Nenhuma delas mantém um segundo transcript ou scheduler.
 
-### Prontidão real da execução no servidor
+O cancelamento explícito chama o servidor antes de abortar o run local e usa o
+`Conversation.cancel()`/lock do próprio AGY para concluir a limpeza. Desconectar
+o transporte não cria execução destacada nem uma máquina paralela de prontidão.
+Se o processo morrer no meio do turno, esse turno pode falhar; o histórico já
+concluído continua válido. Mensagens ainda não enviadas ficam sob a fila local da
+Assistant UI e não precisam sobreviver a reinício do servidor.
 
-O cancelamento apenas solicita a interrupção (`202`, `cancel_requested` e
-`ready_for_next_run: false`). A interface só considera o turno pronto para uma
-nova execução quando a projeção pública do turno raiz confirma
-`ready_for_next_run: true`, respaldado por `execution_ready_at` persistido.
-Status terminal, resposta HTTP, fechamento do SSE ou interrupção local do
-stream, isoladamente, não confirmam prontidão.
-
-O servidor grava essa confirmação na mesma transação que libera o lease, depois
-de o consumidor terminar, fechar o stream/runtime, persistir a finalização e
-remover o controle de execução. A confirmação exige que o consumidor tenha
-finalizado, que seu cleanup tenha sido bem-sucedido, que o resultado seja
-terminal e que o lease ainda pertença à execução. Falha de cleanup, perda ou
-falha de liberação do lease, finalização ausente e recuperação após reinício
-mantêm a prontidão falsa. Turnos filhos não recebem essa confirmação.
-
-O campo nullable `execution_ready_at` torna o resultado consultável por outra
-requisição ou cliente depois do fechamento do SSE. Sem ele, a alternativa seria
-inferir prontidão pela ausência do lease e pelo status terminal; isso também
-classificaria incorretamente leases perdidos, expirados ou liberados após falha
-de cleanup. Registros anteriores à migração permanecem sem confirmação.
-Quando o subscriber permanece conectado até o fim normal do SSE, o servidor
-também emite `execution_readiness` depois de fechar o lease. Esse evento é um
-sinal de controle, não uma atividade da conversa; a projeção persistida em
-`/activity` continua sendo a fonte consultável após desconexão ou erro.
+Autocomplete de candidatos/comandos, referências canônicas, checkpoints,
+investigações, artefatos e o shell responsivo continuam compostos com a conversa.
+O modo de exibir reasoning é apenas apresentação frontend.
 
 Minimizar conserva a árvore, o rascunho, as referências e o foco. As regras
 atuais de persistência de conversas e de rascunho não foram redesenhadas nesta

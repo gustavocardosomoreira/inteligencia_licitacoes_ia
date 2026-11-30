@@ -32,7 +32,11 @@ def product(tmp_path):
     router = LocalRouter()
     runtime = MaestroAguiRuntime(service_factory=lambda **kw: MaestroAgentService(llm=router, **kw),
                                  app_data_dir=str(tmp_path / "home"))
+    from app.api.workspace_endpoints import router as workspace_router
+
     app = FastAPI()
+    app.state.maestro_agui_runtime = runtime
+    app.include_router(workspace_router)
     app.include_router(create_product_agui_router(runtime))
     app.router.add_event_handler("shutdown", runtime.close)
 
@@ -49,7 +53,7 @@ def product(tmp_path):
 def payload(text="hello", message_id="u1", **config):
     return {"threadId": "c", "runId": message_id, "messages": [{"role": "user", "id": message_id, "content": text}],
             "forwardedProps": {"runConfig": {"workspace_id": "w", "conversation_id": "c",
-                 "client_message_id": message_id, "candidate_ids": [], "show_reasoning": False, **config}}}
+                 "client_message_id": message_id, "candidate_ids": [], **config}}}
 
 
 BASE = "/api/workspace/w/conversations/c/agui"
@@ -100,7 +104,7 @@ def test_completed_history_and_new_turn_use_durable_identity_and_fresh_product_c
     assert [m["content"] for m in snapshot["messages"] if m["role"] == "user"] == ["hello", "second"]
 
 
-def test_frontend_tool_parks_resumes_and_persists_only_accepted_result(product):
+def test_frontend_tool_parks_resumes_and_accepts_only_pending_result(product):
     client, router, _, sessions = product
 
     async def tool_then_reply(messages, **kwargs):
@@ -121,7 +125,7 @@ def test_frontend_tool_parks_resumes_and_persists_only_accepted_result(product):
     call = next(e for e in initial if e["type"] == "TOOL_CALL_START" and e["toolCallName"] == "choose")
     assert client.get(BASE + "/history").status_code == 409
     changed = {**first, "runId": "changed", "forwardedProps": {"runConfig": {
-        **first["forwardedProps"]["runConfig"], "show_reasoning": True}}}
+        **first["forwardedProps"]["runConfig"], "candidate_ids": [999]}}}
     assert client.post(BASE + "/run", json=changed).status_code == 409
     assert client.post(BASE + "/run", json=payload("new", "new")).status_code == 409
     resumed = {**first, "runId": "resume", "messages": [*first["messages"],
@@ -129,10 +133,11 @@ def test_frontend_tool_parks_resumes_and_persists_only_accepted_result(product):
         {"id": "accepted", "role": "tool", "toolCallId": call["toolCallId"], "content": '"yes"'}]}
     done = events(client.post(BASE + "/run", json=resumed))
     assert done[-1]["type"] == "RUN_FINISHED", done
+    assert "yes" in str(router.calls[-1])
+    assert "bad" not in str(router.calls[-1])
     snapshot = client.get(BASE + "/history")
     assert snapshot.status_code == 200, snapshot.text
-    assert [m for m in snapshot.json()["messages"] if m["role"] == "tool"] == [
-        {"id": "accepted", "role": "tool", "toolCallId": call["toolCallId"], "content": '"yes"'}]
+    assert not [m for m in snapshot.json()["messages"] if m["role"] == "tool"]
     assert client.post(BASE + "/runs/u1/cancel").status_code == 404
 def test_parked_cancel_releases_runtime_and_history(product):
     client, router, _, _ = product
@@ -162,7 +167,7 @@ def test_parked_cancel_releases_runtime_and_history(product):
     assert [m["content"] for m in snapshot.json()["messages"] if m["role"] == "user"] == ["hello", "next"]
 
 
-def test_identical_frontend_calls_across_turns_keep_their_results(product):
+def test_identical_frontend_calls_across_turns_resume_without_reload_sidecar(product):
     client, router, _, _ = product
 
     async def tool_then_reply(messages, **kwargs):
@@ -175,7 +180,6 @@ def test_identical_frontend_calls_across_turns_keep_their_results(product):
             yield {"choices": [{"delta": {"role": "assistant", "content": "chosen"}, "finish_reason": "stop"}]}
 
     router.astream_raw = tool_then_reply
-    expected = []
     for i in range(2):
         first = payload(f"choose {i}", f"user-{i}")
         first["tools"] = [{"name": "choose", "description": "Choose", "parameters": {
@@ -183,14 +187,17 @@ def test_identical_frontend_calls_across_turns_keep_their_results(product):
         initial = events(client.post(BASE + "/run", json=first))
         call = next(e for e in initial if e["type"] == "TOOL_CALL_START" and e["toolCallName"] == "choose")
         answer = {"id": f"answer-{i}", "role": "tool", "toolCallId": call["toolCallId"], "content": str(i)}
-        expected.append(answer)
         resumed = {**first, "runId": f"resume-{i}", "messages": [*first["messages"], answer]}
         assert events(client.post(BASE + "/run", json=resumed))[-1]["type"] == "RUN_FINISHED"
+        assert str(i) in str(router.calls[-1])
         snapshot = client.get(BASE + "/history")
         assert snapshot.status_code == 200, snapshot.text
-        assert [m for m in snapshot.json()["messages"] if m["role"] == "tool"] == expected
+        assert not [m for m in snapshot.json()["messages"] if m["role"] == "tool"]
+        assert [m["content"] for m in snapshot.json()["messages"] if m["role"] == "user"] == [
+            f"choose {j}" for j in range(i + 1)
+        ]
 
-def test_native_question_resume_and_domain_tool_history(product):
+def test_native_question_resume_and_domain_tool_stays_live_protocol_state(product):
     client, router, _, _ = product
 
     async def question_then_lookup(messages, **kwargs):
@@ -219,7 +226,82 @@ def test_native_question_resume_and_domain_tool_history(product):
     assert "Alpha" in str(router.calls[1])
     call = next(e for e in done if e["type"] == "TOOL_CALL_START" and e["toolCallName"] == "listar_fontes_referenciais")
     result = next(e for e in done if e["type"] == "TOOL_CALL_RESULT" and e["toolCallId"] == call["toolCallId"])
+    assert result["content"]
     snapshot = client.get(BASE + "/history")
     assert snapshot.status_code == 200, snapshot.text
-    assert any(m["role"] == "tool" and m["toolCallId"] == call["toolCallId"] and m["content"] == result["content"]
-               for m in snapshot.json()["messages"])
+    assert not [m for m in snapshot.json()["messages"] if m["role"] == "tool"]
+    assert [m["content"] for m in snapshot.json()["messages"] if m["role"] == "assistant"] == ["completed"]
+
+
+def test_delete_blocks_active_and_parked_native_runs_then_allows_cancelled_conversation(product):
+    import asyncio
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    client, router, _, sessions = product
+    entered, release = Event(), Event()
+
+    async def tool_after_wait(messages, **kwargs):
+        entered.set()
+        await asyncio.to_thread(release.wait, 15)
+        yield {"choices": [{"delta": {"role": "assistant", "tool_calls": [{
+            "index": 0, "id": "choose-1", "type": "function", "function": {
+                "name": "choose", "arguments": "{}"}}]}, "finish_reason": "tool_calls"}]}
+
+    router.astream_raw = tool_after_wait
+    first = payload()
+    first["tools"] = [{"name": "choose", "description": "Choose",
+                       "parameters": {"type": "object", "properties": {}}}]
+    path = BASE.removesuffix("/agui")
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pending = pool.submit(client.post, BASE + "/run", json=first)
+        try:
+            assert entered.wait(15)
+            assert client.delete(path).status_code == 409
+        finally:
+            release.set()
+        assert events(pending.result(timeout=30))[-1]["type"] == "RUN_FINISHED"
+    assert client.delete(path).status_code == 409
+    with sessions() as db:
+        assert db.get(WorkspaceConversation, "c") is not None
+    assert client.post(BASE + "/runs/u1/cancel").status_code == 200
+    assert client.delete(path).status_code == 200
+    assert client.post(BASE + "/run", json=payload("after delete", "u2")).status_code == 404
+    with sessions() as db:
+        assert db.get(WorkspaceConversation, "c") is None
+
+
+def test_evaluation_capture_uses_cold_native_history_without_replaying_prompt(product, monkeypatch, tmp_path):
+    from app.price_research.evaluation_export import capture_evaluation_packet_payload
+    from app.services import maestro_agui_runtime
+    from app.services.maestro_agent import MaestroAgentService
+    from app.services.candidate_decision_service import CandidateDecisionService
+    from app.workspace_core.referential import ReferentialRevisionService
+
+    client, router, _, sessions = product
+
+    async def reply(messages, **kwargs):
+        router.calls.append(messages)
+        text = "first answer" if len(router.calls) == 1 else "second answer"
+        yield {"choices": [{"delta": {"role": "assistant", "content": text}, "finish_reason": "stop"}]}
+
+    router.astream_raw = reply
+    assert events(client.post(BASE + "/run", json=payload()))[-1]["type"] == "RUN_FINISHED"
+    snapshot = client.get(BASE + "/history").json()
+    first_user_id = next(m["id"] for m in snapshot["messages"] if m["role"] == "user")
+    assert events(client.post(BASE + "/run", json=payload("second", "u2")))[-1]["type"] == "RUN_FINISHED"
+
+    runtime_class = maestro_agui_runtime.MaestroAguiRuntime
+    monkeypatch.setattr(maestro_agui_runtime, "MaestroAguiRuntime",
+        lambda: runtime_class(service_factory=lambda **kw: MaestroAgentService(llm=router, **kw),
+                              app_data_dir=str(tmp_path / "home")))
+    with sessions() as db:
+        workspace = db.get(Workspace, "w")
+        workspace.criterios_json = json.dumps({"entry_reference": {"itens": [
+            {"numero": "1", "descricao": "demo", "unidade": "UN", "quantidade": 1}]}})
+        db.commit()
+        ReferentialRevisionService(CandidateDecisionService()).confirm_revision(db, "w", "rev-1", actor="test")
+        common = dict(workspace_id="w", case_id="case", run_id="eval-run", conversation_id="c")
+        assert capture_evaluation_packet_payload(db, **common)["final_answer"] == "second answer"
+        assert capture_evaluation_packet_payload(db, **common, turn_id=first_user_id)["final_answer"] == "first answer"
+    assert len(router.calls) == 2

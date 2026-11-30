@@ -21,7 +21,7 @@ from sqlalchemy import create_engine, event, text
 from sqlalchemy.orm import sessionmaker
 
 from app.db.models import Base
-from app.db.workspace_models import Workspace
+from app.db.workspace_models import Workspace, WorkspaceConversation
 from app.domain.agent_contract import AgentEvent, AgentEventType, AgentInputContext
 from app.llm.router_bridge import RouterLLMBridge
 from app.services import maestro_agent as maestro_agent_module
@@ -3174,6 +3174,9 @@ async def test_real_agy_parent_events_do_not_share_the_child_tool_database_sessi
             criterios_json="{}",
         )
     )
+    request_session.add(WorkspaceConversation(
+        id="conversation-overlap", workspace_id="harness-parent-child-session-overlap",
+    ))
     request_session.commit()
     request_session.execute(text("SELECT 1"))
     request_session.commit()
@@ -3221,6 +3224,7 @@ async def test_real_agy_parent_events_do_not_share_the_child_tool_database_sessi
         criterios={},
         maestro_instructions="",
         user_message="Faça análise profunda de um candidato.",
+        metadata={"conversation_id": "conversation-overlap"},
     )
     events = []
 

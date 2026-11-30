@@ -337,7 +337,7 @@ def test_consolidation_removes_first_party_deep_analysis_transport_and_retains_u
         encoding="utf-8"
     )
     adapter_source = (
-        repo_root / "frontend" / "src" / "adapters" / "MaestroRuntimeAdapter.js"
+        repo_root / "frontend" / "src" / "adapters" / "MaestroAgUiRuntimeAdapter.js"
     ).read_text(encoding="utf-8")
     combined = "\n".join((main_source, store_source, adapter_source))
     assert "deep_analysis/stream" not in combined

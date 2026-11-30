@@ -3,7 +3,7 @@ import React from 'react';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { AssistantRuntimeProvider, useExternalStoreRuntime } from '@assistant-ui/react';
-import { extractUserText, toAssistantUIMessage } from '../adapters/MaestroRuntimeAdapter';
+import { extractUserText, toAssistantUIMessage } from '../test/maestroRuntimeTestUtils';
 import ChatComposer from './ChatComposer';
 import { useWorkspaceStore } from '../store/workspaceStore';
 
@@ -32,7 +32,6 @@ afterEach(() => {
     searchBrowserReferences: originalSearchBrowserReferences,
   });
 });
-
 describe('ChatComposer draft seam', () => {
   it('keeps a runtime draft and submits it without a parent-controlled value', async () => {
     const onSubmit = vi.fn();

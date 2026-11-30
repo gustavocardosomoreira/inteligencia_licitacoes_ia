@@ -50,7 +50,8 @@ class ScriptedModel:
         if match:
             prompt = match.group(1)
         names = [t.get('function', {}).get('name') for t in kwargs.get('tools') or []]
-        self.calls.append({'prompt': prompt, 'messages': str(messages), 'tools': names})
+        self.calls.append({'prompt': prompt, 'messages': str(messages), 'tools': names,
+            'tool_results': [str(m.content) for m in messages if m.type == 'tool']})
         # The final tool result is part of the actual AGY continuation.
         continuation = messages[-1].type == 'tool'
         for tag in ('hold-a', 'hold-cancel'):

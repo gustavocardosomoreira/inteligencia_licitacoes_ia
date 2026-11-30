@@ -8,9 +8,6 @@ import ChatComposer from '../components/ChatComposer';
 import { AgentChatWindow } from '../components/AgentChatWindow';
 import { useWorkspaceStore } from '../store/workspaceStore';
 
-// The production owner and its dependency graph must not load the legacy runtime.
-vi.mock('./MaestroRuntimeAdapter', () => { throw new Error('Legacy runtime loaded in AG-UI cutover'); });
-
 const original = useWorkspaceStore.getState();
 const text = (message) => message.content.filter(part => part.type === 'text').map(part => part.text).join('');
 const json = value => new Response(JSON.stringify(value), { headers: { 'Content-Type': 'application/json' } });
@@ -233,6 +230,59 @@ describe('Maestro native AG-UI bridge', () => {
     expect(http.runs[1].body.messages).toEqual(expect.arrayContaining([expect.objectContaining({ role: 'tool', toolCallId: 'client-tool' })]));
     await act(async () => http.runs[1].finish());
   });
+  it('materializes native AG-UI subagents as nested assistant-ui messages', async () => {
+    const http = transport();
+    vi.stubGlobal('fetch', http.fetch);
+    const current = mount();
+    await waitFor(() => expect(current().runtime.thread.getState().isSendDisabled).toBe(false));
+    await act(async () => { await current().onNewMessage('Delegue a análise'); });
+    await waitFor(() => expect(http.runs).toHaveLength(1));
+
+    await act(async () => {
+      const run = http.runs[0];
+      run.emit({ type: 'TOOL_CALL_START', toolCallId: 'invoke-child', toolCallName: 'invoke_subagent' });
+      run.emit({ type: 'TOOL_CALL_ARGS', toolCallId: 'invoke-child', delta: '{}' });
+      run.emit({ type: 'TOOL_CALL_END', toolCallId: 'invoke-child' });
+      run.emit({
+        type: 'SUBAGENT_STARTED',
+        subagentRunId: 'native-child-run',
+        name: 'Analista documental',
+        description: 'Confere o edital',
+        parentToolCallId: 'invoke-child',
+      });
+      run.emit({
+        type: 'TEXT_MESSAGE_START', messageId: 'child-answer', role: 'assistant',
+        subagentRunId: 'native-child-run',
+      });
+      run.emit({
+        type: 'TEXT_MESSAGE_CONTENT', messageId: 'child-answer', delta: 'Resultado do subagente',
+        subagentRunId: 'native-child-run',
+      });
+      run.emit({ type: 'TEXT_MESSAGE_END', messageId: 'child-answer', subagentRunId: 'native-child-run' });
+      run.emit({ type: 'SUBAGENT_FINISHED', subagentRunId: 'native-child-run', result: { ok: true } });
+      run.emit({ type: 'TOOL_CALL_RESULT', toolCallId: 'invoke-child', content: 'Delegação concluída' });
+      run.finish();
+    });
+
+    const parentPart = current().runtime.thread.getState().messages
+      .flatMap(message => message.content)
+      .find(part => part.type === 'tool-call' && part.toolCallId === 'invoke-child');
+    expect(parentPart?.messages).toHaveLength(1);
+    expect(parentPart.messages[0]).toMatchObject({
+      id: 'native-child-run',
+      role: 'assistant',
+      metadata: {
+        custom: {
+          agui: {
+            name: 'Analista documental',
+            description: 'Confere o edital',
+            result: { ok: true },
+          },
+        },
+      },
+    });
+    expect(text(parentPart.messages[0])).toBe('Resultado do subagente');
+  });
   it('isolates active streams, messages and immutable queued context across thread switching', async () => {
     const http = transport();
     vi.stubGlobal('fetch', http.fetch);
@@ -264,7 +314,7 @@ describe('Maestro native AG-UI bridge', () => {
     await waitFor(() => expect(http.runs).toHaveLength(3));
     expect(http.runs[2].body).toMatchObject({ threadId: 'a', forwardedProps: { runConfig: {
       workspace_id: 'ws', conversation_id: 'a', candidate_ids: [4, 7], investigation_id: 42,
-      show_reasoning: true, client_message_id: expect.any(String),
+      client_message_id: expect.any(String),
     } } });
     await act(async () => http.runs[2].finish());
   });
