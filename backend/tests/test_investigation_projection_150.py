@@ -809,7 +809,8 @@ def test_production_trajectory_inspection_reads_native_sdk_history(database, tmp
     from app.investigation.persistence import WorkspaceInvestigation
     from app.services.maestro_agent import MaestroAgentService
     from app.workspace_core import AuthorizationDenied
-    from main import app, maestro_agui_runtime
+    from main import app
+    from app.services.maestro_agui_runtime import MaestroAguiRuntime
     from tests.test_maestro_agui_bridge import LocalRouter
 
     with database() as db:
@@ -825,8 +826,11 @@ def test_production_trajectory_inspection_reads_native_sdk_history(database, tmp
         trajectory_id = trajectory.id
 
     router = LocalRouter()
-    monkeypatch.setattr(maestro_agui_runtime, "_service_factory", lambda **kw: MaestroAgentService(llm=router, **kw))
-    monkeypatch.setattr(maestro_agui_runtime, "_app_data_dir", str(tmp_path / "home"))
+    runtime = MaestroAguiRuntime(
+        service_factory=lambda **kw: MaestroAgentService(llm=router, **kw),
+        app_data_dir=str(tmp_path / "home"),
+    )
+    monkeypatch.setattr(app.state, "maestro_agui_runtime", runtime)
     def db_dependency():
         with database() as db:
             yield db

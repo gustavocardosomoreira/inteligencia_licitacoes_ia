@@ -37,7 +37,7 @@ def product(tmp_path):
     app = FastAPI()
     app.state.maestro_agui_runtime = runtime
     app.include_router(workspace_router)
-    app.include_router(create_product_agui_router(runtime))
+    app.include_router(create_product_agui_router())
     app.router.add_event_handler("shutdown", runtime.close)
 
     def db_dependency():
@@ -62,6 +62,22 @@ BASE = "/api/workspace/w/conversations/c/agui"
 def events(response):
     assert response.status_code == 200, response.text
     return [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]
+
+
+def test_cold_product_runtime_is_shared_by_history_and_next_run(product, monkeypatch):
+    from unittest.mock import Mock
+    from app.services import maestro_agui_runtime
+
+    client, _, app, _ = product
+    runtime = app.state.maestro_agui_runtime
+    app.state.maestro_agui_runtime = None
+    factory = Mock(wraps=maestro_agui_runtime.MaestroAguiRuntime, return_value=runtime)
+    monkeypatch.setattr(maestro_agui_runtime, "MaestroAguiRuntime", factory)
+    assert client.get(BASE + "/history").json()["messages"] == []
+    assert events(client.post(BASE + "/run", json=payload()))[-1]["type"] == "RUN_FINISHED"
+    assert client.get(BASE + "/history").json()["messages"][-1]["role"] == "assistant"
+    assert app.state.maestro_agui_runtime is runtime
+    factory.assert_called_once_with()
 
 
 def test_scope_and_references_are_validated_before_starting_agent(product):

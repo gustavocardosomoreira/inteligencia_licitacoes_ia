@@ -72,20 +72,32 @@ class FinalScanBarrierAcquisition(ProcurementAcquisition):
         self.release_final_scan = threading.Event()
         self._blocked = False
 
-    def local_state(self, db, numero_controle_pncp, resources):
-        result = super().local_state(db, numero_controle_pncp, resources)
+    def read_state_batch(self, db, numeros_controle_pncp, resources):
+        result = super().read_state_batch(db, numeros_controle_pncp, resources)
         if (
             not self._blocked
-            and result.resources
+            and result
             and all(
                 resource.state in {ResourceState.FRESH, ResourceState.EMPTY}
-                for resource in result.resources.values()
+                for snapshot in result.values()
+                for resource in snapshot.resources.values()
             )
         ):
             self._blocked = True
             self.final_scan_started.set()
             assert self.release_final_scan.wait(2)
         return result
+
+
+class BatchObservedAcquisition(ProcurementAcquisition):
+    def __init__(self, transport):
+        super().__init__(transport)
+        self.state_batches = []
+
+    def read_state_batch(self, db, numeros_controle_pncp, resources):
+        numeros = list(numeros_controle_pncp)
+        self.state_batches.append(tuple(numeros))
+        return super().read_state_batch(db, numeros, resources)
 
 
 class ObservedWaitCondition(threading.Condition):
@@ -128,6 +140,54 @@ def test_empty_wake_reaches_idle_complete_without_polling(sessions):
     assert idle.session_id == acknowledgement.session_id
     assert transport.calls == []
     assert sleeps == []
+
+
+def test_idle_complete_releases_reconstructible_session_state(sessions):
+    _candidate(sessions)
+    coordinator = HydrationCoordinator(
+        procurement_acquisition=ProcurementAcquisition(FakeTransport()),
+        session_factory=sessions,
+        sleep_fn=lambda _seconds: None,
+    )
+
+    coordinator.wake(reason="startup")
+
+    assert coordinator.wait_for_idle(timeout=2)
+    assert coordinator.snapshot().state is HydrationLifecycle.IDLE_COMPLETE
+    assert coordinator._thread is None
+    assert coordinator._active_selection_index is None
+    assert coordinator._global_selection_index is None
+    assert coordinator._completed_resources == set()
+    assert coordinator._deferred_resources == set()
+    assert coordinator._excluded_candidates == set()
+    assert coordinator._yielded_focused_candidates == set()
+
+
+def test_idle_deferred_releases_reconstructible_session_state(sessions):
+    _candidate(sessions)
+
+    class AlwaysFailTransport(FakeTransport):
+        def fetch(self, numero_controle_pncp, ref):
+            self.calls.append((numero_controle_pncp, ref.key))
+            raise RuntimeError("controlled PNCP outage")
+
+    coordinator = HydrationCoordinator(
+        procurement_acquisition=ProcurementAcquisition(AlwaysFailTransport()),
+        session_factory=sessions,
+        sleep_fn=lambda _seconds: None,
+    )
+
+    coordinator.wake(reason="startup")
+
+    assert coordinator.wait_for_idle(timeout=2)
+    assert coordinator.snapshot().state is HydrationLifecycle.IDLE_DEFERRED
+    assert coordinator._thread is None
+    assert coordinator._active_selection_index is None
+    assert coordinator._global_selection_index is None
+    assert coordinator._completed_resources == set()
+    assert coordinator._deferred_resources == set()
+    assert coordinator._excluded_candidates == set()
+    assert coordinator._yielded_focused_candidates == set()
 
 
 def test_wake_acknowledges_idle_without_starting_a_worker(sessions):
@@ -891,3 +951,75 @@ def test_inactive_workspaces_keep_global_recency_order(sessions):
     assert coordinator.wait_for_idle(timeout=2)
     assert [ncp for ncp, _key in transport.calls[:5]] == ["ncp-newer"] * 5
     assert [ncp for ncp, _key in transport.calls[5:]] == ["ncp-older"] * 5
+
+
+def test_global_selection_reads_candidate_and_cache_state_in_bounded_batches(sessions):
+    with sessions() as db:
+        workspace = Workspace(
+            id="ws-batched",
+            descricao_necessidade="notebook",
+            criterios_json="{}",
+        )
+        db.add(workspace)
+        db.flush()
+        db.add_all(
+            [
+                WorkspaceCandidate(
+                    workspace_id=workspace.id,
+                    numero_controle_pncp=f"ncp-batched-{index:04d}",
+                    tem_resultado=True,
+                    es_rank=index,
+                )
+                for index in range(600)
+            ]
+        )
+        db.commit()
+
+    acquisition = BatchObservedAcquisition(FakeTransport())
+    coordinator = HydrationCoordinator(
+        procurement_acquisition=acquisition,
+        session_factory=sessions,
+        sleep_fn=lambda _seconds: None,
+    )
+
+    with sessions() as db:
+        index = coordinator._ensure_global_selection_index(db)
+
+    assert sum(len(batch) for batch in acquisition.state_batches) == 600
+    assert [len(batch) for batch in acquisition.state_batches] == [256, 256, 88]
+    assert len(index.groups["ws-batched"]) == 600
+
+
+def test_candidate_commit_refreshes_only_affected_workspace_in_active_session(sessions):
+    _candidate(sessions, "ws-stable", "ncp-stable", rank=1)
+    _candidate(sessions, "ws-changed", "ncp-changed-1", rank=1)
+    acquisition = BatchObservedAcquisition(FakeTransport())
+    coordinator = HydrationCoordinator(
+        procurement_acquisition=acquisition,
+        session_factory=sessions,
+        sleep_fn=lambda _seconds: None,
+    )
+
+    with sessions() as db:
+        initial = coordinator._ensure_global_selection_index(db)
+    assert set(initial.groups) == {"ws-stable", "ws-changed"}
+
+    _candidate(sessions, "ws-changed", "ncp-changed-2", rank=2)
+    acquisition.state_batches.clear()
+    with coordinator._lock:
+        coordinator._state = HydrationLifecycle.DRAINING
+        coordinator._session_id = "active-test-session"
+
+    acknowledgement = coordinator.wake(
+        reason="candidate_committed",
+        candidate_workspace_id="ws-changed",
+    )
+    assert acknowledgement.status is HydrationWakeStatus.ALREADY_RUNNING
+
+    with sessions() as db:
+        refreshed = coordinator._ensure_global_selection_index(db)
+
+    refreshed_ncps = {ncp for batch in acquisition.state_batches for ncp in batch}
+    assert refreshed_ncps == {"ncp-changed-1", "ncp-changed-2"}
+    assert len(refreshed.groups["ws-stable"]) == 1
+    assert len(refreshed.groups["ws-changed"]) == 2

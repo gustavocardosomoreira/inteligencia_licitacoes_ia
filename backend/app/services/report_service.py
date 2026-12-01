@@ -3,7 +3,7 @@ import io
 import json
 import logging
 from datetime import datetime
-from typing import List, Dict, Any, Optional
+from typing import List, Dict, Any, Optional, TYPE_CHECKING
 from xml.sax.saxutils import escape
 
 from sqlalchemy.orm import Session
@@ -19,7 +19,6 @@ from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, Tabl
 from app.db.workspace_models import Workspace, WorkspaceCandidate
 from app.db.candidate_decision_models import CandidateDecisionState
 from app.db.price_evidence_models import FrozenPriceObservation
-from app.services.maestro_agent import MaestroAgentService, _load_skill_prompt, get_router_for_tier
 from app.services.candidate_decision_service import CandidateDecisionService
 from app.services.price_evidence_service import (
     PRICE_METHODOLOGICAL_GROUP_LABELS,
@@ -30,17 +29,27 @@ from app.price_research.search_state import PriceSearchState
 
 logger = logging.getLogger(__name__)
 
+if TYPE_CHECKING:
+    from app.services.maestro_agent import MaestroAgentService
+
 
 class ReportService:
     def __init__(
         self,
-        maestro_service: Optional[MaestroAgentService] = None,
+        maestro_service: Optional["MaestroAgentService"] = None,
         decision_service: Optional[CandidateDecisionService] = None,
         price_evidence_service: Optional[PriceEvidenceService] = None,
     ):
-        self.maestro_service = maestro_service or MaestroAgentService()
+        self.maestro_service = maestro_service
         self.decision_service = decision_service or CandidateDecisionService()
         self.price_evidence_service = price_evidence_service or PriceEvidenceService()
+
+    def _get_maestro_service(self):
+        if self.maestro_service is None:
+            from app.services.maestro_agent import MaestroAgentService
+
+            self.maestro_service = MaestroAgentService()
+        return self.maestro_service
 
     def compilar_dados_candidatos(
         self,
@@ -332,6 +341,8 @@ class ReportService:
         # approval from prose. Its table is useful even without remote synthesis.
         if limitation:
             return factual
+        from app.services.maestro_agent import _load_skill_prompt
+
         prompt_skill = _load_skill_prompt("gerar_relatorio")
         if not prompt_skill:
             prompt_skill = "Você é o Orquestrador de Pesquisa de Mercado (Art. 23, Lei 14.133/2021)."
@@ -413,7 +424,7 @@ Responda ESTRITAMENTE em formato JSON com as chaves:
 """
 
         try:
-            raw_res = await self.maestro_service.llm.ainvoke(contexto_prompt)
+            raw_res = await self._get_maestro_service().llm.ainvoke(contexto_prompt)
             if hasattr(raw_res, "content"):
                 res_str = str(raw_res.content)
             else:

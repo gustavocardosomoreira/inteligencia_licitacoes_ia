@@ -5,28 +5,48 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import OperationalError, SQLAlchemyError
+from app.db.connectivity import connection_budget
 
 from app.api.endpoints import router as api_router
 from app.api.hydration_endpoints import router as hydration_router
 from app.api.workspace_endpoints import router as workspace_router
 from app.api.agui_endpoints import create_product_agui_router
-from app.services.maestro_agui_runtime import MaestroAguiRuntime
 from app.api.price_evidence_endpoints import router as price_evidence_router
 from app.api.e2e_endpoints import router as e2e_router
 from app.api.entry_preparation_endpoints import router as entry_preparation_router
-from app.entry_preparation import entry_preparation_store
-from app.entry_preparation.initial_discovery import initial_discovery_waker
 from app.db.session import engine, inicializar_banco
 from app.core.config import settings
-from app.services.scheduler import scheduler
-from app.services.maestro_agent import (
+from app.services.agy_storage import (
     AgentStorageConfigurationError,
     check_agy_storage_readiness,
     validate_agy_storage_configuration,
 )
 
 logger = logging.getLogger(__name__)
+
+
+class _LazySchedulerProxy:
+    def wake(self, *args, **kwargs):
+        from app.hydration_gateway import get_hydration_controller
+
+        return get_hydration_controller().wake(*args, **kwargs)
+
+    def stop(self, *args, **kwargs):
+        from app.hydration_gateway import get_hydration_controller
+
+        return get_hydration_controller().stop(*args, **kwargs)
+
+
+class _LazyInitialDiscoveryWakerProxy:
+    def wake_pending(self, *args, **kwargs):
+        from app.entry_preparation.initial_discovery import initial_discovery_waker as _waker
+
+        return _waker.wake_pending(*args, **kwargs)
+
+
+scheduler = _LazySchedulerProxy()
+initial_discovery_waker = _LazyInitialDiscoveryWakerProxy()
 
 # Railway injects $PORT at runtime; default to 8000 for local development
 PORT = int(os.environ.get("PORT", "8000"))
@@ -53,6 +73,11 @@ app.add_middleware(
 # handled once per deploy by Railway's preDeployCommand.
 @app.on_event("startup")
 def startup_event():
+    with connection_budget(20):
+        _initialize_runtime()
+
+
+def _initialize_runtime():
     # AGY conversation files are part of the durable resume contract.  Fail
     # before opening the service to traffic when Railway has no writable
     # persistent volume configured.
@@ -79,10 +104,17 @@ def startup_event():
 app.include_router(api_router)
 app.include_router(hydration_router)
 app.include_router(workspace_router)
-maestro_agui_runtime = MaestroAguiRuntime()
-app.state.maestro_agui_runtime = maestro_agui_runtime
-app.include_router(create_product_agui_router(maestro_agui_runtime))
-app.router.add_event_handler("shutdown", maestro_agui_runtime.close)
+app.state.maestro_agui_runtime = None
+app.include_router(create_product_agui_router())
+
+
+async def close_maestro_runtime():
+    runtime = app.state.maestro_agui_runtime
+    if runtime is not None:
+        await runtime.close()
+
+
+app.router.add_event_handler("shutdown", close_maestro_runtime)
 app.include_router(price_evidence_router)
 app.include_router(e2e_router)
 app.include_router(entry_preparation_router)
@@ -139,8 +171,27 @@ def health_check():
         "agy_storage": "ready",
     }
 
+
+@app.get('/live')
+def liveness():
+    """Process liveness only; safe for monitors that must not wake PostgreSQL."""
+    return {'status': 'ok', 'database': 'not_checked'}
+
+
+@app.exception_handler(OperationalError)
+async def database_unavailable_handler(request, exc):
+    # An earlier commit in this request may have succeeded. Never tell clients
+    # that replaying a mutating command is safe merely because SQL disconnected.
+    return JSONResponse(status_code=503, headers={'Retry-After': '1'}, content={
+        'detail': 'Banco temporariamente indisponível. Consulte o estado antes de repetir uma ação.',
+        'code': 'database_unavailable', 'operation_result': 'unknown',
+    })
+
 @app.on_event("shutdown")
 def shutdown_event():
     if os.environ.get("E2E_TEST_MODE", "").strip().lower() not in {"1", "true", "yes", "on"}:
         scheduler.stop()
+
+    from app.entry_preparation import entry_preparation_store
+
     entry_preparation_store.close()

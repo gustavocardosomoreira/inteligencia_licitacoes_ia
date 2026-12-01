@@ -1,0 +1,66 @@
+{
+  "ActiveWorkspace": "ws-active",
+  "FocusedCandidateID": 2,
+  "WorkspaceRecencyOrder": ["ws-newer", "ws-active", "ws-older"],
+  "FailOnce": [
+    {"CandidateID": 4, "Resource": "ata_entities"}
+  ],
+  "Candidates": [
+    {
+      "WorkspaceID": "ws-active",
+      "CandidateID": 1,
+      "NCP": "ncp-active-natural",
+      "Position": 0,
+      "Rich": false,
+      "Resources": {
+        "metadata": {"State": "unattempted", "Attempted": false},
+        "items": {"State": "unattempted", "Attempted": false},
+        "contratacao_files": {"State": "unattempted", "Attempted": false},
+        "ata_entities": {"State": "unattempted", "Attempted": false},
+        "contrato_entities": {"State": "unattempted", "Attempted": false}
+      }
+    },
+    {
+      "WorkspaceID": "ws-active",
+      "CandidateID": 2,
+      "NCP": "ncp-active-focused-rich",
+      "Position": 1,
+      "Rich": true,
+      "Resources": {
+        "metadata": {"State": "unattempted", "Attempted": false},
+        "items": {"State": "unattempted", "Attempted": false},
+        "contratacao_files": {"State": "unattempted", "Attempted": false},
+        "ata_entities": {"State": "fresh", "Attempted": true},
+        "contrato_entities": {"State": "unattempted", "Attempted": false}
+      }
+    },
+    {
+      "WorkspaceID": "ws-newer",
+      "CandidateID": 3,
+      "NCP": "ncp-newer",
+      "Position": 0,
+      "Rich": false,
+      "Resources": {
+        "metadata": {"State": "fresh", "Attempted": true},
+        "items": {"State": "empty", "Attempted": true},
+        "contratacao_files": {"State": "unattempted", "Attempted": false},
+        "ata_entities": {"State": "fresh", "Attempted": true},
+        "contrato_entities": {"State": "unattempted", "Attempted": false}
+      }
+    },
+    {
+      "WorkspaceID": "ws-older",
+      "CandidateID": 4,
+      "NCP": "ncp-older-fails-once",
+      "Position": 0,
+      "Rich": false,
+      "Resources": {
+        "metadata": {"State": "stale", "Attempted": true},
+        "items": {"State": "unattempted", "Attempted": false},
+        "contratacao_files": {"State": "unattempted", "Attempted": false},
+        "ata_entities": {"State": "unattempted", "Attempted": false},
+        "contrato_entities": {"State": "unattempted", "Attempted": false}
+      }
+    }
+  ]
+}
