@@ -1,9 +1,30 @@
 import os
+import tempfile
+from urllib.parse import quote
+
 import pytest
 
-# Set DATABASE_URL before any app modules are imported.
-# This allows session.py to create a SQLite test engine.
-os.environ["DATABASE_URL"] = "sqlite://"
+# Set DATABASE_URL before any app modules are imported. Ordinary tests stay on
+# SQLite; the PostgreSQL sleep-transition suite opts into its disposable Railway
+# database explicitly without changing production/test defaults.
+sleep_test_url = os.environ.get("POSTGRES_SLEEP_TEST_URL")
+if not sleep_test_url and os.environ.get("POSTGRES_SLEEP_USE_RAILWAY_PROXY") == "1":
+    sleep_database = os.environ.get("POSTGRES_SLEEP_DB_NAME", "sleep_stage3_20261121")
+    sleep_user = quote(os.environ["POSTGRES_USER"], safe="")
+    sleep_password = quote(os.environ["POSTGRES_PASSWORD"], safe="")
+    sleep_host = os.environ["RAILWAY_TCP_PROXY_DOMAIN"]
+    sleep_port = os.environ["RAILWAY_TCP_PROXY_PORT"]
+    sleep_test_url = (
+        f"postgresql://{sleep_user}:{sleep_password}@"
+        f"{sleep_host}:{sleep_port}/{sleep_database}"
+    )
+    os.environ["POSTGRES_SLEEP_TEST_URL"] = sleep_test_url
+
+os.environ["DATABASE_URL"] = sleep_test_url or "sqlite://"
+if sleep_test_url:
+    sleep_storage = os.path.join(tempfile.gettempdir(), "inteligencia-licitacoes-pg-sleep")
+    os.makedirs(sleep_storage, exist_ok=True)
+    os.environ.setdefault("AGY_STORAGE_DIR", sleep_storage)
 
 from tests.mocks import RouterLLM, MockCompiledGraph, MockMemorySaver
 

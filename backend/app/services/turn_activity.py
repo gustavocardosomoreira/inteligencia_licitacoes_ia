@@ -715,6 +715,9 @@ class TurnActivityService:
                 .first()
             )
             if replacement_owner is not None:
+                # A new owner can encounter a turn preserved during a quick
+                # restart, before the old lease expired. Recover only this
+                # conversation, and only after proving replacement ownership.
                 self.reconcile_orphaned_turns(
                     workspace_id=workspace_id,
                     conversation_id=resolved_conversation_id,

@@ -1039,6 +1039,9 @@ async def test_workspace_chat_stream_closing_client_iterator_keeps_turn_running_
         assert turn.completed_at is None
         assert turn.execution_ready_at is None
         assert db_session.query(WorkspaceConversationLease).one_or_none() is not None
+        lease_row = db_session.query(WorkspaceConversationLease).one_or_none()
+        assert lease_row is not None
+        assert lease_row.lease_token == turn.id
         assert turn_execution_registry.get(turn.id) is not None
 
         finish_runtime.set()
@@ -1068,6 +1071,30 @@ async def test_workspace_chat_stream_closing_client_iterator_keeps_turn_running_
     )
     assert len(assistant_messages) == 1
     assert assistant_messages[0].content == "primeiro evento"
+
+
+@pytest.mark.parametrize(
+    ("endpoint_suffix", "payload"),
+    [
+        ("/chat", {"message": "Pesquise"}),
+        ("/agent-task", {"instruction": "Pesquise"}),
+    ],
+)
+def test_removed_non_streaming_routes_cannot_start_a_parallel_agent(
+    client,
+    endpoint_suffix,
+    payload,
+):
+    workspace_id = client.post("/api/workspace", json={
+        "descricao_necessidade": "Aquisição de Camisetas",
+        "criterios": {"objeto": "camisetas"},
+        "max_pncp_results": 10,
+    }).json()["id"]
+
+    with patch("app.services.maestro_agent.MaestroAgentService") as agent_service:
+        response = client.post(f"/api/workspace/{workspace_id}{endpoint_suffix}", json=payload)
+        assert response.status_code == 404
+        agent_service.assert_not_called()
 
 
 def test_workspace_chat_stream_redacts_thoughts_and_tool_payloads(client):

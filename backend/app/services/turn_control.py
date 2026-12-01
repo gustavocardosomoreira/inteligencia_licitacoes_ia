@@ -14,8 +14,6 @@ import uuid
 from dataclasses import dataclass
 from typing import Any, Optional
 
-from google.antigravity import types as agy_types
-
 from app.domain.agent_contract import AgentEvent, AgentEventType
 
 
@@ -61,7 +59,7 @@ class TurnControl:
         self._events: asyncio.Queue[tuple[str, Any]] = asyncio.Queue()
         self._pending_input: PendingTurnInput | None = None
         self._pending_interaction_key: _InteractionKey | None = None
-        self._answer_future: asyncio.Future[agy_types.QuestionHookResult] | None = None
+        self._answer_future: asyncio.Future[Any] | None = None
         self._answered_interactions: dict[_InteractionKey, _AnsweredInteraction] = {}
         self._last_answered_interaction_key: _InteractionKey | None = None
 
@@ -137,6 +135,8 @@ class TurnControl:
         freeform_response: Optional[str] = None,
     ) -> bool:
         """Deliver a generic answer to the currently blocked interaction."""
+        from google.antigravity import types as agy_types
+
         pending = self._pending_input
         future = self._answer_future
         if pending is None or future is None or future.done():
@@ -192,6 +192,8 @@ class TurnControl:
         interaction_spec: agy_types.AskQuestionInteractionSpec,
     ) -> agy_types.QuestionHookResult:
         """Translate an AGY question into a safe generic checkpoint."""
+        from google.antigravity import types as agy_types
+
         if self.cancel_requested:
             return agy_types.QuestionHookResult(responses=[], cancelled=True)
 

@@ -3,7 +3,8 @@ import threading
 from types import SimpleNamespace
 
 import pytest
-from sqlalchemy import create_engine
+import psycopg
+from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -14,6 +15,7 @@ from app.db.workspace_models import (
     WorkspaceCandidate,
 )
 from app.entry_preparation.initial_discovery import (
+    InitialDiscoveryDatabaseUnavailable,
     InitialDiscoveryService,
     InitialDiscoveryWaker,
     ProcurementInitialDiscoveryGateway,
@@ -57,6 +59,145 @@ def test_retry_wake_during_worker_teardown_drains_without_another_external_wake(
         assert drains == ["retry-workspace", "retry-workspace"]
     finally:
         release.set()
+
+
+def test_initial_discovery_waker_resumes_same_lease_after_transient_db_failure():
+    resumed = threading.Event()
+    calls = []
+
+    class Session:
+        def close(self):
+            return None
+
+    class Service:
+        def drain_workspace(self, db, workspace_id, *, lease_token=None):
+            calls.append(lease_token)
+            if lease_token is None:
+                raise InitialDiscoveryDatabaseUnavailable(workspace_id, "owned-token")
+            assert lease_token == "owned-token"
+            resumed.set()
+
+    waker = InitialDiscoveryWaker(session_factory=Session, service_factory=Service)
+    waker._recovery_delay = 0.0
+
+    assert waker.wake("recover-workspace")
+    assert resumed.wait(5)
+    assert calls == [None, "owned-token"]
+
+
+def test_initial_discovery_recovery_budget_starts_when_outage_begins(monkeypatch):
+    clock = {"now": 0.0}
+    calls = []
+
+    class Session:
+        def close(self):
+            return None
+
+    class Service:
+        def drain_workspace(self, db, workspace_id, *, lease_token=None):
+            calls.append(lease_token)
+            if len(calls) == 1:
+                clock["now"] = 31.0
+                raise InitialDiscoveryDatabaseUnavailable(workspace_id, "owned-token")
+
+    monkeypatch.setattr(
+        "app.entry_preparation.initial_discovery.time.monotonic",
+        lambda: clock["now"],
+    )
+    waker = InitialDiscoveryWaker(session_factory=Session, service_factory=Service)
+    waker._recovery_delay = 0.0
+
+    waker._drain("late-outage-workspace")
+
+    assert calls == [None, "owned-token"]
+
+
+def test_discovery_continuous_outage_without_progress_has_a_finite_budget(monkeypatch):
+    clock = {"now": 0.0}
+    monkeypatch.setattr("app.entry_preparation.initial_discovery.time.monotonic", lambda: clock["now"])
+    calls = []
+
+    class Session:
+        def close(self):
+            pass
+
+    class Service:
+        def drain_workspace(self, db, workspace_id, *, lease_token=None):
+            calls.append(lease_token)
+            if len(calls) > 1:
+                clock["now"] += 10.0
+            raise InitialDiscoveryDatabaseUnavailable(workspace_id, "owned-token")
+
+    waker = InitialDiscoveryWaker(session_factory=Session, service_factory=Service)
+    waker._recovery_delay = 0.0
+    waker._drain("unavailable-workspace")
+
+    assert clock["now"] == 30.0
+    assert calls == [None, "owned-token", "owned-token", "owned-token"]
+
+
+def test_discovery_recovers_two_outages_separated_by_committed_progress(monkeypatch):
+    clock = {"now": 0.0}
+    fault = {"armed": False}
+    monkeypatch.setattr("app.entry_preparation.initial_discovery.time.monotonic", lambda: clock["now"])
+    engine = create_engine("sqlite://", poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    sessions = sessionmaker(bind=engine, expire_on_commit=False)
+    core = WorkspaceCoreService(decision_service=CandidateDecisionService())
+    with sessions() as db:
+        workspace = core.create_workspace(
+            db, descricao_necessidade="Água", criterios={"objeto": "Água"},
+            tipo_busca="editais", commit=False,
+        )
+        workspace_id = workspace.id
+        db.add(EntryConfirmationReceipt(
+            preparation_id="p" * 32, idempotency_key_hash="a" * 64,
+            token_hash="b" * 64, command_hash="c" * 64, snapshot_hash="d" * 64,
+            workspace_id=workspace_id, referential_revision="rev-1", source_manifest_json="[]",
+            discovery_plan_json=json.dumps({
+                "termos_busca": ["água"], "tipo_busca": "editais", "max_hits_por_fonte": 100,
+            }),
+            discovery_status="pending",
+        ))
+        db.commit()
+
+    @event.listens_for(engine, "before_cursor_execute")
+    def interrupt_database(conn, cursor, statement, parameters, context, executemany):
+        if fault["armed"] and statement.lstrip().upper().startswith("SELECT"):
+            fault["armed"] = False
+            raise psycopg.OperationalError("brief database outage")
+
+    class Gateway:
+        def __init__(self):
+            self.pages = []
+            self.failed_pages = set()
+
+        def fetch_page(self, *, page, **kwargs):
+            self.pages.append(page)
+            if page not in self.failed_pages:
+                self.failed_pages.add(page)
+                # The second outage happens after a committed page and long
+                # healthy PNCP work, well beyond the first incident's deadline.
+                clock["now"] = 0.0 if page == 1 else 60.0
+                fault["armed"] = True
+            records = [_candidate(NCP, kind="edital")] if page == 1 else []
+            return SimpleNamespace(records=records, raw_count=len(records))
+
+    NCP = "00000000000191-1-000001/2026"
+    gateway = Gateway()
+    service = InitialDiscoveryService(core, gateway)
+    waker = InitialDiscoveryWaker(session_factory=sessions, service_factory=lambda: service)
+    waker._recovery_delay = 0.0
+    try:
+        waker._drain(workspace_id)
+        with sessions() as db:
+            result = service.snapshot(db, workspace_id)
+            assert result["status"] == "complete"
+            assert result["consumed"]["editais"] == 1
+            assert db.query(WorkspaceCandidate).filter_by(workspace_id=workspace_id).count() == 1
+        assert gateway.pages == [1, 1, 2, 2]
+    finally:
+        engine.dispose()
 
 
 @pytest.mark.parametrize("source", ["editais", "atas"])
@@ -148,15 +289,15 @@ def test_discovery_candidate_wake_preserves_opened_workspace_priority(monkeypatc
     active = {"workspace_id": "opened-a"}
     wakes = []
 
-    def wake(*, reason, active_workspace_id=None):
-        wakes.append(reason)
+    def wake(*, reason, active_workspace_id=None, candidate_workspace_id=None):
+        wakes.append((reason, candidate_workspace_id))
         if active_workspace_id is not None:
             active["workspace_id"] = active_workspace_id
 
     monkeypatch.setattr(scheduler, "wake", wake)
     notify_existing_hydration("background-b")
     assert active["workspace_id"] == "opened-a"
-    assert wakes == ["candidate_committed"]
+    assert wakes == [("candidate_committed", "background-b")]
 
 
 @pytest.mark.parametrize("source", ["editais", "atas"])
@@ -277,7 +418,10 @@ class _FailingAtaGateway(_PagedGateway):
         )
 
 
-def test_initial_discovery_drains_editais_before_atas_and_deduplicates_candidates():
+@pytest.mark.parametrize("dispatch_unavailable", [False, True])
+def test_initial_discovery_drains_editais_before_atas_and_deduplicates_candidates(
+    monkeypatch, dispatch_unavailable,
+):
     engine = create_engine(
         "sqlite://",
         connect_args={"check_same_thread": False},
@@ -286,7 +430,17 @@ def test_initial_discovery_drains_editais_before_atas_and_deduplicates_candidate
     Base.metadata.create_all(engine)
     sessions = sessionmaker(bind=engine, expire_on_commit=False)
     decisions = CandidateDecisionService()
-    core = WorkspaceCoreService(decision_service=decisions)
+    recorded_batches = []
+
+    def record_wake(db, workspace_id):
+        recorded_batches.append(
+            db.query(WorkspaceCandidate).filter_by(workspace_id=workspace_id).count()
+        )
+        return True
+
+    core = WorkspaceCoreService(
+        decision_service=decisions, candidate_commit_recorder=record_wake,
+    )
 
     with sessions() as db:
         workspace = core.create_workspace(
@@ -322,10 +476,18 @@ def test_initial_discovery_drains_editais_before_atas_and_deduplicates_candidate
 
     gateway = _PagedGateway()
     hydrated = []
+
+    def dispatch(workspace_id):
+        assert recorded_batches, "The wake must be recorded before dispatch"
+        hydrated.append(workspace_id)
+        if dispatch_unavailable:
+            raise RuntimeError("hydrator unavailable")
+
+    monkeypatch.setattr("app.hydration_gateway.wake_after_candidate_commit", dispatch)
     service = InitialDiscoveryService(
         core,
         gateway,
-        hydration_notifier=hydrated.append,
+        hydration_notifier=notify_existing_hydration,
     )
     with sessions() as db:
         service.drain_workspace(db, workspace_id)
@@ -358,6 +520,7 @@ def test_initial_discovery_drains_editais_before_atas_and_deduplicates_candidate
         "atas",
     ]
     assert hydrated == [workspace_id, workspace_id]
+    assert recorded_batches == [2, 3]
     engine.dispose()
 
 

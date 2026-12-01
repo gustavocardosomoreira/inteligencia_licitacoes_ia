@@ -194,10 +194,9 @@ class TestCheckModelRateLimit:
             is_limited, reason, remaining = check_model_rate_limit("ollama/llama3")
         assert is_limited is False
 
-    def test_db_error_returns_not_limited(self):
-        """If the DB is unavailable, fail-open (not limited) to avoid blocking all traffic."""
+    def test_db_error_raises(self):
+        """If the DB is unavailable, fail closed so rate-limit state cannot be bypassed."""
         from app.llm.router import check_model_rate_limit
         with patch("app.db.session.SessionLocal", side_effect=Exception("DB connection error")):
-            is_limited, reason, remaining = check_model_rate_limit("gemini/gemini-1.5-flash")
-        assert is_limited is False
-        assert reason is None
+            with pytest.raises(Exception, match="DB connection error"):
+                check_model_rate_limit("gemini/gemini-1.5-flash")

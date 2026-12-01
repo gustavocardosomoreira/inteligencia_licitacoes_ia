@@ -5,6 +5,8 @@ import { CandidateCard } from './CandidateCard';
 import { AtaCard } from './AtaCard';
 import { CandidateSelectionPanel } from './CandidateSelectionPanel';
 import { PreviewPanel } from './PreviewPanel';
+import { useActivePolling, useTabActivity } from '../hooks/useActivePolling';
+import { runAsResourcePollingLeader } from '../services/crossTabPolling';
 
 function eventCandidateId(detail) {
   if (typeof detail === 'number' || typeof detail === 'string') return String(detail);
@@ -59,6 +61,7 @@ export function CandidateQueue({
   const [recentlyAddedOnly, setRecentlyAddedOnly] = useState(false);
   const [isToolbarHidden, setIsToolbarHidden] = useState(false);
   const [isBrowserViewEntering, setIsBrowserViewEntering] = useState(false);
+  const tabIsActive = useTabActivity();
   const listContainerRef = useRef(null);
   const toolbarRef = useRef(null);
   const highlightTimerRef = useRef(null);
@@ -209,28 +212,21 @@ export function CandidateQueue({
   }, [revealCandidate, searchBrowser]);
 
   useEffect(() => {
-    if (!workspaceId || document.hidden || hydrationLifecycle) return;
-    refreshHydrationLifecycle({ visible: true, refreshPage: false });
-  }, [workspaceId, hydrationLifecycle, refreshHydrationLifecycle]);
+    if (!workspaceId || !tabIsActive || document.hidden || hydrationLifecycle) return;
+    void runAsResourcePollingLeader(
+      `hydration-status:${workspaceId}`,
+      () => refreshHydrationLifecycle({ visible: true, refreshPage: false }),
+      { minIntervalMs: 8000 },
+    );
+  }, [workspaceId, hydrationLifecycle, refreshHydrationLifecycle, tabIsActive]);
 
-  useEffect(() => {
-    if (!workspaceId || hydrationLifecycle !== 'draining') return undefined;
-
-    const tick = () => {
-      if (document.hidden) return;
-      refreshHydrationLifecycle({ visible: true, refreshPage: true });
-    };
-    const handleVisibility = () => {
-      if (!document.hidden) tick();
-    };
-    tick();
-    const interval = window.setInterval(tick, 10000);
-    document.addEventListener('visibilitychange', handleVisibility);
-    return () => {
-      window.clearInterval(interval);
-      document.removeEventListener('visibilitychange', handleVisibility);
-    };
-  }, [workspaceId, hydrationLifecycle, refreshHydrationLifecycle]);
+  useActivePolling({
+    resourceKey: workspaceId ? `hydration-drain:${workspaceId}` : '',
+    enabled: Boolean(workspaceId && hydrationLifecycle === 'draining'),
+    intervalMs: 10000,
+    active: tabIsActive,
+    poll: () => refreshHydrationLifecycle({ visible: true, refreshPage: true }),
+  });
 
   const loadPage = (offset) => {
     if (!workspaceId) return;

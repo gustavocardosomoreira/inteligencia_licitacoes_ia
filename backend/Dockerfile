@@ -1,5 +1,10 @@
 FROM python:3.12-slim
 
+# Numeric libraries may otherwise create dozens of worker threads on import.
+ENV OPENBLAS_NUM_THREADS=1 \
+    OMP_NUM_THREADS=1 \
+    NUMEXPR_NUM_THREADS=1
+
 # Install system dependencies for PDF processing
 RUN apt-get update && apt-get install -y --no-install-recommends \
     poppler-utils \

@@ -13,13 +13,11 @@ from alembic import context
 from app.core.config import settings
 from app.db.database_url import sqlalchemy_database_url
 
-# Import Base and all models so Alembic can detect them
+# Import Base and register all models so Alembic can detect them.
 from app.db.models import Base
-import app.db.models  # noqa: F401
-import app.db.workspace_models  # noqa: F401
-import app.db.candidate_decision_models  # noqa: F401
-import app.db.price_evidence_models  # noqa: F401
-import app.investigation.persistence  # noqa: F401
+from app.db.model_registry import register_all_models
+
+register_all_models()
 
 # this is the Alembic Config object, which provides
 # access to the values within the .ini file in use.
@@ -66,6 +64,7 @@ def run_migrations_online() -> None:
         config.get_section(config.config_ini_section, {}),
         prefix="sqlalchemy.",
         poolclass=pool.NullPool,
+        **_connection_options(),
     )
 
     with connectable.connect() as connection:
@@ -76,6 +75,14 @@ def run_migrations_online() -> None:
 
         with context.begin_transaction():
             context.run_migrations()
+
+
+def _connection_options():
+    if not (settings.DATABASE_URL or '').startswith(('postgres://', 'postgresql')):
+        return {}
+    from app.db.connectivity import connect_postgres
+
+    return {'creator': lambda: connect_postgres(settings.DATABASE_URL, budget_seconds=20)}
 
 
 if context.is_offline_mode():

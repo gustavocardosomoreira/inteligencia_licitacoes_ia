@@ -106,6 +106,7 @@ def test_new_lease_owner_can_start_after_restart_and_old_lease_expiry(db_session
     db_session.get(WorkspaceTurn, old_turn).outcome_status = status
     db_session.commit()
 
+    # A quick restart must preserve the still-valid lease, including a live HITL wait.
     assert service.reconcile_orphaned_turns() == 0
     assert not core.acquire_conversation_lease(db_session, workspace.id, "new-owner", conversation.id)
     with pytest.raises(ValueError, match="turno ativo"):
