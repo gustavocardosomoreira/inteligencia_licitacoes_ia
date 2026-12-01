@@ -1,10 +1,30 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useSyncExternalStore } from 'react';
 
 const KEYBOARD_THRESHOLD_PX = 80;
 
 export function resolveMaestroUiVariant(search = '') {
   const params = new URLSearchParams(search);
-  return params.get('maestro-ui') === 'assistant' ? 'assistant' : 'current';
+  return params.get('maestro-ui') === 'assistant' || ['A', 'B'].includes(params.get('maestro-prototype')) ? 'assistant' : 'current';
+}
+
+const subscribeLocation = (notify) => {
+  window.addEventListener('popstate', notify);
+  return () => window.removeEventListener('popstate', notify);
+};
+const readSearch = () => window.location.search;
+
+// Presentation only: switching variants never remounts or copies the runtime.
+export function useMaestroPrototypeVariant() {
+  const search = useSyncExternalStore(subscribeLocation, readSearch, () => '');
+  const variant = new URLSearchParams(search).get('maestro-prototype');
+  return ['A', 'B'].includes(variant) ? variant : null;
+}
+
+export function selectMaestroPrototype(variant) {
+  const url = new URL(window.location.href);
+  url.searchParams.set('maestro-prototype', variant);
+  window.history.replaceState(null, '', url);
+  window.dispatchEvent(new PopStateEvent('popstate'));
 }
 
 export function measureVisualViewport(win, enabled = true) {

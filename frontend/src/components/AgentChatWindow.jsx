@@ -10,7 +10,7 @@ import ChatComposer from './ChatComposer';
 import { DesktopPanelResizeHandle } from './DesktopPanelResizeHandle';
 import { MobilePanelResizeHandle } from './MobilePanelResizeHandle';
 import { useDesktopPanelBounds } from './desktopPanelBounds';
-import { useMaestroUiVariant, useVisualViewportKeyboard } from '../hooks/useMaestroUiPresentation';
+import { useMaestroPrototypeVariant, useMaestroUiVariant, useVisualViewportKeyboard } from '../hooks/useMaestroUiPresentation';
 import {
   Loader2, Sparkles,
   X, Minimize2,
@@ -93,6 +93,7 @@ function AgentChatWindowBody({ adapter, displayMode, isOpen, onClose }) {
   const closeQuestionModal = useCallback(() => setIsQuestionModalOpen(false), []);
   const panelVisible = isOpen && !isMinimized && Boolean(currentWorkspace);
   const maestroUiVariant = useMaestroUiVariant();
+  const maestroPrototype = useMaestroPrototypeVariant();
   const { keyboardOpen, keyboardInset, visualHeight } = useVisualViewportKeyboard(isMobile && panelVisible);
   // A question is a native interrupt, not a tool result or a projected turn.
   const questionInterrupts = interrupts.filter(i => i.reason === 'ask_question');
@@ -294,6 +295,7 @@ function AgentChatWindowBody({ adapter, displayMode, isOpen, onClose }) {
         data-testid="active-chat-window"
         data-layout={isMobile ? 'mobile' : layoutMode}
         data-maestro-ui={maestroUiVariant}
+        data-maestro-prototype={maestroPrototype || undefined}
         data-keyboard-open={keyboardOpen ? 'true' : 'false'}
         ref={panelRef}
         onFocusCapture={(event) => {
