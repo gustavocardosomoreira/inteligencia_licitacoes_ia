@@ -1,8 +1,8 @@
-// Throwaway presentation for the A/B Maestro visual trial. No runtime ownership.
+// Presentation for the Maestro visual trial. No runtime ownership.
 import React, { createContext, useContext, useState } from 'react';
 import { Check, ChevronRight, ExternalLink, FileText, Loader2, Wrench } from 'lucide-react';
 
-export const MaestroActivityPresentation = createContext({ variant: null, target: null, showThinking: false });
+export const MaestroActivityPresentation = createContext({ variant: null, showThinking: false });
 
 const TOOL_LABELS = {
   ler_documento: 'Leitura de documento',

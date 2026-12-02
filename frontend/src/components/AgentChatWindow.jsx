@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { lazy, Suspense, useState, useEffect, useRef, useCallback } from 'react';
 import { useWorkspaceStore } from '../store/workspaceStore';
 import { MaestroWorkspaceRuntimes } from './MaestroWorkspaceRuntimes';
 import { ThreadPrimitive, useAuiState } from '@assistant-ui/react';
@@ -17,6 +17,8 @@ import {
   HelpCircle, Search
 } from 'lucide-react';
 import styles from './AgentChatWindow.module.css';
+
+const MaestroDefaultThread = lazy(() => import('./MaestroDefaultThread'));
 
 /**
  * Main AgentChatWindow component integrated with @assistant-ui/react and the Maestro AG-UI runtime.
@@ -94,6 +96,8 @@ function AgentChatWindowBody({ adapter, displayMode, isOpen, onClose }) {
   const panelVisible = isOpen && !isMinimized && Boolean(currentWorkspace);
   const maestroUiVariant = useMaestroUiVariant();
   const maestroPrototype = useMaestroPrototypeVariant();
+  const useDefaultThread = maestroPrototype === 'C';
+  const showInvestigation = Boolean(artifactInvestigationId || isInvestigationIndexOpen);
   const { keyboardOpen, keyboardInset, visualHeight } = useVisualViewportKeyboard(isMobile && panelVisible);
   // A question is a native interrupt, not a tool result or a projected turn.
   const questionInterrupts = interrupts.filter(i => i.reason === 'ask_question');
@@ -477,7 +481,7 @@ function AgentChatWindowBody({ adapter, displayMode, isOpen, onClose }) {
               <Search size={15} />
             </button>
 
-            {(isRunning || analysisStatus === 'checkpoint') && (
+            {!useDefaultThread && (isRunning || analysisStatus === 'checkpoint') && (
               <button
                 type="button"
                 data-testid="chat-stop"
@@ -515,25 +519,49 @@ function AgentChatWindowBody({ adapter, displayMode, isOpen, onClose }) {
           </div>
         </div>
 
-        <MaestroConversationSurface
-          workspaceId={currentWorkspace.id}
-          artifactInvestigationId={artifactInvestigationId}
-          onCloseArtifact={() => setArtifactInvestigationId(null)}
-          onOpenArtifact={setArtifactInvestigationId}
-          isInvestigationIndexOpen={isInvestigationIndexOpen}
-          onCloseInvestigations={() => setIsInvestigationIndexOpen(false)}
-          activeThreadId={activeThreadId}
-          isRunning={isRunning}
-          analysisStatus={analysisStatus}
-          onOpenCheckpoint={checkpointData ? () => setIsQuestionModalOpen(true) : undefined}
-        />
-
-        {/* Input Composer */}
-        <ChatComposer
-          handleSendMessage={handleSendMessage}
-          isRunning={isRunning}
-          keyboardOpen={keyboardOpen}
-        />
+        {useDefaultThread ? (
+          <Suspense fallback={<div role="status">Carregando conversa…</div>}>
+            <MaestroDefaultThread
+              isRunning={isRunning}
+              awaitingInput={analysisStatus === 'checkpoint'}
+              onSend={handleSendMessage}
+              onCancel={handleCancelTurn}
+              status={checkpointData && (
+                <button type="button" className="maestro-kit-checkpoint" onClick={() => setIsQuestionModalOpen(true)}>
+                  <HelpCircle size={14} /> Responder pergunta do Maestro
+                </button>
+              )}
+              view={showInvestigation ? (
+                <MaestroConversationSurface
+                  workspaceId={currentWorkspace.id}
+                  artifactInvestigationId={artifactInvestigationId}
+                  onCloseArtifact={() => setArtifactInvestigationId(null)}
+                  onOpenArtifact={setArtifactInvestigationId}
+                  isInvestigationIndexOpen={isInvestigationIndexOpen}
+                  onCloseInvestigations={() => setIsInvestigationIndexOpen(false)}
+                />
+              ) : null}
+            />
+          </Suspense>
+        ) : <>
+          <MaestroConversationSurface
+            workspaceId={currentWorkspace.id}
+            artifactInvestigationId={artifactInvestigationId}
+            onCloseArtifact={() => setArtifactInvestigationId(null)}
+            onOpenArtifact={setArtifactInvestigationId}
+            isInvestigationIndexOpen={isInvestigationIndexOpen}
+            onCloseInvestigations={() => setIsInvestigationIndexOpen(false)}
+            activeThreadId={activeThreadId}
+            isRunning={isRunning}
+            analysisStatus={analysisStatus}
+            onOpenCheckpoint={checkpointData ? () => setIsQuestionModalOpen(true) : undefined}
+          />
+          <ChatComposer
+            handleSendMessage={handleSendMessage}
+            isRunning={isRunning}
+            keyboardOpen={keyboardOpen}
+          />
+        </>}
         </ThreadPrimitive.Root>
       </div>
       )}

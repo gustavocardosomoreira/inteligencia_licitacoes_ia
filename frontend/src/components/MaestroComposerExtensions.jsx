@@ -12,7 +12,7 @@ const SKILLS = [
   { id: 'relatorio', command: '/relatorio', desc: 'Gera relatório da conversa' },
 ];
 
-const PLAIN_TEXT_FORMATTER = {
+export const PLAIN_TEXT_FORMATTER = {
   serialize: (item) => item.label,
   parse: (text) => [{ kind: 'text', text }],
 };

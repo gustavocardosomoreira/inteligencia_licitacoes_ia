@@ -537,6 +537,39 @@ describe('AgentChatWindow Component (Ticket 1 / Issue #77 Comprehensive QA Suite
     mockAdapterData.isRunning = previousRunning;
   });
 
+  it('uses the Default composer for canonical references and puts the sole stop button beside the draft', async () => {
+    const originalPath = window.location.href;
+    const previousRunning = mockAdapterData.isRunning;
+    window.history.replaceState(null, '', '?maestro-prototype=C');
+    try {
+      useWorkspaceStore.setState({ searchBrowserReferences: vi.fn().mockResolvedValue([
+        { candidate_id: 61, title: 'Edital 61/2026', reference: '@candidate-61' },
+      ]) });
+      const ui = render(<AgentChatWindow isOpen />);
+      fireEvent.click(screen.getByTestId('resting-chat-pill'));
+      const input = await screen.findByRole('textbox', { name: 'Mensagem ao Maestro' });
+      fireEvent.change(input, { target: { value: '@edit' } });
+      fireEvent.click(await screen.findByRole('option', { name: /Edital 61\/2026/ }));
+      fireEvent.change(input, { target: { value: 'Compare o edital' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Enviar mensagem ao Maestro' }));
+      expect(mockOnNewMessage).toHaveBeenCalledExactlyOnceWith({
+        text: '@candidate-61 Compare o edital', candidateIds: [61],
+      });
+
+      mockAdapterData.isRunning = true;
+      ui.rerender(<AgentChatWindow isOpen />);
+      const stop = screen.getByRole('button', { name: 'Interromper execução' });
+      expect(input.closest('form').contains(stop)).toBe(true);
+      expect(screen.queryByTestId('chat-stop')).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Enviar mensagem ao Maestro' })).toBeNull();
+      fireEvent.click(stop);
+      expect(mockAdapterData.cancelTurn).toHaveBeenCalledOnce();
+    } finally {
+      mockAdapterData.isRunning = previousRunning;
+      window.history.replaceState(null, '', originalPath);
+    }
+  });
+
   it('minimizes active window when Escape key is pressed', () => {
     render(<AgentChatWindow isOpen={true} />);
 
