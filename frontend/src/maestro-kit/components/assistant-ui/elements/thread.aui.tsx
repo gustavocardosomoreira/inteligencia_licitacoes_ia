@@ -251,7 +251,8 @@ const ThreadRoot: FC<{ isEmpty: boolean; autoFocus: boolean }> = ({
       }}
     >
       <ThreadPrimitive.Viewport
-        turnAnchor="top"
+        turnAnchor={ReplaceTranscript ? "bottom" : "top"}
+        scrollToBottomOnRunStart={ReplaceTranscript ? false : undefined}
         data-slot="aui_thread-viewport"
         className="relative flex flex-1 flex-col overflow-x-auto overflow-y-scroll scroll-smooth motion-reduce:scroll-auto"
       >
@@ -576,6 +577,7 @@ export const ThreadComposer: FC<{ autoFocus: boolean; controls?: ComposerControl
             unstable_focusOnScrollToBottom={controls ? false : undefined}
             unstable_focusOnThreadSwitched={controls ? false : undefined}
             aria-label={controls ? "Mensagem ao Maestro" : "Message input"}
+            data-testid={controls ? "chat-composer-input" : undefined}
           />
           {controls ? <MaestroComposerAction controls={controls} /> : <ComposerAction />}
         </div>
@@ -606,6 +608,7 @@ const MaestroComposerAction: FC<{ controls: ComposerControls }> = ({ controls })
         size="icon"
         className="aui-composer-send size-7 rounded-full"
         aria-label="Enviar mensagem ao Maestro"
+        data-testid="chat-send"
         disabled={!controls.canSend}
       >
         <ArrowUpIcon className="aui-composer-send-icon size-4" />

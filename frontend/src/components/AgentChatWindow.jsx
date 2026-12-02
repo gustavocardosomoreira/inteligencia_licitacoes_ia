@@ -95,7 +95,7 @@ function AgentChatWindowBody({ adapter, displayMode, isOpen, onClose }) {
   const closeQuestionModal = useCallback(() => setIsQuestionModalOpen(false), []);
   const panelVisible = isOpen && !isMinimized && Boolean(currentWorkspace);
   const maestroUiVariant = useMaestroUiVariant();
-  const maestroPrototype = useMaestroPrototypeVariant();
+  const maestroPrototype = useMaestroPrototypeVariant('C');
   const useDefaultThread = maestroPrototype === 'C';
   const showInvestigation = Boolean(artifactInvestigationId || isInvestigationIndexOpen);
   const { keyboardOpen, keyboardInset, visualHeight } = useVisualViewportKeyboard(isMobile && panelVisible);
@@ -298,7 +298,7 @@ function AgentChatWindowBody({ adapter, displayMode, isOpen, onClose }) {
         data-state={presentationState}
         data-testid="active-chat-window"
         data-layout={isMobile ? 'mobile' : layoutMode}
-        data-maestro-ui={maestroUiVariant}
+        data-maestro-ui={useDefaultThread ? 'assistant' : maestroUiVariant}
         data-maestro-prototype={maestroPrototype || undefined}
         data-keyboard-open={keyboardOpen ? 'true' : 'false'}
         ref={panelRef}
@@ -522,6 +522,7 @@ function AgentChatWindowBody({ adapter, displayMode, isOpen, onClose }) {
         {useDefaultThread ? (
           <Suspense fallback={<div role="status">Carregando conversa…</div>}>
             <MaestroDefaultThread
+              autoFocus={panelVisible && !isQuestionModalOpen}
               isRunning={isRunning}
               awaitingInput={analysisStatus === 'checkpoint'}
               onSend={handleSendMessage}

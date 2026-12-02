@@ -152,7 +152,7 @@ export default function MaestroVisualPrototype() {
               checkpointData={DEMO_CHECKPOINT} onClose={() => setQuestionOpen(false)}
               onAction={async () => { setQuestionOpen(false); setScenario('completed'); }} />
             <Suspense fallback={<div role="status">Carregando protótipo…</div>}>
-              <MaestroDefaultThread isRunning={scenario === 'running'} awaitingInput={scenario === 'question'}
+              <MaestroDefaultThread showPrototypeSwitcher isRunning={scenario === 'running'} awaitingInput={scenario === 'question'}
                 onSend={submitDemo} onCancel={cancel} searchReferences={searchDemoReferences} stock={stock}
                 status={scenario === 'question' && !questionOpen && (
                   <button type="button" className="maestro-kit-checkpoint" onClick={() => setQuestionOpen(true)}>

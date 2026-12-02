@@ -107,7 +107,9 @@ describe('Maestro native AG-UI bridge', () => {
     render(<AgentChatWindow />);
     fireEvent.click(screen.getByTestId('resting-chat-pill'));
     await waitFor(() => expect(http.fetch.mock.calls.some(([url]) => String(url).includes('/agui/history'))).toBe(true));
-    fireEvent.change(screen.getByTestId('chat-composer-input'), { target: { value: 'Ask me' } });
+    const composer = await screen.findByTestId('chat-composer-input', {}, { timeout: 10000 });
+    expect(screen.getByTestId('active-chat-window').dataset.maestroPrototype).toBe('C');
+    fireEvent.change(composer, { target: { value: 'Ask me' } });
     await waitFor(() => expect(screen.getByTestId('chat-send').disabled).toBe(false));
     fireEvent.click(screen.getByTestId('chat-send'));
     await waitFor(() => expect(http.runs).toHaveLength(1));
@@ -123,7 +125,7 @@ describe('Maestro native AG-UI bridge', () => {
     expect(http.runs[1].body.messages.filter(m => m.role === 'user').map(m => m.content)).toEqual(['Ask me']);
     await act(async () => http.runs[1].finish());
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-  });
+  }, 15000);
 
   it('initializes a real conversation before sending from a new thread', async () => {
     const http = transport();
