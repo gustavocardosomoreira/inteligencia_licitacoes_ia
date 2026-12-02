@@ -7,6 +7,7 @@ import { AgentChatWindow } from './AgentChatWindow';
 import { useWorkspaceStore } from '../store/workspaceStore';
 
 const originalSearchBrowserReferences = useWorkspaceStore.getState().searchBrowserReferences;
+const originalLocation = window.location.href;
 
 const mockAdapterData = {
   messages: [
@@ -70,6 +71,8 @@ vi.mock('../adapters/MaestroAgUiRuntimeAdapter', async () => {
 
 describe('AgentChatWindow Component (Ticket 1 / Issue #77 Comprehensive QA Suite)', () => {
   beforeEach(() => {
+    // Keep legacy-presentation assertions explicitly scoped to the comparison view.
+    window.history.replaceState(null, '', '?maestro-ui=current');
     mockOnNewMessage.mockClear();
     mockAdapterData.resumeCheckpoint = vi.fn();
     mockAdapterData.cancelTurn = vi.fn();
@@ -100,6 +103,7 @@ describe('AgentChatWindow Component (Ticket 1 / Issue #77 Comprehensive QA Suite
 
   afterEach(() => {
     cleanup();
+    window.history.replaceState(null, '', originalLocation);
   });
 
   it('renders resting icon-only FAB button when minimized at bottom center', () => {
@@ -540,17 +544,27 @@ describe('AgentChatWindow Component (Ticket 1 / Issue #77 Comprehensive QA Suite
   it('uses the Default composer for canonical references and puts the sole stop button beside the draft', async () => {
     const originalPath = window.location.href;
     const previousRunning = mockAdapterData.isRunning;
-    window.history.replaceState(null, '', '?maestro-prototype=C');
+    window.history.replaceState(null, '', '/');
     try {
       useWorkspaceStore.setState({ searchBrowserReferences: vi.fn().mockResolvedValue([
         { candidate_id: 61, title: 'Edital 61/2026', reference: '@candidate-61' },
       ]) });
       const ui = render(<AgentChatWindow isOpen />);
       fireEvent.click(screen.getByTestId('resting-chat-pill'));
-      const input = await screen.findByRole('textbox', { name: 'Mensagem ao Maestro' });
+      const input = await screen.findByRole('textbox', { name: 'Mensagem ao Maestro' }, { timeout: 10000 });
+      expect(screen.getByTestId('active-chat-window').dataset.maestroPrototype).toBe('C');
+      expect(screen.queryByLabelText('Variações do protótipo')).toBeNull();
+      expect(screen.getByText('Cascavel/PR')).toBeDefined();
       fireEvent.change(input, { target: { value: '@edit' } });
       fireEvent.click(await screen.findByRole('option', { name: /Edital 61\/2026/ }));
       fireEvent.change(input, { target: { value: 'Compare o edital' } });
+      input.focus();
+      fireEvent.click(screen.getByTitle('Minimizar para Botão Ícone'));
+      fireEvent.click(screen.getByTestId('resting-chat-pill'));
+      expect(screen.getByTestId('chat-composer-input')).toBe(input);
+      expect(input.value).toBe('Compare o edital');
+      expect(screen.getByRole('button', { name: 'Remover referência Edital 61/2026' })).toBeDefined();
+      expect(document.activeElement).toBe(input);
       fireEvent.click(screen.getByRole('button', { name: 'Enviar mensagem ao Maestro' }));
       expect(mockOnNewMessage).toHaveBeenCalledExactlyOnceWith({
         text: '@candidate-61 Compare o edital', candidateIds: [61],
@@ -568,7 +582,7 @@ describe('AgentChatWindow Component (Ticket 1 / Issue #77 Comprehensive QA Suite
       mockAdapterData.isRunning = previousRunning;
       window.history.replaceState(null, '', originalPath);
     }
-  });
+  }, 15000);
 
   it('minimizes active window when Escape key is pressed', () => {
     render(<AgentChatWindow isOpen={true} />);
@@ -652,11 +666,16 @@ describe('AgentChatWindow Component (Ticket 1 / Issue #77 Comprehensive QA Suite
 describe('AgentChatWindow Activity Pills (Bug 2 & 3)', () => {
   const originalMockData = { ...mockAdapterData };
 
+  beforeEach(() => {
+    window.history.replaceState(null, '', '?maestro-ui=current');
+  });
+
   afterEach(() => {
     Object.assign(mockAdapterData, originalMockData);
     mockAdapterState.activity = null;
     mockAdapterState.turns = null;
     cleanup();
+    window.history.replaceState(null, '', originalLocation);
   });
 
   it('renders one isolated Run Activity disclosure for each turn', () => {

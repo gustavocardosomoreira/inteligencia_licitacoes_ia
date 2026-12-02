@@ -15,12 +15,13 @@ const subscribeLocation = (notify) => {
 const readSearch = () => window.location.search;
 
 // Presentation only: switching variants never remounts or copies the runtime.
-export function useMaestroPrototypeVariant() {
+export function useMaestroPrototypeVariant(defaultVariant = null) {
   const search = useSyncExternalStore(subscribeLocation, readSearch, () => '');
   const params = new URLSearchParams(search);
   const variant = params.get('maestro-prototype');
   if (MAESTRO_PROTOTYPE_VARIANTS.includes(variant)) return variant;
-  return params.get('maestro-demo') === '1' ? 'C' : null;
+  if (params.get('maestro-demo') === '1') return 'C';
+  return params.get('maestro-ui') === 'current' ? null : defaultVariant;
 }
 
 export function selectMaestroPrototype(variant) {

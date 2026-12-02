@@ -84,9 +84,9 @@ function ComposerWithTriggers({ autoFocus }) {
         {selectedReferences.map(reference => <button key={reference.candidateId} type="button"
           className="text-muted-foreground hover:bg-accent flex max-w-full items-center gap-1.5 rounded-md border px-2 py-1 text-xs"
           onClick={() => removeReference(reference.candidateId)}
-          aria-label={`Remover referência ${reference.title}`}>
+          aria-label={`Remover referência ${reference.ataPncpId ? `Ata ${reference.ataNumero || reference.ataPncpId} · ${reference.title}` : reference.title}`}>
           <FileText className="size-3 shrink-0" />
-          <span className="truncate">{reference.ataNumero ? `Ata ${reference.ataNumero}` : reference.title}</span>
+          <span className="truncate">{reference.ataPncpId ? `Ata ${reference.ataNumero || reference.ataPncpId} · ${reference.title}` : reference.title}</span>
           <span aria-hidden="true">×</span>
         </button>)}
       </div>
@@ -117,7 +117,7 @@ const MAESTRO_COMPONENTS = { AssistantContent: ActivityContent, BeforeComposer, 
 
 export default function MaestroDefaultThread({
   isRunning, awaitingInput = false, onSend, onCancel, status, view,
-  searchReferences, stock = false,
+  searchReferences, stock = false, autoFocus = false, showPrototypeSwitcher = false,
 }) {
   const storeSearch = useWorkspaceStore(s => s.searchBrowserReferences);
   const workspaceId = useWorkspaceStore(s => s.currentWorkspace?.id);
@@ -130,12 +130,12 @@ export default function MaestroDefaultThread({
         <Presentation.Provider value={{ isRunning, awaitingInput, onSend, onCancel, status, view,
           workspaceId, conversationId, searchReferences: searchReferences ?? storeSearch }}>
           <MaestroActivityPresentation.Provider value={{ variant: 'C', showThinking, TaskCard, RunActivityComponent: RunActivity }}>
-            <Thread autoFocus={false} components={stock ? undefined : MAESTRO_COMPONENTS} />
+            <Thread autoFocus={autoFocus} components={stock ? undefined : MAESTRO_COMPONENTS} />
           </MaestroActivityPresentation.Provider>
         </Presentation.Provider>
       </TooltipProvider>
       <div ref={setTooltipContainer} />
-      <MaestroPrototypeSwitcher />
+      {showPrototypeSwitcher && <MaestroPrototypeSwitcher />}
     </div>
   );
 }

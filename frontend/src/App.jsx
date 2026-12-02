@@ -1,4 +1,4 @@
-import React, { lazy, Suspense } from 'react';
+import React from 'react';
 import { useWorkspaceStore } from './store/workspaceStore';
 import { HomePage } from './pages/HomePage';
 import { WorkspacePage } from './pages/WorkspacePage';
@@ -8,8 +8,6 @@ import { AppStatusNotice } from './components/AppStatusNotice';
 import { LayoutGrid, FolderGit2, Settings, Sparkles } from 'lucide-react';
 import './appTransitions.css';
 import './styles/workspace-frame.css';
-
-const MaestroVisualPrototype = lazy(() => import('./components/MaestroVisualPrototype'));
 
 class ErrorBoundary extends React.Component {
   constructor(props) {
@@ -57,10 +55,6 @@ export default function App() {
   const workspaceAppearance = useWorkspaceStore((state) => state.workspaceBrowserAppearance);
   const isWorkspace = activeTab === 'workspace';
   const workspaceTitle = currentWorkspace?.nome || currentWorkspace?.descricao_necessidade || 'Workspace';
-
-  if (new URLSearchParams(window.location.search).get('maestro-demo') === '1') {
-    return <Suspense fallback={<div role="status">Carregando protótipo…</div>}><MaestroVisualPrototype /></Suspense>;
-  }
 
   return (
     <div data-page={activeTab} className={`app-container ${isWorkspace ? `workspace-app view-${workspaceAppearance === 'normal' ? 'normal' : 'clean'}` : ''}`}>
