@@ -1,0 +1,153 @@
+/* Default tokens from assistant-ui's docs theme. Only the C surface uses them. */
+@import "tailwindcss/theme.css" layer(maestro-theme);
+@import "tw-animate-css";
+@import "tw-shimmer";
+
+@source "./components";
+@source "../components/MaestroDefaultThread.jsx";
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-destructive: var(--destructive);
+  --color-code-surface: var(--code-surface);
+  --font-sans: "Public Sans Variable", sans-serif;
+  --font-mono: "JetBrains Mono Variable", monospace;
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 10px;
+  --radius-xl: 12px;
+  --radius-document: 6px;
+}
+
+@scope (.maestro-kit) {
+  @tailwind utilities source(none);
+}
+
+.maestro-kit,
+.maestro-panel[data-maestro-ui][data-maestro-prototype='C'] {
+  --tint: 106;
+  --background: oklch(0.992 0.002 var(--tint));
+  --foreground: oklch(0.145 0.006 var(--tint));
+  --primary: oklch(0.205 0.006 var(--tint));
+  --primary-foreground: oklch(0.985 0.003 var(--tint));
+  --muted: oklch(0.97 0.004 var(--tint));
+  --muted-foreground: oklch(0.556 0.007 var(--tint));
+  --accent: var(--muted);
+  --accent-foreground: var(--primary);
+  --popover: var(--background);
+  --popover-foreground: var(--foreground);
+  --secondary: var(--muted);
+  --secondary-foreground: var(--primary);
+  --card: var(--background);
+  --card-foreground: var(--foreground);
+  --input: oklch(0.922 0.005 var(--tint));
+  --border: oklch(0.145 0.006 var(--tint) / 10%);
+  --ring: oklch(0.708 0.006 var(--tint));
+  --destructive: oklch(0.577 0.245 27.325);
+  --code-surface: color-mix(in oklab, var(--foreground) 2.5%, var(--background));
+  --color-muted: var(--muted);
+  --maestro-panel-fg: var(--foreground);
+  --maestro-panel-bg: var(--background);
+  --maestro-header-bg: var(--background);
+  --maestro-muted-fg: var(--muted-foreground);
+  --maestro-divider: var(--border);
+  --maestro-control-border: var(--border);
+  --maestro-control-accent: var(--foreground);
+  --maestro-brand-icon-bg: var(--muted);
+  --maestro-send-bg: var(--primary);
+  --maestro-send-fg: var(--primary-foreground);
+  --maestro-soft-surface: var(--muted);
+  --maestro-link: var(--foreground);
+  --maestro-live-accent: var(--color-blue-500);
+  font: 14px/1.5 "Public Sans Variable", sans-serif;
+  color: var(--foreground);
+  background: var(--background);
+}
+
+.maestro-kit-thread {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  --maestro-research-background: var(--background);
+  --maestro-research-card: var(--card);
+  --maestro-research-border: var(--border);
+  --maestro-research-foreground: var(--foreground);
+  --maestro-research-muted: var(--muted);
+  --maestro-research-muted-text: var(--muted-foreground);
+  --maestro-research-error: var(--destructive);
+  --maestro-research-notice: var(--foreground);
+}
+
+/* Preflight for the registry elements, scoped to the prototype. */
+@scope (.maestro-kit) {
+  :where(*, *::before, *::after) { border: 0 solid var(--border); }
+  :where(button, input, optgroup, select, textarea) {
+    font: inherit;
+    letter-spacing: inherit;
+    color: inherit;
+    background-color: transparent;
+    border-radius: 0;
+  }
+  :where(img, svg, video, canvas) { display: block; }
+  :where(ol, ul, menu) { list-style: none; }
+  :where(code, kbd, samp, pre) { font-family: "JetBrains Mono Variable", monospace; }
+  :where(a) { color: inherit; }
+  :where([hidden]:not([hidden="until-found"])) { display: none; }
+}
+
+.maestro-kit-thread .aui-thread-root { flex: 1; min-height: 0; }
+.maestro-kit-thread .aui-composer-trigger-popover {
+  max-block-size: min(16rem, 32dvh);
+  max-inline-size: 100%;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.maestro-kit-thread .maestro-kit-run { margin-block: 0 0.625rem; }
+.maestro-kit-thread .maestro-tool-details { background: var(--code-surface); border-color: var(--border); }
+.maestro-kit-thread .aui-md a:not(.citation-badge) { text-decoration: underline; text-underline-offset: 2px; }
+.maestro-kit-thread :where(.maestro-run-trigger, .maestro-document-link, summary):focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+.maestro-kit-thread .maestro-kit-checkpoint {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  align-self: flex-start;
+  border: 1px solid var(--border);
+  padding: 0.4rem 0.65rem;
+  border-radius: 8px;
+  font-size: 0.875rem;
+}
+.maestro-kit-thread .maestro-kit-checkpoint:hover { background: var(--muted); }
+.maestro-panel[data-maestro-prototype='C'] .maestro-question-dialog {
+  border-color: var(--border);
+  border-radius: 12px;
+  background: var(--background);
+  color: var(--foreground);
+}
+.maestro-panel[data-maestro-prototype='C'] .maestro-decision-option,
+.maestro-panel[data-maestro-prototype='C'] .maestro-decision-custom {
+  border-color: var(--border);
+  color: var(--foreground);
+}
+.maestro-panel[data-maestro-prototype='C'] .maestro-decision-option:has(input:checked) {
+  background: var(--muted);
+  border-color: var(--ring);
+}
+.maestro-panel[data-maestro-prototype='C'] .maestro-decision-option input { accent-color: var(--primary); }
