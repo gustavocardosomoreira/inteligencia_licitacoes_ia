@@ -1,8 +1,8 @@
 // Presentation for the Maestro visual trial. No runtime ownership.
-import React, { createContext, useContext, useState } from 'react';
+import React, { createContext, useState } from 'react';
 import { Check, ChevronRight, ExternalLink, FileText, Loader2, Wrench } from 'lucide-react';
 
-export const MaestroActivityPresentation = createContext({ variant: null, showThinking: false });
+export const MaestroActivityPresentation = createContext({ variant: null });
 
 const TOOL_LABELS = {
   ler_documento: 'Leitura de documento',
@@ -63,11 +63,6 @@ export function PrototypeToolDisclosure({ part, children, testId = 'run-tool-cal
   );
 }
 
-export function PrototypeReasoning({ children }) {
-  const { showThinking } = useContext(MaestroActivityPresentation);
-  if (!showThinking) return null;
-  return <details className="maestro-thought-disclosure">
-    <summary><ChevronRight size={13} className="maestro-disclosure-chevron" /> Pensamentos</summary>
-    <div className="maestro-thought-text">{children}</div>
-  </details>;
+export function PrototypeThinking() {
+  return <div className="maestro-thought-text" data-testid="run-thinking">Pensando…</div>;
 }
