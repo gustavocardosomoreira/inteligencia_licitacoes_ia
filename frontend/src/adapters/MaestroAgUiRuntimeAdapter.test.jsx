@@ -127,6 +127,59 @@ describe('Maestro native AG-UI bridge', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   }, 15000);
 
+  it('shows structural thinking between live speech frames, hides CoT, and keeps only the final speech after settlement', async () => {
+    const http = transport();
+    vi.stubGlobal('fetch', http.fetch);
+    render(<AgentChatWindow />);
+    fireEvent.click(screen.getByTestId('resting-chat-pill'));
+    const composer = await screen.findByTestId('chat-composer-input', {}, { timeout: 10000 });
+    fireEvent.change(composer, { target: { value: 'Teste de visibilidade' } });
+    fireEvent.click(screen.getByTestId('chat-send'));
+    await waitFor(() => expect(http.runs).toHaveLength(1));
+
+    await act(async () => {
+      const run = http.runs[0];
+      run.emit({ type: 'TEXT_MESSAGE_START', messageId: 'speech-a', role: 'assistant' });
+      run.emit({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'speech-a', delta: 'Primeira fala do turno.' });
+      run.emit({ type: 'TEXT_MESSAGE_END', messageId: 'speech-a' });
+      run.emit({ type: 'REASONING_MESSAGE_START', messageId: 'reasoning-a', role: 'reasoning' });
+      run.emit({ type: 'REASONING_MESSAGE_CONTENT', messageId: 'reasoning-a', delta: 'COT SECRETO A' });
+    });
+
+    expect(await screen.findByText('Primeira fala do turno.')).toBeDefined();
+    expect(screen.getAllByText('Pensando…').length).toBeGreaterThan(0);
+    expect(screen.queryByText(/COT SECRETO/)).toBeNull();
+
+    await act(async () => {
+      const run = http.runs[0];
+      run.emit({ type: 'REASONING_MESSAGE_END', messageId: 'reasoning-a' });
+      run.emit({ type: 'TEXT_MESSAGE_START', messageId: 'speech-b', role: 'assistant' });
+      run.emit({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'speech-b', delta: 'Segunda fala do turno.' });
+      run.emit({ type: 'TEXT_MESSAGE_END', messageId: 'speech-b' });
+      run.emit({ type: 'REASONING_MESSAGE_START', messageId: 'reasoning-b', role: 'reasoning' });
+      run.emit({ type: 'REASONING_MESSAGE_CONTENT', messageId: 'reasoning-b', delta: 'COT SECRETO B' });
+    });
+
+    expect(await screen.findByText('Segunda fala do turno.')).toBeDefined();
+    expect(screen.queryByText(/COT SECRETO/)).toBeNull();
+    expect(document.querySelectorAll('[data-slot="run-activity"]').length).toBeGreaterThanOrEqual(1);
+
+    await act(async () => {
+      const run = http.runs[0];
+      run.emit({ type: 'REASONING_MESSAGE_END', messageId: 'reasoning-b' });
+      run.emit({ type: 'TEXT_MESSAGE_START', messageId: 'speech-final', role: 'assistant' });
+      run.emit({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'speech-final', delta: 'Resposta final preservada.' });
+      run.emit({ type: 'TEXT_MESSAGE_END', messageId: 'speech-final' });
+      run.finish();
+    });
+
+    await waitFor(() => expect(screen.getByText('Resposta final preservada.')).toBeDefined());
+    await waitFor(() => expect(screen.queryByText('Primeira fala do turno.')).toBeNull());
+    expect(screen.queryByText('Segunda fala do turno.')).toBeNull();
+    expect(screen.queryByText(/COT SECRETO/)).toBeNull();
+    expect(document.querySelector('[data-slot="run-activity"]')).toBeNull();
+  }, 15000);
+
   it('initializes a real conversation before sending from a new thread', async () => {
     const http = transport();
     vi.stubGlobal('fetch', http.fetch);

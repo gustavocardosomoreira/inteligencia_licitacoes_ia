@@ -8,7 +8,6 @@ import { API_BASE } from '../config/api';
 
 function useConversationRuntime({ apiBase, workspaceId, controls }) {
   const conversationId = useAuiState(s => s.threadListItem.remoteId);
-  const showThinking = useWorkspaceStore(s => s.showThinking);
   const [loadedId, setLoadedId] = useState(null);
   const base = `${apiBase}/workspace/${workspaceId}/conversations/${encodeURIComponent(conversationId || '')}/agui`;
   const transport = useMemo(() => {
@@ -56,7 +55,9 @@ function useConversationRuntime({ apiBase, workspaceId, controls }) {
   const runtime = useAgUiRuntime({
     agent: transport.agent,
     adapters: { history },
-    showThinking,
+    // Keep reasoning boundaries in the runtime so the UI can render structural
+    // "Pensando…" activity markers. The Maestro presentation never renders CoT text.
+    showThinking: true,
     unstable_enableMessageQueue: true,
     isSendDisabled: !conversationId || loadedId !== conversationId,
     onError(error) {
