@@ -1,5 +1,4 @@
 import React, { useContext, useEffect, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
 import {
   ActionBarPrimitive,
   ChainOfThoughtByIndicesProvider,
@@ -16,19 +15,19 @@ import remarkGfm from 'remark-gfm';
 import ReactMarkdown, { defaultUrlTransform } from 'react-markdown';
 import CitationBadge from './CitationBadge';
 import { useWorkspaceStore } from '../store/workspaceStore';
-import { selectMaestroPrototype, useMaestroPrototypeVariant } from '../hooks/useMaestroUiPresentation';
+import { MAESTRO_PROTOTYPE_VARIANTS, selectMaestroPrototype, useMaestroPrototypeVariant } from '../hooks/useMaestroUiPresentation';
 import { activityToolLabel, MaestroActivityPresentation, PrototypeReasoning, PrototypeToolDisclosure } from './MaestroActivityPrototype';
 import './MaestroConversation.css';
 import './MaestroActivityPrototype.css';
 
-function citationLinks(text) {
+export function citationLinks(text) {
   return text.replace(/\[([^\]]+)\](?!\()/g, (match, label) => (
     /(\.pdf|ata|termo|art|p\.|edital|candidato|doc|lei|decreto)/i.test(label) || label.length < 40
       ? `[${label}](citation://${encodeURIComponent(label)})` : match
   ));
 }
 
-const MARKDOWN_COMPONENTS = {
+export const MAESTRO_CITATION_RENDERER = {
   a: ({ node: _node, href, children, ...props }) => {
     if (href?.startsWith('citation://')) {
       return <CitationBadge citation={decodeURIComponent(href.slice(11))} onClick={(citation) => {
@@ -38,6 +37,9 @@ const MARKDOWN_COMPONENTS = {
     }
     return <a href={href} target="_blank" rel="noopener noreferrer" {...props}>{children}</a>;
   },
+};
+const MARKDOWN_COMPONENTS = {
+  ...MAESTRO_CITATION_RENDERER,
   table: ({ node: _node, ...props }) => (
     <div className="maestro-markdown-table" role="region" aria-label="Tabela da resposta" tabIndex={0}>
       <table {...props} />
@@ -142,9 +144,20 @@ function NativeSubagentContent({ message }) {
 }
 
 function NativeSubagentCard({ message }) {
+  const { TaskCard } = useContext(MaestroActivityPresentation);
   const [expanded, setExpanded] = useState(false);
   const metadata = subagentMetadata(message);
   const name = metadata.name || 'Subagente';
+  if (TaskCard) {
+    const status = message.status?.type;
+    const state = status === 'incomplete'
+      ? (['cancelled', 'canceled'].includes(message.status.reason) ? 'cancelled' : 'failed')
+      : { running: 'working', in_progress: 'working', 'requires-action': 'waiting', complete: 'done' }[status] || 'waiting';
+    return <TaskCard label={name} state={state} data-testid="native-subagent" data-subagent-id={message.id}>
+      {metadata.description && <p>{metadata.description}</p>}
+      <NativeSubagentContent message={message} />
+    </TaskCard>;
+  }
   return (
     <section className="maestro-native-subagent" data-testid="native-subagent" data-subagent-id={message?.id}>
       <div className="maestro-native-subagent-header">
@@ -190,23 +203,38 @@ function ToolCallPart({ part }) {
   );
 }
 
-function RunActivityBody({ children, label }) {
+function useRunActivityDisclosure() {
   const aui = useAui();
   const collapsed = useAuiState((s) => s.chainOfThought.collapsed);
-  const { variant, target } = useContext(MaestroActivityPresentation);
+  const { variant } = useContext(MaestroActivityPresentation);
+  const messageId = useAuiState((s) => s.message.id);
   const running = useAuiState(s => ['running', 'in_progress'].includes(s.message.status?.type));
   const wasRunning = useRef(running);
+  const initializedMessage = useRef(null);
   useEffect(() => {
-    if (variant && wasRunning.current && !running) aui.chainOfThought.setCollapsed(true);
+    if (variant && initializedMessage.current !== messageId) {
+      initializedMessage.current = messageId;
+      aui.chainOfThought.setCollapsed(true);
+    }
+    if (variant && wasRunning.current !== running) aui.chainOfThought.setCollapsed(true);
     wasRunning.current = running;
-  }, [aui, running, variant]);
-  if (collapsed) return null;
-  const body = <div className="maestro-run-body">{children}</div>;
-  return variant === 'B' && target ? createPortal(<section className="maestro-sidebar-run"><h3>{label}</h3>{body}</section>, target) : body;
+  }, [aui, messageId, running, variant]);
+  return { open: !collapsed, onOpenChange: open => aui.chainOfThought.setCollapsed(!open) };
+}
+
+function RunActivityBody({ children }) {
+  const { open } = useRunActivityDisclosure();
+  return open ? <div className="maestro-run-body">{children}</div> : null;
+}
+
+function RegistryRunActivity({ Component, status, label, kind, children }) {
+  const disclosure = useRunActivityDisclosure();
+  return <Component {...disclosure} status={status} statusLabel={label} className="maestro-kit-run"
+    entries={[{ id: 'grouped-parts', kind, label: '', content: children }]} />;
 }
 
 function RunActivity({ part, children, message }) {
-  const { variant, showThinking } = useContext(MaestroActivityPresentation);
+  const { variant, showThinking, RunActivityComponent } = useContext(MaestroActivityPresentation);
   const indices = part.indices;
   const tools = indices.map(i => message.content[i]).filter(p => p.type === 'tool-call');
   if (variant && !tools.length && !showThinking) return null;
@@ -223,6 +251,16 @@ function RunActivity({ part, children, message }) {
       : message.status?.type === 'requires-action' || outcome === 'awaiting_input' ? 'Aguardando sua decisão'
         : running ? (tools.length ? `${activityToolLabel(tools.at(-1))}…` : 'Pensando…')
           : tools.length ? `${tools.length} ferramenta${tools.length === 1 ? '' : 's'} utilizada${tools.length === 1 ? '' : 's'}` : 'Pensamentos';
+  if (RunActivityComponent) {
+    const status = failed ? 'error'
+      : ['stopped', 'cancelled'].includes(outcome) ? 'cancelled'
+        : outcome === 'awaiting_input' || message.status?.type === 'requires-action' ? 'requires-action'
+          : running ? 'running' : 'complete';
+    return <ChainOfThoughtByIndicesProvider startIndex={indices[0]} endIndex={indices.at(-1)}>
+      <RegistryRunActivity Component={RunActivityComponent} status={status} label={label}
+        kind={tools.length ? 'tool' : 'commentary'}>{children}</RegistryRunActivity>
+    </ChainOfThoughtByIndicesProvider>;
+  }
   return (
     <ChainOfThoughtByIndicesProvider startIndex={indices[0]} endIndex={indices.at(-1)}>
       <ChainOfThoughtPrimitive.Root className={`maestro-run-activity${failed ? ' is-error' : ''}`}
@@ -233,13 +271,13 @@ function RunActivity({ part, children, message }) {
           <span>{label}</span>
           <ChevronDown size={14} className="maestro-run-chevron" aria-hidden="true" />
         </ChainOfThoughtPrimitive.AccordionTrigger>
-        <RunActivityBody label={label}>{children}</RunActivityBody>
+        <RunActivityBody>{children}</RunActivityBody>
       </ChainOfThoughtPrimitive.Root>
     </ChainOfThoughtByIndicesProvider>
   );
 }
 
-function ActivityParts({ message }) {
+export function ActivityParts({ message, Text = MarkdownText }) {
   const { variant } = useContext(MaestroActivityPresentation);
   return (
     <MessagePrimitive.GroupedParts groupBy={ACTIVITY_GROUPING} indicator="never">
@@ -262,7 +300,9 @@ function ActivityParts({ message }) {
           case 'tool-call':
             return part.toolUI ?? <ToolCallPart part={part} />;
           case 'text':
-            return <MarkdownText />;
+            return <Text />;
+          case 'data':
+            return part.dataRendererUI ?? null;
           case 'indicator':
             return null;
           default:
@@ -300,45 +340,46 @@ function ConversationMessage() {
 }
 const MESSAGE_COMPONENTS = { Message: ConversationMessage };
 
-export function MaestroConversation({
-  children,
-}) {
+export function MaestroPrototypeSwitcher() {
   const variant = useMaestroPrototypeVariant();
   const showThinking = useWorkspaceStore(s => s.showThinking);
   const setShowThinking = useWorkspaceStore(s => s.setShowThinking);
-  const [activityTarget, setActivityTarget] = useState(null);
   useEffect(() => {
     if (!variant) return;
     const switchVariant = event => {
       if (!['ArrowLeft', 'ArrowRight'].includes(event.key) || event.target.closest('input, textarea, [contenteditable]')) return;
       event.preventDefault();
-      selectMaestroPrototype(variant === 'A' ? 'B' : 'A');
+      const next = MAESTRO_PROTOTYPE_VARIANTS.find(option => option !== variant);
+      selectMaestroPrototype(next);
     };
     window.addEventListener('keydown', switchVariant);
     return () => window.removeEventListener('keydown', switchVariant);
   }, [variant]);
+  if (!variant) return null;
+  return <div className="maestro-prototype-switcher" aria-label="Variações do protótipo">
+    <span>Visual</span>
+    <button type="button" title="C · Default do assistant-ui" aria-pressed={variant === 'C'} onClick={() => selectMaestroPrototype('C')}>C · Default</button>
+    <button type="button" title="D · Identidade visual do Maestro" aria-pressed={variant === 'D'} onClick={() => selectMaestroPrototype('D')}>D · Maestro</button>
+    <label><input type="checkbox" checked={showThinking} onChange={e => setShowThinking(e.target.checked)} /> Pensamentos</label>
+  </div>;
+}
+
+export function MaestroConversation({ children }) {
+  const variant = useMaestroPrototypeVariant();
+  const showThinking = useWorkspaceStore(s => s.showThinking);
   return (
-    <MaestroActivityPresentation.Provider value={{ variant, target: activityTarget, showThinking }}>
-    <div className="maestro-transcript" data-prototype-variant={variant || undefined}>
+    <MaestroActivityPresentation.Provider value={{ variant, showThinking }}>
+    <div className="maestro-transcript">
         <ThreadPrimitive.Viewport className="maestro-message-feed" role="log" aria-label="Mensagens do Maestro"
           aria-live="polite" scrollToBottomOnRunStart={false}>
           <ThreadPrimitive.Messages components={MESSAGE_COMPONENTS} />
           {children}
         </ThreadPrimitive.Viewport>
-        {variant === 'B' && <aside className="maestro-activity-sidebar" aria-label="Painel de atividade">
-          <header><span>Atividade</span><span className="maestro-activity-sidebar-hint">Detalhes das atividades abertas na conversa</span></header>
-          <div ref={setActivityTarget} className="maestro-activity-sidebar-content" />
-        </aside>}
         <ThreadPrimitive.ScrollToBottom className="maestro-scroll-latest" behavior="instant" aria-label="Ir para a última mensagem">
           <ArrowDown size={15} /> Última mensagem
         </ThreadPrimitive.ScrollToBottom>
     </div>
-    {variant && <div className="maestro-prototype-switcher" aria-label="Variações do protótipo">
-      <span>Protótipo</span>
-      <button type="button" aria-pressed={variant === 'A'} onClick={() => selectMaestroPrototype('A')}>A · Conversa</button>
-      <button type="button" aria-pressed={variant === 'B'} onClick={() => selectMaestroPrototype('B')}>B · Painel</button>
-      <label><input type="checkbox" checked={showThinking} onChange={e => setShowThinking(e.target.checked)} /> Pensamentos</label>
-    </div>}
+    <MaestroPrototypeSwitcher />
     </MaestroActivityPresentation.Provider>
   );
 }

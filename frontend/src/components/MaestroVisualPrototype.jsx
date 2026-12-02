@@ -1,12 +1,14 @@
-import React, { useMemo, useState } from 'react';
+import React, { lazy, Suspense, useMemo, useRef, useState } from 'react';
 import { AssistantRuntimeProvider, useExternalStoreRuntime } from '@assistant-ui/react';
 import { Bot, FileText, ListFilter } from 'lucide-react';
 import { MaestroConversation } from './MaestroConversation';
 import ChatComposer from './ChatComposer';
+import { MaestroCheckpointDialog } from './MaestroCheckpointDialog';
 import { useMaestroPrototypeVariant } from '../hooks/useMaestroUiPresentation';
 import styles from './AgentChatWindow.module.css';
 import './MaestroVisualPrototype.css';
 
+const MaestroDefaultThread = lazy(() => import('./MaestroDefaultThread'));
 // Visual-only fixtures: every procurement record and document is illustrative.
 const text = (value) => ({ type: 'text', text: value });
 const reasoning = (value) => ({ type: 'reasoning', text: value });
@@ -65,6 +67,12 @@ const SCENARIOS = {
     tool('pdf-tool', 'ler_documento', PDF_ARGS, 'Falha simulada: não foi possível extrair o texto do PDF.', { isError: true }),
     text('Não consegui ler o PDF nesta simulação. A embalagem de 500 folhas permanece **não confirmada**.'),
   ], 'failed'),
+  cancelled: assistant('pdf-result', [
+    tool('pdf-tool', 'ler_documento', PDF_ARGS, 'Leitura interrompida nesta demonstração.'),
+  ], 'cancelled'),
+  question: assistant('pdf-result', [
+    text('Preciso confirmar o recorte da pesquisa antes de continuar.'),
+  ], 'awaiting_input'),
 };
 const RECORDS = [
   ['01', 'Papel sulfite A4 · resma', 'Em análise'],
@@ -74,22 +82,49 @@ const RECORDS = [
   ['05', 'Papel para impressão', 'A conferir'],
   ['06', 'Aquisição de material de consumo', 'Em análise'],
 ];
-const LABELS = { running: 'Em execução', completed: 'Concluído', failed: 'Erro' };
+const LABELS = { running: 'Em execução', completed: 'Concluído', question: 'Pergunta', failed: 'Erro' };
+const REFERENCE_HISTORY = [
+  user('style-question', 'Can the chat match our brand?'),
+  assistant('style-answer', [text('Yes. Switch the theme above: this reply, your message and the composer all change color, and no component was edited. Each theme is a few CSS variables, shown below the thread.')]),
+];
+const DEMO_CHECKPOINT = {
+  checkpoint_id: 'visual-example',
+  interrupts: [{ id: 'visual-question', metadata: { questions: [
+    { question: 'Qual unidade devemos comparar?', options: [{ id: 'resma', text: 'Resma de 500 folhas' }, { id: 'caixa', text: 'Caixa fechada' }] },
+    { question: 'Quais fontes devemos considerar?', is_multi_select: true, options: [{ id: 'atas', text: 'Atas' }, { id: 'contratos', text: 'Contratos' }] },
+  ] } }],
+};
 const convertMessage = (message) => message;
 const noSend = async () => {};
+const searchDemoReferences = async (query) => RECORDS.filter(([, title]) =>
+  title.toLocaleLowerCase('pt-BR').includes(query.toLocaleLowerCase('pt-BR'))
+).map(([id, title]) => ({ id: Number(id), title }));
+
 export default function MaestroVisualPrototype() {
-  const variant = useMaestroPrototypeVariant() ?? 'A';
+  const variant = useMaestroPrototypeVariant() ?? 'C';
+  const useDefaultThread = variant === 'C';
+  const stock = useDefaultThread && new URLSearchParams(window.location.search).get('maestro-reference') === '1';
   const [scenario, setScenario] = useState('completed');
-  const messages = useMemo(() => [...HISTORY, SCENARIOS[scenario]], [scenario]);
+  const [sent, setSent] = useState([]);
+  const [questionOpen, setQuestionOpen] = useState(false);
+  const demoId = useRef(0);
+  const messages = useMemo(() => stock ? REFERENCE_HISTORY : [...HISTORY, SCENARIOS[scenario], ...sent],
+    [scenario, sent, stock]);
+  const cancel = () => { setQuestionOpen(false); setScenario('cancelled'); };
+  const submitDemo = async content => {
+    const id = ++demoId.current;
+    const message = typeof content === 'string' ? content : content.text;
+    setSent(previous => [...previous, user(`demo-user-${id}`, message)]);
+  };
   const runtime = useExternalStoreRuntime({
-    messages, convertMessage, isRunning: scenario === 'running', onNew: noSend,
+    messages, convertMessage, isRunning: !stock && scenario === 'running', onNew: noSend, onCancel: cancel,
   });
 
   return (
     <main className="maestro-demo">
       <header className="maestro-demo-top">
         <span>Inteligência de licitações</span>
-        <span>Ambiente demonstrativo · somente leitura</span>
+        <span>Ambiente demonstrativo · dados ilustrativos</span>
       </header>
       <section className="maestro-demo-workspace" aria-label="Workspace demonstrativo">
         <div className="maestro-demo-breadcrumb">Pesquisas / Pesquisa de preços</div>
@@ -110,17 +145,32 @@ export default function MaestroVisualPrototype() {
           data-maestro-ui="assistant" data-maestro-prototype={variant} aria-label="Maestro">
           <header className="maestro-demo-panel-header">
             <div className="maestro-demo-brand"><Bot size={23} /><div><strong>Maestro</strong><small>Assistente de pesquisa de preços</small></div></div>
-            <span className="maestro-demo-badge">Exemplo visual</span>
+            <span className="maestro-demo-badge">{useDefaultThread ? 'Default · assistant-ui' : 'Maestro'}</span>
           </header>
-          <MaestroConversation />
-          <div className="maestro-demo-composer-note">Composer demonstrativo · envio sem inferência</div>
-          <ChatComposer isRunning={scenario === 'running'} handleSendMessage={noSend} />
+          {useDefaultThread ? <>
+            <MaestroCheckpointDialog key={scenario} isOpen={questionOpen && scenario === 'question'}
+              checkpointData={DEMO_CHECKPOINT} onClose={() => setQuestionOpen(false)}
+              onAction={async () => { setQuestionOpen(false); setScenario('completed'); }} />
+            <Suspense fallback={<div role="status">Carregando protótipo…</div>}>
+              <MaestroDefaultThread isRunning={scenario === 'running'} awaitingInput={scenario === 'question'}
+                onSend={submitDemo} onCancel={cancel} searchReferences={searchDemoReferences} stock={stock}
+                status={scenario === 'question' && !questionOpen && (
+                  <button type="button" className="maestro-kit-checkpoint" onClick={() => setQuestionOpen(true)}>
+                    Responder pergunta do Maestro
+                  </button>
+                )} />
+            </Suspense>
+          </> : <>
+            <MaestroConversation />
+            <div className="maestro-demo-composer-note">Composer demonstrativo · envio sem inferência</div>
+            <ChatComposer isRunning={scenario === 'running'} handleSendMessage={noSend} />
+          </>}
           <footer className="maestro-demo-controls" aria-label="Estados do protótipo">
-            <span>Protótipo {variant}</span>
-            <div>{Object.entries(LABELS).map(([key, label]) => (
+            <span>{stock ? 'Referência oficial' : `Protótipo ${variant}`}</span>
+            {!stock && <div>{Object.entries(LABELS).filter(([key]) => useDefaultThread || key !== 'question').map(([key, label]) => (
               <button key={key} type="button" aria-pressed={scenario === key}
-                data-state={key} onClick={() => setScenario(key)}>{label}</button>
-            ))}</div>
+                data-state={key} onClick={() => { setScenario(key); setQuestionOpen(key === 'question'); }}>{label}</button>
+            ))}</div>}
           </footer>
           {scenario === 'failed' && <div className="maestro-demo-error" role="alert">Falha simulada na leitura do documento.</div>}
         </section>
