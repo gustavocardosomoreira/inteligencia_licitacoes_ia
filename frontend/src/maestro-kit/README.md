@@ -1,4 +1,4 @@
-# Assistant-ui Default prototype
+# Assistant-ui Default conversation
 
 The conversation uses the assistant-ui [Thread registry item](https://r.assistant-ui.com/thread.json)
 and the light tokens used by the [official Styling sample](https://www.assistant-ui.com/docs/guides/styling).
@@ -12,6 +12,7 @@ layout, composer shell and Markdown styles come from the registry. The question 
 retains its current form because choices, free text and skipped questions all map to the
 existing interrupt responses.
 
-The workspace opts into C with `?maestro-prototype=C`. The fixture at
+The workspace uses C by default. The existing comparison view is available through
+`?maestro-ui=current`. The fixture at
 `?maestro-demo=1&maestro-prototype=C` exercises the visual controls without a server or provider.
 Add `&maestro-reference=1` to show the unextended Thread with the Styling sample's two messages.
