@@ -188,7 +188,6 @@ describe('ConfigPage visual refresh', () => {
 
   beforeEach(() => {
     useWorkspaceStore.setState({
-      showThinking: false,
       defaultChatLayout: 'floating',
       workspaceBrowserAppearance: 'clean',
       workspaceDetailPlacement: 'below',
@@ -207,8 +206,7 @@ describe('ConfigPage visual refresh', () => {
 
     expect(await screen.findByRole('heading', { name: 'Configurações' })).toBeDefined();
     expect(screen.getByRole('heading', { name: 'Agente' })).toBeDefined();
-    expect(screen.getByText('Exibir raciocínio')).toBeDefined();
-    expect(screen.getByText('Quando ativado, mostra o raciocínio enviado pelo modelo enquanto ele gera a resposta.')).toBeDefined();
+    expect(screen.queryByText('Exibir raciocínio')).toBeNull();
     expect(screen.getByRole('group', { name: 'Abertura do chat' })).toBeDefined();
     expect(screen.getByText('RouterLLM')).toBeDefined();
     expect(await screen.findByText('OpenAI principal')).toBeDefined();
@@ -222,9 +220,6 @@ describe('ConfigPage visual refresh', () => {
     installFetchMock();
     render(<ConfigPage />);
     await screen.findByText('RouterLLM');
-
-    fireEvent.click(screen.getByRole('button', { name: 'Ativar exibição de raciocínio' }));
-    expect(useWorkspaceStore.getState().showThinking).toBe(true);
 
     fireEvent.click(screen.getByRole('radio', { name: 'Painel lateral' }));
     expect(useWorkspaceStore.getState().defaultChatLayout).toBe('drawer');
@@ -460,7 +455,8 @@ describe('ConfigPage visual refresh', () => {
     render(<ConfigPage />);
 
     expect(await screen.findByText('Não foi possível carregar o RouterLLM.')).toBeDefined();
-    expect(screen.getByText('Exibir raciocínio')).toBeDefined();
+    expect(screen.queryByText('Exibir raciocínio')).toBeNull();
+    expect(screen.getByRole('group', { name: 'Abertura do chat' })).toBeDefined();
     expect(screen.getByRole('button', { name: 'Tentar novamente' })).toBeDefined();
   });
 });

@@ -1466,15 +1466,7 @@ export const useWorkspaceStore = create((set, get) => ({
     }
   },
 
-  // ── Preferências do Usuário (Chat & Raciocínio) ──────────────────────────
-  showThinking: (() => {
-    try {
-      return localStorage.getItem('maestro_show_thinking') === 'true';
-    } catch {
-      return false;
-    }
-  })(),
-
+  // ── Preferências do Usuário (Chat) ──────────────────────────────────────
   defaultChatLayout: (() => {
     try {
       return localStorage.getItem('maestro_default_chat_layout') || 'floating';
@@ -1494,13 +1486,6 @@ export const useWorkspaceStore = create((set, get) => ({
     ['below', 'side'],
     'below',
   ),
-
-  setShowThinking: (show) => {
-    try {
-      localStorage.setItem('maestro_show_thinking', String(show));
-    } catch {}
-    set({ showThinking: show });
-  },
 
   setDefaultChatLayout: (layout) => {
     try {

@@ -16,7 +16,7 @@ import ReactMarkdown, { defaultUrlTransform } from 'react-markdown';
 import CitationBadge from './CitationBadge';
 import { useWorkspaceStore } from '../store/workspaceStore';
 import { MAESTRO_PROTOTYPE_VARIANTS, selectMaestroPrototype, useMaestroPrototypeVariant } from '../hooks/useMaestroUiPresentation';
-import { activityToolLabel, MaestroActivityPresentation, PrototypeReasoning, PrototypeToolDisclosure } from './MaestroActivityPrototype';
+import { activityToolLabel, MaestroActivityPresentation, PrototypeThinking, PrototypeToolDisclosure } from './MaestroActivityPrototype';
 import './MaestroConversation.css';
 import './MaestroActivityPrototype.css';
 
@@ -125,7 +125,7 @@ function NativeSubagentContent({ message }) {
       {(message?.content || []).map((part, index) => {
         const key = part.id || part.toolCallId || `${part.type}-${index}`;
         if (part.type === 'reasoning') {
-          return variant ? <PrototypeReasoning key={key}><NativeMarkdown text={part.text} /></PrototypeReasoning>
+          return variant ? <PrototypeThinking key={key} />
             : <div key={key} className="maestro-run-reasoning"><NativeMarkdown text={part.text} /></div>;
         }
         if (part.type === 'tool-call') {
@@ -234,12 +234,15 @@ function RegistryRunActivity({ Component, status, label, kind, children }) {
 }
 
 function RunActivity({ part, children, message }) {
-  const { variant, showThinking, RunActivityComponent } = useContext(MaestroActivityPresentation);
+  const { variant, RunActivityComponent } = useContext(MaestroActivityPresentation);
   const indices = part.indices;
   const tools = indices.map(i => message.content[i]).filter(p => p.type === 'tool-call');
-  if (variant && !tools.length && !showThinking) return null;
   const outcome = message.metadata?.custom?.run_outcome;
-  const running = message.status?.type === 'running' || message.status?.type === 'in_progress';
+  const messageRunning = message.status?.type === 'running' || message.status?.type === 'in_progress';
+  const hasLaterPart = message.content.slice(indices.at(-1) + 1).some(item => (
+    item.type === 'tool-call' || item.type === 'reasoning' || (item.type === 'text' && item.text?.trim())
+  ));
+  const running = messageRunning && !hasLaterPart;
   const failed = outcome === 'failed' || (message.status?.type === 'incomplete' && message.status.reason === 'error');
   const legacyLabel = failed ? 'Execução com erro'
     : ['stopped', 'cancelled'].includes(outcome) ? 'Execução interrompida'
@@ -250,7 +253,7 @@ function RunActivity({ part, children, message }) {
     : ['stopped', 'cancelled'].includes(outcome) ? 'Execução interrompida'
       : message.status?.type === 'requires-action' || outcome === 'awaiting_input' ? 'Aguardando sua decisão'
         : running ? (tools.length ? `${activityToolLabel(tools.at(-1))}…` : 'Pensando…')
-          : tools.length ? `${tools.length} ferramenta${tools.length === 1 ? '' : 's'} utilizada${tools.length === 1 ? '' : 's'}` : 'Pensamentos';
+          : tools.length ? `${tools.length} ferramenta${tools.length === 1 ? '' : 's'} utilizada${tools.length === 1 ? '' : 's'}` : 'Pensou';
   if (RunActivityComponent) {
     const status = failed ? 'error'
       : ['stopped', 'cancelled'].includes(outcome) ? 'cancelled'
@@ -277,8 +280,13 @@ function RunActivity({ part, children, message }) {
   );
 }
 
-export function ActivityParts({ message, Text = MarkdownText }) {
+export function ActivityParts({ message, Text = MarkdownText, live: liveOverride }) {
   const { variant } = useContext(MaestroActivityPresentation);
+  const live = liveOverride ?? ['running', 'in_progress', 'requires-action'].includes(message.status?.type);
+  if (variant && !live) {
+    const finalText = message.content.findLast(part => part.type === 'text' && part.text?.trim());
+    return finalText ? <NativeMarkdown text={finalText.text} /> : null;
+  }
   return (
     <MessagePrimitive.GroupedParts groupBy={ACTIVITY_GROUPING} indicator="never">
       {({ part, children }) => {
@@ -286,7 +294,7 @@ export function ActivityParts({ message, Text = MarkdownText }) {
           case 'group-run-activity':
             return <RunActivity part={part} message={message}>{children}</RunActivity>;
           case 'group-reasoning':
-            return variant ? <PrototypeReasoning>{children}</PrototypeReasoning>
+            return variant ? <PrototypeThinking />
               : <div className="maestro-run-reasoning-group">{children}</div>;
           case 'group-tools':
             return (
@@ -296,7 +304,7 @@ export function ActivityParts({ message, Text = MarkdownText }) {
               </div>
             );
           case 'reasoning':
-            return <ReasoningPart part={part} />;
+            return variant ? null : <ReasoningPart part={part} />;
           case 'tool-call':
             return part.toolUI ?? <ToolCallPart part={part} />;
           case 'text':
@@ -315,10 +323,11 @@ export function ActivityParts({ message, Text = MarkdownText }) {
 
 function ConversationMessage() {
   const message = useAuiState((s) => s.message);
-  const { variant, showThinking } = useContext(MaestroActivityPresentation);
+  const { variant } = useContext(MaestroActivityPresentation);
   const isUser = message.role === 'user';
+  const live = ['running', 'in_progress', 'requires-action'].includes(message.status?.type);
   const hasVisibleParts = message.content.some((part) => (
-    (part.type === 'reasoning' && (!variant || showThinking)) || part.type === 'tool-call' || (part.type === 'text' && part.text.trim())
+    (part.type === 'reasoning' && (!variant || live)) || (part.type === 'tool-call' && (!variant || live)) || (part.type === 'text' && part.text.trim())
   ));
   if (!isUser && !hasVisibleParts) return null;
   return (
@@ -342,8 +351,6 @@ const MESSAGE_COMPONENTS = { Message: ConversationMessage };
 
 export function MaestroPrototypeSwitcher() {
   const variant = useMaestroPrototypeVariant();
-  const showThinking = useWorkspaceStore(s => s.showThinking);
-  const setShowThinking = useWorkspaceStore(s => s.setShowThinking);
   useEffect(() => {
     if (!variant) return;
     const switchVariant = event => {
@@ -360,15 +367,13 @@ export function MaestroPrototypeSwitcher() {
     <span>Visual</span>
     <button type="button" title="C · Default do assistant-ui" aria-pressed={variant === 'C'} onClick={() => selectMaestroPrototype('C')}>C · Default</button>
     <button type="button" title="D · Identidade visual do Maestro" aria-pressed={variant === 'D'} onClick={() => selectMaestroPrototype('D')}>D · Maestro</button>
-    <label><input type="checkbox" checked={showThinking} onChange={e => setShowThinking(e.target.checked)} /> Pensamentos</label>
   </div>;
 }
 
 export function MaestroConversation({ children }) {
   const variant = useMaestroPrototypeVariant();
-  const showThinking = useWorkspaceStore(s => s.showThinking);
   return (
-    <MaestroActivityPresentation.Provider value={{ variant, showThinking }}>
+    <MaestroActivityPresentation.Provider value={{ variant }}>
     <div className="maestro-transcript">
         <ThreadPrimitive.Viewport className="maestro-message-feed" role="log" aria-label="Mensagens do Maestro"
           aria-live="polite" scrollToBottomOnRunStart={false}>

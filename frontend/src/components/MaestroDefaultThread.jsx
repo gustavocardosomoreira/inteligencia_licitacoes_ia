@@ -2,7 +2,7 @@ import React, { createContext, useContext, useRef, useState } from 'react';
 import { ComposerPrimitive, QueueItemPrimitive, unstable_useTriggerPopoverRootContext, useAui, useAuiState } from '@assistant-ui/react';
 import { FileText, Plus } from 'lucide-react';
 import { defaultUrlTransform } from 'react-markdown';
-import { Thread, ThreadComposer } from '@/components/assistant-ui/elements/thread.aui';
+import { AssistantMessage as DefaultAssistantMessage, Thread, ThreadComposer } from '@/components/assistant-ui/elements/thread.aui';
 import { MarkdownText } from '@/components/assistant-ui/elements/markdown-text';
 import { ComposerTriggerPopover } from '@/components/assistant-ui/elements/composer-trigger-popover.aui';
 import { TaskCard } from '@/components/assistant-ui/elements/task-card';
@@ -24,9 +24,36 @@ function CitedMarkdown() {
     urlTransform={url => url.startsWith('citation://') ? url : defaultUrlTransform(url)} />;
 }
 
+function useMaestroTurnPresentation() {
+  const index = useAuiState(s => s.message.index);
+  const messages = useAuiState(s => s.thread.messages);
+  const threadRunning = useAuiState(s => s.thread.isRunning);
+  const previousUserIndex = messages.findLastIndex((entry, candidateIndex) => candidateIndex < index && entry.role === 'user');
+  const nextUserOffset = messages.slice(index + 1).findIndex(entry => entry.role === 'user');
+  const nextUserIndex = nextUserOffset < 0 ? messages.length : index + 1 + nextUserOffset;
+  const turnStart = previousUserIndex + 1;
+  const turnMessages = messages.slice(turnStart, nextUserIndex);
+  const lastAssistantOffset = turnMessages.findLastIndex(entry => entry.role === 'assistant');
+  const lastTextAssistantOffset = turnMessages.findLastIndex(entry => (
+    entry.role === 'assistant' && entry.content?.some(part => part.type === 'text' && part.text?.trim())
+  ));
+  const settledVisibleIndex = turnStart + (lastTextAssistantOffset >= 0 ? lastTextAssistantOffset : lastAssistantOffset);
+  const turnLive = nextUserIndex === messages.length && (
+    threadRunning || turnMessages.some(entry => entry.role === 'assistant'
+      && ['running', 'in_progress', 'requires-action'].includes(entry.status?.type))
+  );
+  return { turnLive, visible: turnLive || index === settledVisibleIndex };
+}
+
 function ActivityContent() {
   const message = useAuiState(s => s.message);
-  return <ActivityParts message={message} Text={CitedMarkdown} />;
+  const { turnLive } = useMaestroTurnPresentation();
+  return <ActivityParts message={message} Text={CitedMarkdown} live={turnLive} />;
+}
+
+function MaestroAssistantMessage() {
+  const { visible } = useMaestroTurnPresentation();
+  return visible ? <DefaultAssistantMessage /> : null;
 }
 
 function BeforeComposer() {
@@ -113,7 +140,13 @@ function ComposerWithTriggers({ autoFocus }) {
   </div>;
 }
 
-const MAESTRO_COMPONENTS = { AssistantContent: ActivityContent, BeforeComposer, Composer, ReplaceTranscript };
+const MAESTRO_COMPONENTS = {
+  AssistantMessage: MaestroAssistantMessage,
+  AssistantContent: ActivityContent,
+  BeforeComposer,
+  Composer,
+  ReplaceTranscript,
+};
 
 export default function MaestroDefaultThread({
   isRunning, awaitingInput = false, onSend, onCancel, status, view,
@@ -122,14 +155,13 @@ export default function MaestroDefaultThread({
   const storeSearch = useWorkspaceStore(s => s.searchBrowserReferences);
   const workspaceId = useWorkspaceStore(s => s.currentWorkspace?.id);
   const conversationId = useWorkspaceStore(s => s.activeThreadId);
-  const showThinking = useWorkspaceStore(s => s.showThinking);
   const [tooltipContainer, setTooltipContainer] = useState(null);
   return (
     <div className="maestro-kit maestro-kit-thread">
       <TooltipProvider delayDuration={250} container={tooltipContainer}>
         <Presentation.Provider value={{ isRunning, awaitingInput, onSend, onCancel, status, view,
           workspaceId, conversationId, searchReferences: searchReferences ?? storeSearch }}>
-          <MaestroActivityPresentation.Provider value={{ variant: 'C', showThinking, TaskCard, RunActivityComponent: RunActivity }}>
+          <MaestroActivityPresentation.Provider value={{ variant: 'C', TaskCard, RunActivityComponent: RunActivity }}>
             <Thread autoFocus={autoFocus} components={stock ? undefined : MAESTRO_COMPONENTS} />
           </MaestroActivityPresentation.Provider>
         </Presentation.Provider>

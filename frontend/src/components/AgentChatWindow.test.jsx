@@ -37,6 +37,7 @@ const mockOnNewMessage = vi.fn();
 const mockAdapterState = {
   activity: null,
   turns: null,
+  rawMessages: false,
 };
 // Legacy presentation fixtures retained for comparison until composed parity.
 vi.mock('../adapters/MaestroAgUiRuntimeAdapter', async () => {
@@ -46,12 +47,9 @@ vi.mock('../adapters/MaestroAgUiRuntimeAdapter', async () => {
     useMaestroAgUiRuntimeAdapter: () => {
       const activity = mockAdapterState.activity ?? mockAdapterData.activity;
       const turns = mockAdapterState.turns ?? mockAdapterData.turns;
-      const projectedMessages = actual.projectAssistantRuntimeMessages(
-        mockAdapterData.messages,
-        activity,
-        turns,
-        useWorkspaceStore.getState().showThinking === true,
-      );
+      const projectedMessages = mockAdapterState.rawMessages
+        ? mockAdapterData.messages
+        : actual.projectAssistantRuntimeMessages(mockAdapterData.messages, activity, turns, true);
       const runtime = useExternalStoreRuntime({
         messages: projectedMessages,
         convertMessage: actual.toAssistantUIMessage,
@@ -83,6 +81,7 @@ describe('AgentChatWindow Component (Ticket 1 / Issue #77 Comprehensive QA Suite
     mockAdapterData.loadMoreActivity.mockClear();
     mockAdapterState.activity = null;
     mockAdapterState.turns = null;
+    mockAdapterState.rawMessages = false;
     window.innerWidth = 1024;
     window.localStorage.clear();
     useWorkspaceStore.setState({
@@ -580,6 +579,56 @@ describe('AgentChatWindow Component (Ticket 1 / Issue #77 Comprehensive QA Suite
       expect(mockAdapterData.cancelTurn).toHaveBeenCalledOnce();
     } finally {
       mockAdapterData.isRunning = previousRunning;
+      window.history.replaceState(null, '', originalPath);
+    }
+  }, 15000);
+
+  it('collapses all settled assistant frames in one turn to its final speech', async () => {
+    const originalPath = window.location.href;
+    const previous = {
+      messages: mockAdapterData.messages,
+      activity: mockAdapterData.activity,
+      turns: mockAdapterData.turns,
+      isRunning: mockAdapterData.isRunning,
+    };
+    window.history.replaceState(null, '', '/');
+    mockAdapterState.rawMessages = true;
+    Object.assign(mockAdapterData, {
+      messages: [
+        { id: 'user-settled', role: 'user', content: 'Analise.' },
+        {
+          id: 'settled-turn-intermediate',
+          role: 'assistant',
+          status: { type: 'complete' },
+          content: [
+            { type: 'text', text: 'Fala intermediária que deve recolher.' },
+            { type: 'reasoning', id: 'reasoning-settled', text: 'COT PERSISTIDO QUE NÃO PODE APARECER' },
+            { type: 'tool-call', toolCallId: 'tool-settled', toolName: 'listar_candidatos', args: {}, result: 'Concluída.' },
+          ],
+        },
+        {
+          id: 'settled-turn-final',
+          role: 'assistant',
+          status: { type: 'complete' },
+          content: [{ type: 'text', text: 'Resposta final preservada.' }],
+        },
+      ],
+      activity: [],
+      turns: [],
+      isRunning: false,
+    });
+    try {
+      render(<AgentChatWindow isOpen />);
+      fireEvent.click(screen.getByTestId('resting-chat-pill'));
+      await screen.findByRole('textbox', { name: 'Mensagem ao Maestro' }, { timeout: 10000 });
+
+      expect(screen.getByText('Resposta final preservada.')).toBeDefined();
+      expect(screen.queryByText('Fala intermediária que deve recolher.')).toBeNull();
+      expect(screen.queryByText(/COT PERSISTIDO/)).toBeNull();
+      expect(screen.queryByTestId('run-activity')).toBeNull();
+      expect(screen.queryByTestId('run-tool-call')).toBeNull();
+    } finally {
+      Object.assign(mockAdapterData, previous);
       window.history.replaceState(null, '', originalPath);
     }
   }, 15000);
