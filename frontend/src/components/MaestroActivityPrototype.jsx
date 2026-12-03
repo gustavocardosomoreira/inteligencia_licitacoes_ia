@@ -1,5 +1,6 @@
 // Presentation for the Maestro visual trial. No runtime ownership.
 import React, { createContext } from 'react';
+import { useAuiState } from '@assistant-ui/react';
 import { Check, ExternalLink, FileText, Loader2, Wrench } from 'lucide-react';
 
 export const MaestroActivityPresentation = createContext({ variant: null });
@@ -79,7 +80,9 @@ function documentLink(part) {
 
 export function PrototypeToolDisclosure({ part, children, testId = 'run-tool-call' }) {
   const failed = part.isError === true || part.status?.type === 'incomplete';
-  const running = part.isPreliminary === true || part.status?.type === 'running';
+  const threadRunning = useAuiState(state => state.thread.isRunning);
+  const running = !failed && (part.isPreliminary === true || part.status?.type === 'running'
+    || (threadRunning && part.result === undefined));
   const source = documentLink(part);
   const target = activityToolTarget(part);
   const StatusIcon = running ? Loader2 : failed ? Wrench : Check;
@@ -89,7 +92,7 @@ export function PrototypeToolDisclosure({ part, children, testId = 'run-tool-cal
         <StatusIcon size={14} className={running ? 'maestro-activity-spin' : undefined} aria-hidden="true" />
         <span className="maestro-tool-label">{activityToolLabel(part)}</span>
         {target && <span className="maestro-tool-target">· {target}</span>}
-        <small>{running ? 'Em andamento' : failed ? 'Falhou' : 'Concluída'}</small>
+        <small>{running ? 'Em andamento' : failed ? 'Falhou' : part.result === undefined ? 'Encerrada' : 'Concluída'}</small>
       </div>
       {source && <a className="maestro-document-link" href={source.url} target="_blank" rel="noopener noreferrer">
         <FileText size={16} /> <span>{source.name}</span> <ExternalLink size={12} />
