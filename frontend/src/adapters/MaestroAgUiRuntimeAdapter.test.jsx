@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React from 'react';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useAgUiInterrupts } from '@assistant-ui/react-ag-ui';
 import { MaestroWorkspaceRuntimes } from '../components/MaestroWorkspaceRuntimes';
@@ -127,7 +127,7 @@ describe('Maestro native AG-UI bridge', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   }, 15000);
 
-  it('shows structural thinking between live speech frames, hides CoT, and keeps only the final speech after settlement', async () => {
+  it('shows structural thinking live, hides CoT, and keeps settled activity behind a persistent disclosure', async () => {
     let releaseHistory;
     const http = transport({ beforeHistory: new Promise(resolve => { releaseHistory = resolve; }) });
     vi.stubGlobal('fetch', http.fetch);
@@ -181,7 +181,13 @@ describe('Maestro native AG-UI bridge', () => {
     await waitFor(() => expect(screen.queryByText('Primeira fala do turno.')).toBeNull());
     expect(screen.queryByText('Segunda fala do turno.')).toBeNull();
     expect(screen.queryByText(/COT SECRETO/)).toBeNull();
-    expect(document.querySelector('[data-slot="run-activity"]')).toBeNull();
+    const activity = document.querySelector('[data-slot="run-activity"]');
+    expect(activity).toBeDefined();
+    const trigger = within(activity).getByRole('button', { name: /Trabalhou por/ });
+    fireEvent.click(trigger);
+    expect(await screen.findByText('Primeira fala do turno.')).toBeDefined();
+    expect(screen.getByText('Segunda fala do turno.')).toBeDefined();
+    expect(screen.queryByText(/COT SECRETO/)).toBeNull();
   }, 15000);
 
   it('initializes a real conversation before sending from a new thread', async () => {
