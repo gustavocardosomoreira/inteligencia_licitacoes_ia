@@ -2102,6 +2102,19 @@ class MaestroAgentService:
             "do workspace."
         )
         system_parts.append(
+            "\n\n# COMUNICAÇÃO PÚBLICA DURANTE A EXECUÇÃO\n"
+            "Comentários públicos de progresso são opcionais. Não narre chamadas rotineiras "
+            "de ferramenta, a escolha do próximo item, a repetição do pedido do usuário nem "
+            "próximos passos óbvios. Comente apenas quando houver mudança material de estratégia, "
+            "limitação relevante, decisão operacional importante que precise de contexto ou "
+            "progresso que não esteja evidente pelas próprias ferramentas. Quando um comentário "
+            "for necessário, use no máximo 1–2 frases curtas. Não crie uma cadência artificial "
+            "comentário -> ferramenta -> comentário -> ferramenta. Depois da última ferramenta, "
+            "vá diretamente para a resposta final. Não emita transições terminais como 'agora vou "
+            "consolidar', 'vou preparar a resposta' ou equivalentes. O início da resposta final "
+            "deve trazer a própria resposta, resultado ou conclusão útil."
+        )
+        system_parts.append(
             "\n\n# REPLAY HITL NO MESMO TURNO\n"
             "O runtime reutiliza a resposta aceita quando uma chamada `ask_question` "
             "semanticamente equivalente se repete no mesmo turno. "

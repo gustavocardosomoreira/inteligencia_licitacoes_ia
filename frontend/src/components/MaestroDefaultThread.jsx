@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useRef, useState } from 'react';
+import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
 import { ComposerPrimitive, QueueItemPrimitive, ThreadPrimitive, createThreadRowsSelector, unstable_useTriggerPopoverRootContext, useAui, useAuiState } from '@assistant-ui/react';
 import { FileText, Plus } from 'lucide-react';
 import { defaultUrlTransform } from 'react-markdown';
@@ -11,8 +11,8 @@ import { TooltipIconButton } from '@/components/assistant-ui/elements/tooltip-ic
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { useWorkspaceStore } from '../store/workspaceStore';
 import { PLAIN_TEXT_FORMATTER, useMaestroComposerExtensions } from './MaestroComposerExtensions';
-import { MaestroActivityPresentation, PrototypeThinking } from './MaestroActivityPrototype';
-import { ActivityParts, citationLinks, MAESTRO_CITATION_RENDERER, MaestroPrototypeSwitcher, ToolCallPart } from './MaestroConversation';
+import { activityToolSummary, MaestroActivityPresentation } from './MaestroActivityPrototype';
+import { citationLinks, MAESTRO_CITATION_RENDERER, MaestroPrototypeSwitcher, ToolCallPart } from './MaestroConversation';
 import '@fontsource-variable/public-sans';
 import '@fontsource-variable/jetbrains-mono';
 import '../maestro-kit/theme.css';
@@ -45,25 +45,27 @@ function useMaestroTurnPresentation() {
   const turnMessages = messages.slice(turnStart, nextUserIndex);
   const turnMessageId = messages[previousUserIndex]?.id ?? turnMessages[0]?.id;
   const lastAssistantOffset = turnMessages.findLastIndex(entry => entry.role === 'assistant');
-  const lastTextAssistantOffset = turnMessages.findLastIndex(entry => (
-    entry.role === 'assistant' && entry.content?.some(part => part.type === 'text' && part.text?.trim())
-  ));
-  const settledVisibleIndex = turnStart + (lastTextAssistantOffset >= 0 ? lastTextAssistantOffset : lastAssistantOffset);
+  const settledVisibleIndex = turnStart + lastAssistantOffset;
   const turnLive = nextUserIndex === messages.length && (
     threadRunning || turnMessages.some(entry => entry.role === 'assistant'
       && ['running', 'in_progress', 'requires-action'].includes(entry.status?.type))
   );
-  return { turnLive, turnMessageId, visible: turnLive || index === settledVisibleIndex };
+  const liveVisibleIndex = lastAssistantOffset >= 0 ? turnStart + lastAssistantOffset : settledVisibleIndex;
+  return {
+    turnLive,
+    turnMessageId,
+    visible: index === (turnLive ? liveVisibleIndex : settledVisibleIndex),
+  };
 }
 
-function SettledActivityRow({ info }) {
+function PublicActivityRow({ info }) {
   if (info.type !== 'part') return null;
   const { part } = info;
   switch (part.type) {
     case 'text':
-      return <CitedMarkdown />;
+      return <div className="maestro-activity-comment"><CitedMarkdown /></div>;
     case 'reasoning':
-      return <PrototypeThinking />;
+      return null;
     case 'tool-call':
       return part.toolUI ?? <ToolCallPart part={part} />;
     case 'data':
@@ -73,6 +75,24 @@ function SettledActivityRow({ info }) {
   }
 }
 
+function rowPart(row, messageById) {
+  const source = messageById.get(row.messageId);
+  return source?.parts?.[row.indices[0]] ?? source?.content?.[row.indices[0]] ?? null;
+}
+
+function compactActivityLabel(text) {
+  const compact = String(text || '').replace(/\s+/g, ' ').trim();
+  if (!compact) return '';
+  return compact.length > 96 ? `${compact.slice(0, 93)}…` : compact;
+}
+
+function publicActivityLabel(part) {
+  if (!part) return '';
+  if (part.type === 'tool-call') return activityToolSummary(part);
+  if (part.type === 'text') return compactActivityLabel(part.text);
+  return '';
+}
+
 function settledStatus(message) {
   const outcome = message.metadata?.custom?.run_outcome;
   if (outcome === 'failed' || (message.status?.type === 'incomplete' && message.status.reason === 'error')) return 'error';
@@ -80,17 +100,25 @@ function settledStatus(message) {
   return 'complete';
 }
 
-function SettledTurnContent({ message, turnMessageId }) {
+function TurnContent({ message, turnMessageId, turnLive }) {
   const rows = useAuiState(MAESTRO_THREAD_ROWS);
   const messages = useAuiState(s => s.thread.messages);
-  const [open, setOpen] = useState(false);
-  const finalTextIndex = message.content.findLastIndex(part => part.type === 'text' && part.text?.trim());
+  const { activityOpen, setActivityOpen } = useContext(Presentation);
+  const open = activityOpen[turnMessageId] ?? false;
+  const setOpen = value => setActivityOpen(current => ({ ...current, [turnMessageId]: value }));
   const messageById = new Map(messages.map(entry => [entry.id, entry]));
-  const finalRow = rows.find(row => row.type === 'part' && row.messageId === message.id
-    && row.indices.length === 1 && row.indices[0] === finalTextIndex);
-  const activityRows = rows.filter(row => {
-    return row.type === 'part' && row.turnMessageId === turnMessageId && row !== finalRow;
+  const publicRows = rows.filter(row => {
+    if (row.type !== 'part' || row.turnMessageId !== turnMessageId) return false;
+    const source = messageById.get(row.messageId);
+    const part = rowPart(row, messageById);
+    if (source?.role !== 'assistant' || !part || part.type === 'reasoning') return false;
+    if (part.type === 'text') return Boolean(part.text?.trim());
+    return part.type === 'tool-call' || part.type === 'data';
   });
+  const lastPublicRow = publicRows.at(-1);
+  const finalRow = lastPublicRow && rowPart(lastPublicRow, messageById)?.type === 'text'
+    ? lastPublicRow : null;
+  const activityRows = publicRows.filter(row => row !== finalRow);
   const turnEnd = rows.find(row => row.type === 'turn-end' && row.turnMessageId === turnMessageId);
   const custom = message.metadata?.custom || {};
   const persistedStart = Date.parse(custom.run_started_at || '');
@@ -98,19 +126,25 @@ function SettledTurnContent({ message, turnMessageId }) {
   const nativeDuration = turnEnd?.completedAt == null ? null : turnEnd.completedAt - turnEnd.startedAt;
   const persistedDuration = Number.isFinite(persistedStart) && Number.isFinite(persistedEnd)
     ? persistedEnd - persistedStart : null;
-  const durationLabel = formatWorkedDuration(nativeDuration ?? persistedDuration);
-  const status = settledStatus(message);
-  const statusLabel = status === 'error' ? 'Falhou após'
-    : status === 'cancelled' ? 'Interrompido após'
+  const durationLabel = turnLive ? null : formatWorkedDuration(persistedDuration ?? nativeDuration);
+  const status = message.status?.type === 'requires-action' ? 'requires-action'
+    : turnLive ? 'running' : settledStatus(message);
+  const statusLabel = status === 'running' ? 'Em andamento'
+    : status === 'requires-action' ? 'Aguardando sua decisão'
+      : status === 'error' ? (durationLabel ? 'Falhou após' : 'Falhou')
+    : status === 'cancelled' ? (durationLabel ? 'Interrompido após' : 'Interrompido')
       : durationLabel ? 'Trabalhou por' : 'Atividade concluída';
+  useEffect(() => {
+    if (!turnLive) setActivityOpen(current => current[turnMessageId]
+      ? { ...current, [turnMessageId]: false } : current);
+  }, [turnLive, turnMessageId, setActivityOpen]);
   const entries = activityRows.map(row => {
-    const source = messageById.get(row.messageId);
-    const type = source?.parts?.[row.indices[0]]?.type ?? source?.content?.[row.indices[0]]?.type;
+    const part = rowPart(row, messageById);
     return {
       id: row.key,
-      kind: type === 'tool-call' ? 'tool' : 'commentary',
-      label: '',
-      content: <ThreadPrimitive.Row row={row}>{info => <SettledActivityRow info={info} />}</ThreadPrimitive.Row>,
+      kind: part?.type === 'tool-call' ? 'tool' : 'commentary',
+      label: publicActivityLabel(part),
+      content: <ThreadPrimitive.Row row={row}>{info => <PublicActivityRow info={info} />}</ThreadPrimitive.Row>,
     };
   });
   return <>
@@ -125,14 +159,21 @@ function SettledTurnContent({ message, turnMessageId }) {
 function ActivityContent() {
   const message = useAuiState(s => s.message);
   const { turnLive, turnMessageId } = useMaestroTurnPresentation();
-  return turnLive
-    ? <ActivityParts message={message} Text={CitedMarkdown} live />
-    : <SettledTurnContent message={message} turnMessageId={turnMessageId} />;
+  return <TurnContent message={message} turnMessageId={turnMessageId} turnLive={turnLive} />;
 }
 
 function MaestroAssistantMessage() {
   const { visible } = useMaestroTurnPresentation();
   return visible ? <DefaultAssistantMessage /> : null;
+}
+
+function MaestroWelcome() {
+  return (
+    <div className="aui-thread-welcome-root mb-3 flex flex-col px-2">
+      <p className="text-muted-foreground text-xs font-medium">Maestro pronto</p>
+      <p className="text-foreground mt-1 text-lg font-medium tracking-tight">O que vamos analisar?</p>
+    </div>
+  );
 }
 
 function BeforeComposer() {
@@ -222,6 +263,7 @@ function ComposerWithTriggers({ autoFocus }) {
 const MAESTRO_COMPONENTS = {
   AssistantMessage: MaestroAssistantMessage,
   AssistantContent: ActivityContent,
+  Welcome: MaestroWelcome,
   BeforeComposer,
   Composer,
   ReplaceTranscript,
@@ -235,11 +277,12 @@ export default function MaestroDefaultThread({
   const workspaceId = useWorkspaceStore(s => s.currentWorkspace?.id);
   const conversationId = useWorkspaceStore(s => s.activeThreadId);
   const [tooltipContainer, setTooltipContainer] = useState(null);
+  const [activityOpen, setActivityOpen] = useState({});
   return (
     <div className="maestro-kit maestro-kit-thread">
       <TooltipProvider delayDuration={250} container={tooltipContainer}>
         <Presentation.Provider value={{ isRunning, awaitingInput, onSend, onCancel, status, view,
-          workspaceId, conversationId, searchReferences: searchReferences ?? storeSearch }}>
+          workspaceId, conversationId, activityOpen, setActivityOpen, searchReferences: searchReferences ?? storeSearch }}>
           <MaestroActivityPresentation.Provider value={{ variant: 'C', TaskCard, RunActivityComponent: RunActivity }}>
             <Thread autoFocus={autoFocus} components={stock ? undefined : MAESTRO_COMPONENTS} />
           </MaestroActivityPresentation.Provider>

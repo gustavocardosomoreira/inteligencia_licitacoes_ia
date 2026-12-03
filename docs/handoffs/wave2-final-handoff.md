@@ -12,8 +12,7 @@ de produto e lacunas upstream comprovadas.
 
 Foram removidos o runtime frontend antigo, parser/SSE e montagem manual paralela,
 scheduler/readiness/leases próprios do chat, espelho de mensagens e transporte
-backend destacando tasks. Cancelamento usa o lifecycle/lock do AGY; reasoning é
-somente apresentação frontend. A fila não enviada não precisa sobreviver a restart
+backend destacando tasks. Cancelamento usa o lifecycle/lock do AGY; reasoning permanece interno e não é renderizado. A fila não enviada não precisa sobreviver a restart
 e um processo que morre durante o turno pode perder apenas aquele turno.
 
 Seams customizados que permanecem: auth/workspace e contexto de licitações,
@@ -34,10 +33,19 @@ ciclos reais de sono do PostgreSQL ainda seguem os limites registrados abaixo.
 Validação focal: 236 testes distintos de backend aprovados em rodadas, 77 de
 frontend, build e diff-check verdes; Alembic tem somente o head `f182c9d0e1f2`.
 
-Protótipo visual em avaliação na mesma branch: `?maestro-prototype=A` mantém
-atividade junto à conversa; `B` abre detalhes em painel lateral. A demonstração
-sem backend usa `?maestro-demo=1&maestro-prototype=A`. Ambos reutilizam o runtime
-e os grupos nativos; a escolha visual final ainda cabe ao usuário.
+A conversa produtiva usa o protótipo C e as primitives do assistant-ui. A issue
+#191 unifica live/histórico em um RunActivity recolhido por turno, com ferramentas
+e comentários públicos breves, resposta final fora e reasoning sempre oculto.
+O prompt comum define quando comentar e evita narração rotineira. Welcome em
+português, MarkdownText com hierarquia padrão, tooltips e dismiss externo da
+lista de conversas fazem parte da mesma implementação.
+
+Validação local de #191 inclui 393 testes frontend, 3 testes do prompt backend,
+5 cenários de Configurações no navegador e o fluxo AG-UI com duas ferramentas,
+CoT oculto, expansão durante streaming e recolhimento ao concluir. Build e lint
+passam com avisos. A suíte composta HTTP/SSE passou 6 de 7 cenários e falhou na
+persistência do resultado de ferramenta client-side. A suíte visual antiga ainda
+tem casos que injetam no store/transporte removidos e precisa de migração própria.
 
 ## Railway DEV idle-resource remediation
 

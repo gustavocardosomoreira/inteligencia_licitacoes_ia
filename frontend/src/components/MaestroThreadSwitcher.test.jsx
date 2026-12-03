@@ -127,6 +127,20 @@ describe('MaestroThreadSwitcher with native AG-UI thread runtime', () => {
     expect(requests.filter(request => request.method === 'POST' && request.target.endsWith('/conversations'))).toHaveLength(0);
   });
 
+  it('dismisses on outside pointer interaction while keeping internal interaction open', async () => {
+    await mountReady();
+    const trigger = screen.getByLabelText('Selecionar ou criar conversa');
+    fireEvent.click(trigger);
+    const details = trigger.closest('details');
+    expect(details.open).toBe(true);
+
+    fireEvent.pointerDown(await screen.findByText('Análise extra'));
+    expect(details.open).toBe(true);
+
+    fireEvent.pointerDown(document.body);
+    expect(details.open).toBe(false);
+  });
+
   it('creates a native draft and sends canonical references through AG-UI', async () => {
     await mountReady();
     fireEvent.click(screen.getByLabelText('Selecionar ou criar conversa'));

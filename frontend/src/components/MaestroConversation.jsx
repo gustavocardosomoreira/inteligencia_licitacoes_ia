@@ -14,9 +14,10 @@ import { AlertCircle, ArrowDown, Check, ChevronDown, Copy, Search, Wrench, Loade
 import remarkGfm from 'remark-gfm';
 import ReactMarkdown, { defaultUrlTransform } from 'react-markdown';
 import CitationBadge from './CitationBadge';
+import { TooltipIconButton } from '@/components/assistant-ui/elements/tooltip-icon-button';
 import { useWorkspaceStore } from '../store/workspaceStore';
 import { MAESTRO_PROTOTYPE_VARIANTS, selectMaestroPrototype, useMaestroPrototypeVariant } from '../hooks/useMaestroUiPresentation';
-import { activityToolLabel, MaestroActivityPresentation, PrototypeThinking, PrototypeToolDisclosure } from './MaestroActivityPrototype';
+import { activityToolSummary, MaestroActivityPresentation, PrototypeToolDisclosure } from './MaestroActivityPrototype';
 import './MaestroConversation.css';
 import './MaestroActivityPrototype.css';
 
@@ -58,15 +59,6 @@ function MarkdownText() {
     urlTransform={(url) => url.startsWith('citation://') ? url : defaultUrlTransform(url)} />;
 }
 
-function ReasoningPart({ part }) {
-  if (!part.text?.trim()) return null;
-  return (
-    <div className="maestro-run-reasoning" data-testid="run-reasoning">
-      <MarkdownText />
-    </div>
-  );
-}
-
 function NativeMarkdown({ text }) {
   if (!text?.trim()) return null;
   return (
@@ -99,35 +91,15 @@ function subagentStatus(message) {
 }
 
 function NativeNestedTool({ part }) {
-  const { variant } = useContext(MaestroActivityPresentation);
-  if (variant) return <PrototypeToolDisclosure part={part} testId="native-subagent-tool" />;
-  const failed = part.isError === true;
-  const running = part.isPreliminary === true;
-  const summary = typeof part.result === 'string'
-    ? part.result
-    : running ? 'Em andamento…' : failed ? 'Falha na execução.' : 'Concluída.';
-  return (
-    <div className={`maestro-run-tool${failed ? ' is-error' : ''}`} role={failed ? 'alert' : undefined}
-      data-testid="native-subagent-tool" data-tool-name={part.toolName || 'ferramenta'}>
-      <Wrench size={13} aria-hidden="true" />
-      <div className="maestro-run-tool-copy">
-        <strong>{part.toolName || 'Ferramenta'}</strong>
-        <span>{summary}</span>
-      </div>
-    </div>
-  );
+  return <PrototypeToolDisclosure part={part} testId="native-subagent-tool" />;
 }
 
 function NativeSubagentContent({ message }) {
-  const { variant } = useContext(MaestroActivityPresentation);
   return (
     <div className="maestro-native-subagent-content">
       {(message?.content || []).map((part, index) => {
         const key = part.id || part.toolCallId || `${part.type}-${index}`;
-        if (part.type === 'reasoning') {
-          return variant ? <PrototypeThinking key={key} />
-            : <div key={key} className="maestro-run-reasoning"><NativeMarkdown text={part.text} /></div>;
-        }
+        if (part.type === 'reasoning') return null;
         if (part.type === 'tool-call') {
           return (
             <React.Fragment key={key}>
@@ -252,9 +224,10 @@ function RunActivity({ part, children, message }) {
   const label = !variant ? legacyLabel : failed ? 'A execução encontrou um erro'
     : ['stopped', 'cancelled'].includes(outcome) ? 'Execução interrompida'
       : message.status?.type === 'requires-action' || outcome === 'awaiting_input' ? 'Aguardando sua decisão'
-        : running ? (tools.length ? `${activityToolLabel(tools.at(-1))}…` : 'Pensando…')
-          : tools.length ? `${tools.length} ferramenta${tools.length === 1 ? '' : 's'} utilizada${tools.length === 1 ? '' : 's'}` : 'Pensou';
+        : running ? (tools.length ? activityToolSummary(tools.at(-1)) : 'Atividade em andamento')
+          : tools.length ? `${tools.length} ferramenta${tools.length === 1 ? '' : 's'} utilizada${tools.length === 1 ? '' : 's'}` : 'Atividade concluída';
   if (RunActivityComponent) {
+    if (variant && tools.length === 0) return null;
     const status = failed ? 'error'
       : ['stopped', 'cancelled'].includes(outcome) ? 'cancelled'
         : outcome === 'awaiting_input' || message.status?.type === 'requires-action' ? 'requires-action'
@@ -294,8 +267,7 @@ export function ActivityParts({ message, Text = MarkdownText, live: liveOverride
           case 'group-run-activity':
             return <RunActivity part={part} message={message}>{children}</RunActivity>;
           case 'group-reasoning':
-            return variant ? <PrototypeThinking />
-              : <div className="maestro-run-reasoning-group">{children}</div>;
+            return null;
           case 'group-tools':
             return (
               <div className="maestro-run-tool-group" data-testid="run-tool-group">
@@ -304,7 +276,7 @@ export function ActivityParts({ message, Text = MarkdownText, live: liveOverride
               </div>
             );
           case 'reasoning':
-            return variant ? null : <ReasoningPart part={part} />;
+            return null;
           case 'tool-call':
             return part.toolUI ?? <ToolCallPart part={part} />;
           case 'text':
@@ -327,7 +299,7 @@ function ConversationMessage() {
   const isUser = message.role === 'user';
   const live = ['running', 'in_progress', 'requires-action'].includes(message.status?.type);
   const hasVisibleParts = message.content.some((part) => (
-    (part.type === 'reasoning' && (!variant || live)) || (part.type === 'tool-call' && (!variant || live)) || (part.type === 'text' && part.text.trim())
+    (part.type === 'tool-call' && (!variant || live)) || (part.type === 'text' && part.text.trim())
   ));
   if (!isUser && !hasVisibleParts) return null;
   return (
@@ -339,8 +311,10 @@ function ConversationMessage() {
       <div className="maestro-message-bubble"><ActivityParts message={message} /></div>
       {!isUser && message.id !== 'welcome' && (!variant || message.content.some(p => p.type === 'text' && p.text?.trim())) && (
         <ActionBarPrimitive.Root className="maestro-message-actions" hideWhenRunning>
-          <ActionBarPrimitive.Copy aria-label="Copiar resposta" title="Copiar resposta" className="maestro-copy">
-            <Copy size={14} className="maestro-copy-idle" /><Check size={14} className="maestro-copy-done" />
+          <ActionBarPrimitive.Copy asChild>
+            <TooltipIconButton tooltip="Copiar" className="maestro-copy">
+              <Copy size={14} className="maestro-copy-idle" /><Check size={14} className="maestro-copy-done" />
+            </TooltipIconButton>
           </ActionBarPrimitive.Copy>
         </ActionBarPrimitive.Root>
       )}

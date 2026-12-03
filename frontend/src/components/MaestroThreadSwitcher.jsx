@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ThreadListItemPrimitive,
   ThreadListPrimitive,
@@ -125,9 +125,21 @@ const THREAD_LIST_COMPONENTS = { ThreadListItem: MaestroThreadListItem };
 
 export function MaestroThreadSwitcher({ onNewThreadIntent }) {
   const activeTitle = useAuiState((state) => state.threadListItem.title);
+  const detailsRef = useRef(null);
+
+  useEffect(() => {
+    const dismissOutside = (event) => {
+      const details = detailsRef.current;
+      if (!details?.open || details.contains(event.target)) return;
+      details.open = false;
+    };
+    document.addEventListener('pointerdown', dismissOutside);
+    return () => document.removeEventListener('pointerdown', dismissOutside);
+  }, []);
 
   return (
     <details
+      ref={detailsRef}
       className="maestro-thread-switcher"
       onKeyDown={(event) => {
         if (event.key === 'Escape' && event.currentTarget.open) {

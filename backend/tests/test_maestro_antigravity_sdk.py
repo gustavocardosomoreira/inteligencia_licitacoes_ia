@@ -548,6 +548,11 @@ def test_system_prompt_keeps_trivial_chat_off_domain_tools():
 
     assert "# CHAT DIRETO" in prompt
     assert "Não chame ferramentas de domínio nem peça HITL nesses casos" in prompt
+    assert "# COMUNICAÇÃO PÚBLICA DURANTE A EXECUÇÃO" in prompt
+    assert "Comentários públicos de progresso são opcionais" in prompt
+    assert "no máximo 1–2 frases curtas" in prompt
+    assert "Depois da última ferramenta" in prompt
+    assert "agora vou consolidar" in prompt
 
 
 def test_build_system_prompt(db_session):

@@ -156,14 +156,14 @@ const Items: FC<ItemsProps> = ({
                   key={item.id}
                   item={item}
                   index={index}
-                  className="hover:bg-accent focus:bg-accent data-[highlighted]:bg-accent flex w-full flex-col items-start gap-0.5 px-3 py-2 text-start transition-colors outline-none"
+                  className="hover:bg-accent focus:bg-accent data-[highlighted]:bg-accent flex w-full flex-col items-start gap-0.5 px-3 py-2 text-start transition-colors outline-none sm:flex-row sm:items-center sm:gap-2"
                 >
-                  <span className="flex items-center gap-2 text-sm font-medium">
+                  <span className="flex min-w-0 items-center gap-2 text-sm font-medium sm:max-w-[48%]">
                     <Icon className="text-primary size-3.5" />
-                    {item.label}
+                    <span className="truncate">{item.label}</span>
                   </span>
                   {item.description && (
-                    <span className="text-muted-foreground ms-5.5 text-xs leading-tight">
+                    <span className="text-muted-foreground ms-5.5 min-w-0 text-xs leading-tight sm:ms-0 sm:flex-1 sm:truncate">
                       {item.description}
                     </span>
                   )}
@@ -215,7 +215,7 @@ const ComposerTriggerPopoverImpl: FC<ComposerTriggerPopoverProps> = ({
     <ComposerPrimitive.TriggerPopover
       data-slot="composer-trigger-popover"
       className={cn(
-        "aui-composer-trigger-popover bg-popover text-popover-foreground absolute start-0 bottom-full z-50 mb-2 w-64 overflow-hidden rounded-xl border",
+        "aui-composer-trigger-popover bg-popover text-popover-foreground absolute start-0 bottom-full z-50 mb-2 w-[min(26rem,calc(100vw-2rem))] overflow-hidden rounded-xl border",
         className,
       )}
       isLoading={isLoading}

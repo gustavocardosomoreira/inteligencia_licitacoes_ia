@@ -773,7 +773,7 @@ export const AssistantMessage: FC = () => {
   } = useContext(ThreadComponentsContext);
   const groupBy = TaskGroupComponent ? taskAwareGroupBy : messageGroupBy;
 
-  const ACTION_BAR_PT = "pt-1.5";
+  const ACTION_BAR_PT = "pt-0.5";
   // Keep the action bar inside the contained root's paint box, then cancel its reserved space in flow.
   const ACTION_BAR_HEIGHT = `min-h-7.5 ${ACTION_BAR_PT}`;
 
@@ -864,7 +864,7 @@ export const AssistantMessage: FC = () => {
 
       <div
         data-slot="aui_assistant-message-footer"
-        className={cn("ms-2 flex items-center", ACTION_BAR_HEIGHT)}
+        className={cn("ms-1 flex items-center", ACTION_BAR_HEIGHT)}
       >
         {AssistantContent ? <MaestroTextCopy /> : <>
           <BranchPicker />
@@ -883,7 +883,7 @@ const MaestroTextCopy: FC = () => (
       className="aui-assistant-action-bar-root text-muted-foreground animate-in fade-in -ms-1 flex gap-1 duration-200"
     >
       <ActionBarPrimitive.Copy asChild>
-        <TooltipIconButton tooltip="Copiar resposta">
+        <TooltipIconButton tooltip="Copiar">
           <AuiIf condition={(s) => s.message.isCopied}><CheckIcon /></AuiIf>
           <AuiIf condition={(s) => !s.message.isCopied}><CopyIcon /></AuiIf>
         </TooltipIconButton>

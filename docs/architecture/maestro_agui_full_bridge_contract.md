@@ -92,7 +92,9 @@ no longer requires:
 - an unsent assistant-ui queue entry does not need to survive a server restart;
 - AG-UI/assistant-ui message/tool ids may change across reload when content,
   results and references are preserved and tools are not re-executed;
-- reasoning visibility is presentation-only and is not filtered by the backend.
+- reasoning may remain in the AGY/AG-UI lifecycle but is never rendered as a Maestro
+  product surface. Public turn activity contains tools and optional explicit
+  commentary, while the final answer remains outside that activity.
 
 ## Mechanisms targeted for deletion after parity gates
 

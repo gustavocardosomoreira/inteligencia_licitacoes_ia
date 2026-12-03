@@ -140,7 +140,7 @@ test('desktop settings root stays simple and RouterLLM drills into operational d
   await openConfig(page);
 
   await expect(page.getByRole('heading', { name: 'Configurações' })).toBeVisible();
-  await expect(page.locator('.config-setting-row').filter({ hasText: 'Exibir raciocínio' })).toBeVisible();
+  await expect(page.locator('.config-setting-row').filter({ hasText: 'Exibir raciocínio' })).toHaveCount(0);
   await expect(page.locator('legend.config-choice-legend').filter({ hasText: 'Abertura do chat' })).toBeVisible();
   await expect(page.getByTitle('OpenAI principal')).toBeVisible();
   await expect(page.getByTitle('OpenRouter fallback')).toBeVisible();
@@ -178,7 +178,7 @@ test('configuration load error keeps agent preferences usable and offers retry',
   await openConfig(page);
 
   await expect(page.getByText('Não foi possível carregar o RouterLLM.')).toBeVisible();
-  await expect(page.getByText('Exibir raciocínio')).toBeVisible();
+  await expect(page.getByText('Exibir raciocínio')).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Tentar novamente' })).toBeVisible();
   await assertNoHorizontalOverflow(page);
   await page.screenshot({ path: 'test-results/config-error.png', fullPage: true });
@@ -190,7 +190,7 @@ test('mobile root and Router settings stack cleanly without horizontal overflow'
   await openConfig(page);
 
   await expect(page.getByRole('heading', { name: 'Configurações' })).toBeVisible();
-  await expect(page.locator('.config-setting-row').filter({ hasText: 'Exibir raciocínio' })).toBeVisible();
+  await expect(page.locator('.config-setting-row').filter({ hasText: 'Exibir raciocínio' })).toHaveCount(0);
   await expect(page.locator('legend.config-choice-legend').filter({ hasText: 'Abertura do chat' })).toBeVisible();
   await expect(page.getByTitle('OpenAI principal')).toBeVisible();
   await assertNoHorizontalOverflow(page);
@@ -217,10 +217,6 @@ test('small mobile and reduced motion keep the compact layout stable', async ({ 
 
   await expect(page.getByTitle('OpenRouter fallback')).toBeVisible();
   await assertNoHorizontalOverflow(page);
-  const switchTransition = await page.getByRole('button', { name: 'Ativar exibição de raciocínio' }).evaluate(
-    (element) => getComputedStyle(element).transitionDuration,
-  );
-  expect(Number.parseFloat(switchTransition)).toBeLessThanOrEqual(0.00001);
 
   const navigationTransition = await page.getByRole('button', { name: 'Início', exact: true }).evaluate(
     (element) => getComputedStyle(element).transitionDuration,
