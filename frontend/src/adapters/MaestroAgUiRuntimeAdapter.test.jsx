@@ -78,7 +78,7 @@ function mount({ withComposer = false } = {}) {
 
 beforeEach(() => useWorkspaceStore.setState({ ...original, currentWorkspace: { id: 'ws' },
   activeThreadId: 'a', threads: [{ id: 'a', activity: [], turns: [] }],
-  conversationsLoadedForWorkspace: null, showThinking: true }));
+  conversationsLoadedForWorkspace: null, showThinking: false }));
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); useWorkspaceStore.setState(original, true); });
 
 describe('Maestro native AG-UI bridge', () => {
@@ -127,7 +127,7 @@ describe('Maestro native AG-UI bridge', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   }, 15000);
 
-  it('shows structural thinking live, hides CoT, and keeps settled activity behind a persistent disclosure', async () => {
+  it('keeps private reasoning silent and keeps public turn activity behind one persistent disclosure', async () => {
     let releaseHistory;
     const http = transport({ beforeHistory: new Promise(resolve => { releaseHistory = resolve; }) });
     vi.stubGlobal('fetch', http.fetch);
@@ -151,7 +151,7 @@ describe('Maestro native AG-UI bridge', () => {
     });
 
     expect(await screen.findByText('Primeira fala do turno.')).toBeDefined();
-    expect(screen.getAllByText('Pensando…').length).toBeGreaterThan(0);
+    expect(screen.queryByText('Pensando…')).toBeNull();
     expect(screen.queryByText(/COT SECRETO/)).toBeNull();
 
     await act(async () => {

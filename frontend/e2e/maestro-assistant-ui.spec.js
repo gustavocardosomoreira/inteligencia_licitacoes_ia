@@ -29,6 +29,11 @@ async function patchStore(page, patch) {
 async function openChat(page, { width = 1440, layout = 'floating', long = false, empty = false, variant = 'current' } = {}) {
   await page.setViewportSize({ width, height: 1000 });
   await page.emulateMedia({ reducedMotion: 'reduce' });
+  const messages = empty ? [] : [
+    { id: 'question', role: 'user', content: 'Compare os preços e apresente as fontes.' },
+    { id: 'answer', role: 'assistant', content: answer },
+    ...(long ? Array.from({ length: 20 }, (_, i) => ({ id: `old-${i}`, role: 'assistant', content: `Registro ${i + 1}. ${'Análise documental e comparação das condições de fornecimento. '.repeat(5)}` })) : []),
+  ];
   const remoteCatalog = [
     { id: conversationId, title: 'Comparação de preços' },
     { id: 'qa-second-thread', title: 'Segunda conversa de QA' },
@@ -43,6 +48,7 @@ async function openChat(page, { width = 1440, layout = 'floating', long = false,
       payload = remoteCatalog.find((conversation) => conversation.id === decodeURIComponent(conversationMatch[1]))
         || { detail: 'Conversa não encontrada' };
     }
+    if (path.endsWith('/agui/history')) payload = { threadId: conversationId, messages, running: false };
     if (path.endsWith('/activity')) payload = { activity: [], turns: [], has_more: false, next_cursor: null };
     if (path.endsWith('/chat')) payload = { messages: [] };
     if (path.endsWith('/browser')) payload = { rows: [], total: 0 };
@@ -56,12 +62,7 @@ async function openChat(page, { width = 1440, layout = 'floating', long = false,
     }
     await route.fulfill({ json: payload });
   });
-  await page.goto(variant === 'assistant' ? '/?maestro-ui=assistant' : '/');
-  const messages = empty ? [] : [
-    { id: 'question', role: 'user', content: 'Compare os preços e apresente as fontes.' },
-    { id: 'answer', role: 'assistant', status: { type: 'complete' }, content: answer, metadata: { custom: { turn_id: 'completed-turn' } } },
-    ...(long ? Array.from({ length: 20 }, (_, i) => ({ id: `old-${i}`, role: 'assistant', status: { type: 'complete' }, content: `Registro ${i + 1}. ${'Análise documental e comparação das condições de fornecimento. '.repeat(5)}` })) : []),
-  ];
+  await page.goto(variant === 'assistant' ? '/?maestro-ui=assistant' : '/?maestro-ui=current');
   await patchStore(page, {
     activeTab: 'workspace', currentWorkspace: { id: workspaceId, nome: 'Pesquisa de preços — equipamentos', modo_operacao: 'pesquisa_precos' },
     activeThreadId: conversationId, conversationsLoadedForWorkspace: workspaceId,
@@ -74,11 +75,26 @@ async function openChat(page, { width = 1440, layout = 'floating', long = false,
 
 async function contrastRatios(table) {
   return table.evaluate((table) => {
-    const rgb = (s) => s.match(/[\d.]+/g).slice(0, 3).map(Number);
-    const luminance = (color) => rgb(color).map((channel) => {
-      const c = channel / 255;
-      return c <= .04045 ? c / 12.92 : ((c + .055) / 1.055) ** 2.4;
-    }).reduce((sum, channel, i) => sum + channel * [.2126, .7152, .0722][i], 0);
+    const luminance = (color) => {
+      if (color.startsWith('oklch(')) {
+        const [L, C, h] = color.match(/[\d.]+/g).slice(0, 3).map(Number);
+        const radians = h * Math.PI / 180;
+        const a = C * Math.cos(radians), b = C * Math.sin(radians);
+        const l_ = L + .3963377774 * a + .2158037573 * b;
+        const m_ = L - .1055613458 * a - .0638541728 * b;
+        const s_ = L - .0894841775 * a - 1.291485548 * b;
+        const l = l_ ** 3, m = m_ ** 3, s = s_ ** 3;
+        const r = 4.0767416621 * l - 3.3077115913 * m + .2309699292 * s;
+        const g = -1.2684380046 * l + 2.6097574011 * m - .3413193965 * s;
+        const blue = -.0041960863 * l - .7034186147 * m + 1.707614701 * s;
+        return .2126 * r + .7152 * g + .0722 * blue;
+      }
+      const rgb = color.match(/[\d.]+/g).slice(0, 3).map(Number);
+      return rgb.map((channel) => {
+        const c = channel / 255;
+        return c <= .04045 ? c / 12.92 : ((c + .055) / 1.055) ** 2.4;
+      }).reduce((sum, channel, i) => sum + channel * [.2126, .7152, .0722][i], 0);
+    };
     return [...table.querySelectorAll('th, td')].map((cell) => {
       let surface = cell;
       while (getComputedStyle(surface).backgroundColor === 'rgba(0, 0, 0, 0)') surface = surface.parentElement;
@@ -118,11 +134,13 @@ for (const options of [
     await page.getByTestId('resting-chat-pill').click();
     await expect(input).toHaveValue('Conferir condições\ne prazo de entrega');
     await expect(input).toBeFocused();
-    await page.getByRole('button', { name: 'Copiar resposta', exact: true }).click();
+    await page.getByRole('button', { name: 'Copiar', exact: true }).click();
     expect((await page.evaluate(() => navigator.clipboard.readText())).replace(/\r\n/g, '\n')).toBe(answer);
-    const region = page.getByRole('region', { name: 'Tabela da resposta' });
-    await region.focus();
-    expect(await region.evaluate((el) => el.scrollWidth >= el.clientWidth)).toBe(true);
+    const tableScroller = options.variant === 'assistant'
+      ? page.locator('.aui-md-table-wrapper')
+      : page.getByRole('region', { name: 'Tabela da resposta' });
+    if (options.variant !== 'assistant') await tableScroller.focus();
+    expect(await tableScroller.evaluate((el) => el.scrollWidth >= el.clientWidth)).toBe(true);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     await page.screenshot({ path: testInfo.outputPath(`conversation-${options.variant}.png`) });
     expect(errors).toEqual([]);
@@ -217,12 +235,12 @@ test('Assistant UI: mobile VisualViewport keeps the single composer above a synt
 
   await openChat(page, { width: 390, variant: 'assistant' });
   const panel = page.getByTestId('active-chat-window');
-  const composer = page.locator('.maestro-composer');
+  const composer = page.locator('.aui-composer-root');
   await expect(panel).toHaveAttribute('data-keyboard-open', 'false');
 
   await page.evaluate(() => window.__setTestVisualViewport(620));
   await expect(panel).toHaveAttribute('data-keyboard-open', 'true');
-  await expect(composer).toHaveAttribute('data-keyboard-open', 'true');
+  await expect(composer).toBeVisible();
   await expect(page.getByTestId('chat-send')).toBeVisible();
   await expect(page.getByTestId('chat-composer-input')).toBeVisible();
   await expect(page.locator('.maestro-mobile-drag-handle')).toBeHidden();
@@ -613,3 +631,67 @@ async function contrastMetric(locator) {
     };
   });
 }
+
+
+test('Maestro AG-UI: public activity persists across live frames and completion', async ({ page }) => {
+  await openChat(page, { empty: true, variant: 'assistant' });
+  await expect(page.getByText('O que vamos analisar?')).toBeVisible();
+  await page.evaluate(() => {
+    const original = window.fetch.bind(window);
+    window.fetch = async (url, options) => {
+      if (!String(url).endsWith('/agui/run')) return original(url, options);
+      const input = JSON.parse(options.body);
+      window.__runInput = input;
+      return new Response(new ReadableStream({ start(controller) {
+        window.__emitAgUi = event => controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(event)}\n\n`));
+        window.__finishAgUi = () => {
+          window.__emitAgUi({ type: 'RUN_FINISHED', threadId: input.threadId, runId: input.runId });
+          controller.close();
+        };
+        window.__emitAgUi({ type: 'RUN_STARTED', threadId: input.threadId, runId: input.runId });
+      } }), { headers: { 'Content-Type': 'text/event-stream' } });
+    };
+  });
+  await page.getByTestId('chat-composer-input').fill('Consulte duas vezes e diga oi.');
+  await page.getByTestId('chat-composer-input').press('Enter');
+  await expect.poll(() => page.evaluate(() => Boolean(window.__emitAgUi))).toBe(true);
+  const emit = events => page.evaluate(events => events.forEach(window.__emitAgUi), events);
+  await emit([
+    { type: 'TEXT_MESSAGE_START', messageId: 'comment', role: 'assistant' },
+    { type: 'TEXT_MESSAGE_CONTENT', messageId: 'comment', delta: 'Vou verificar a fonte adicional.' },
+    { type: 'TEXT_MESSAGE_END', messageId: 'comment' },
+    { type: 'REASONING_MESSAGE_START', messageId: 'private', role: 'reasoning' },
+    { type: 'REASONING_MESSAGE_CONTENT', messageId: 'private', delta: 'PRIVATE_SENTINEL' },
+    { type: 'REASONING_MESSAGE_END', messageId: 'private' },
+    { type: 'TOOL_CALL_START', toolCallId: 'one', toolCallName: 'listar_candidatos' },
+    { type: 'TOOL_CALL_ARGS', toolCallId: 'one', delta: '{"query":"calçada","secret":"PRIVATE_SENTINEL"}' },
+    { type: 'TOOL_CALL_END', toolCallId: 'one' },
+  ]);
+  const activity = page.locator('[data-slot="run-activity"]');
+  await expect(activity).toHaveCount(1);
+  await activity.getByRole('button').click();
+  await expect(activity.getByText('Vou verificar a fonte adicional.', { exact: true })).toBeVisible();
+  await emit([
+    { type: 'TOOL_CALL_RESULT', toolCallId: 'one', messageId: 'r-one', role: 'tool', content: 'PRIVATE_SENTINEL' },
+    { type: 'TOOL_CALL_START', toolCallId: 'two', toolCallName: 'listar_candidatos' },
+    { type: 'TOOL_CALL_ARGS', toolCallId: 'two', delta: '{"query":"pavimentação"}' },
+    { type: 'TOOL_CALL_END', toolCallId: 'two' },
+  ]);
+  await expect(activity.getByTestId('run-tool-call')).toHaveCount(2);
+  await emit([
+    { type: 'TOOL_CALL_RESULT', toolCallId: 'two', messageId: 'r-two', role: 'tool', content: 'PRIVATE_SENTINEL' },
+    { type: 'TEXT_MESSAGE_START', messageId: 'final', role: 'assistant' },
+    { type: 'TEXT_MESSAGE_CONTENT', messageId: 'final', delta: 'oi' },
+    { type: 'TEXT_MESSAGE_END', messageId: 'final' },
+  ]);
+  await expect(activity.getByTestId('run-tool-call')).toHaveCount(2);
+  await page.evaluate(() => window.__finishAgUi());
+  await expect(activity.getByRole('button', { name: /Trabalhou por/ })).toBeVisible();
+  await expect(activity.getByTestId('run-tool-call')).toHaveCount(0);
+  await expect(page.getByText('oi', { exact: true })).toBeVisible();
+  await activity.getByRole('button').click();
+  await expect(activity.getByTestId('run-tool-call')).toHaveCount(2);
+  await expect(activity.getByText('oi', { exact: true })).toHaveCount(0);
+  await expect(page.locator('body')).not.toContainText('PRIVATE_SENTINEL');
+  await expect(page.getByText('Pensando…', { exact: true })).toHaveCount(0);
+});
