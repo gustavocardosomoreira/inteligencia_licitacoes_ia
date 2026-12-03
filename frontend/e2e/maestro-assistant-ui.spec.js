@@ -671,6 +671,7 @@ test('Maestro AG-UI: public activity persists across live frames and completion'
   await expect(activity).toHaveCount(1);
   await activity.getByRole('button').click();
   await expect(activity.getByText('Vou verificar a fonte adicional.', { exact: true })).toBeVisible();
+  await expect(activity.getByTestId('run-tool-call').getByText('Em andamento', { exact: true })).toBeVisible();
   await emit([
     { type: 'TOOL_CALL_RESULT', toolCallId: 'one', messageId: 'r-one', role: 'tool', content: 'PRIVATE_SENTINEL' },
     { type: 'TOOL_CALL_START', toolCallId: 'two', toolCallName: 'listar_candidatos' },
@@ -692,6 +693,7 @@ test('Maestro AG-UI: public activity persists across live frames and completion'
   await activity.getByRole('button').click();
   await expect(activity.getByTestId('run-tool-call')).toHaveCount(2);
   await expect(activity.getByText('oi', { exact: true })).toHaveCount(0);
+  await expect(activity.getByText('Concluída', { exact: true })).toHaveCount(2);
   await expect(page.locator('body')).not.toContainText('PRIVATE_SENTINEL');
   await expect(page.getByText('Pensando…', { exact: true })).toHaveCount(0);
 });
