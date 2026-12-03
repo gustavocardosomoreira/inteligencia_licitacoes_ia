@@ -43,26 +43,11 @@
 .maestro-message[data-message-role='user'] .maestro-message-bubble {
   max-width: 90%; padding: 10px 14px; border-radius: 16px 16px 4px 16px; background: var(--color-primary); color: var(--color-text-inverse);
 }
-.maestro-markdown { font-size: 14px; line-height: 1.65; overflow-wrap: anywhere; }
-.maestro-markdown > :first-child { margin-top: 0; }
-.maestro-markdown > :last-child { margin-bottom: 0; }
-.maestro-markdown p { margin: 0 0 12px; }
-.maestro-markdown :is(h1,h2,h3,h4) { font-size: 1.1em; line-height: 1.4; margin: 20px 0 10px; color: var(--color-surface-subtle); }
-.maestro-markdown :is(ul,ol) { padding-left: 22px; margin: 10px 0; }
-.maestro-markdown li + li { margin-top: 4px; }
+.maestro-markdown { overflow-wrap: anywhere; }
 .maestro-markdown a { color: var(--color-info-border); text-decoration: underline; text-underline-offset: 3px; }
-.maestro-markdown blockquote { margin: 12px 0; border-left: 3px solid var(--color-text-muted); padding-left: 12px; color: var(--color-border); }
-.maestro-markdown hr { border: 0; border-top: 1px solid var(--color-text-muted); margin: 16px 0; }
-.maestro-markdown-table { max-width: 100%; overflow-x: auto; margin: 12px 0; border: 1px solid var(--color-text-muted); border-radius: 8px; }
-.maestro-markdown table { width: 100%; border-collapse: collapse; font-size: 13px; line-height: 1.5; color: inherit; background: var(--color-text); }
-.maestro-markdown :is(th,td) { padding: 10px 12px; border-bottom: 1px solid var(--color-text-secondary); text-align: start; vertical-align: top; color: var(--color-border); min-width: 110px; }
-.maestro-markdown th { color: var(--color-surface-subtle); background: var(--color-primary); font-weight: 600; }
-.maestro-markdown :is(th,td)[style*='text-align: right'] { white-space: nowrap; }
-.maestro-markdown tbody tr:nth-child(even) { background: var(--color-primary-hover); }
-.maestro-markdown tr:last-child td { border-bottom: 0; }
-.maestro-markdown code { font-family: var(--font-mono); font-size: .9em; }
-.maestro-markdown :not(pre) > code { background: var(--color-primary-hover); padding: 2px 5px; border-radius: 4px; }
-.maestro-markdown pre { overflow-x: auto; max-width: 100%; background: var(--color-primary-hover); color: var(--color-border); padding: 14px; border-radius: 8px; margin: 12px 0; }
+.maestro-markdown blockquote { color: var(--color-border); }
+.maestro-markdown-table { max-width: 100%; overflow-x: auto; }
+.maestro-markdown table { color: inherit; }
 .maestro-message-actions { margin-top: 6px; }
 .maestro-run-activity { width: min(100%, 720px); margin: 0 0 12px; border: 1px solid rgba(148, 163, 184, .22); border-radius: 10px; background: rgba(15, 23, 42, .72); overflow: hidden; }
 .maestro-run-activity.is-error { border-color: rgba(239, 68, 68, .4); }
@@ -182,13 +167,6 @@
 
 .maestro-panel[data-maestro-ui='assistant'] .maestro-markdown {
   color: var(--maestro-panel-fg);
-  font-size: 14px;
-  line-height: 1.62;
-}
-
-.maestro-panel[data-maestro-ui='assistant'] .maestro-markdown :is(h1,h2,h3,h4) {
-  color: var(--maestro-panel-fg);
-  font-weight: 650;
 }
 
 .maestro-panel[data-maestro-ui='assistant'] .maestro-markdown a {
@@ -217,13 +195,6 @@
 
 .maestro-panel[data-maestro-ui='assistant'] .maestro-markdown th {
   background: #f3f2ed;
-  color: var(--maestro-panel-fg);
-}
-
-.maestro-panel[data-maestro-ui='assistant'] .maestro-markdown tbody tr:nth-child(even),
-.maestro-panel[data-maestro-ui='assistant'] .maestro-markdown :not(pre) > code,
-.maestro-panel[data-maestro-ui='assistant'] .maestro-markdown pre {
-  background: #f4f3ef;
   color: var(--maestro-panel-fg);
 }
 

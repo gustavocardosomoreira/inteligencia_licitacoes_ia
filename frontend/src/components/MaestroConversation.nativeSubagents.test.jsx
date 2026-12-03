@@ -77,9 +77,11 @@ describe('MaestroConversation native AG-UI subagents', () => {
 
     fireEvent.click(within(child).getByRole('button', { name: 'Inspecionar Analista documental' }));
 
-    expect(within(child).getByText('Comparei os requisitos técnicos.')).toBeTruthy();
-    expect(within(child).getByText('ler_documento')).toBeTruthy();
-    expect(within(child).getByText('Documento conferido.')).toBeTruthy();
+    expect(within(child).queryByText('Comparei os requisitos técnicos.')).toBeNull();
+    expect(within(child).getByText('Lendo documento')).toBeTruthy();
+    expect(within(child).queryByText('ler_documento')).toBeNull();
+    expect(within(child).queryByText('Documento conferido.')).toBeNull();
+    expect(within(child).getByText('Concluída')).toBeTruthy();
     expect(within(child).getByText('A exigência principal foi confirmada.')).toBeTruthy();
   });
 });

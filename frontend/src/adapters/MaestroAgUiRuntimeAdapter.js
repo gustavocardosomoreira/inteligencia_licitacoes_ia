@@ -55,9 +55,9 @@ function useConversationRuntime({ apiBase, workspaceId, controls }) {
   const runtime = useAgUiRuntime({
     agent: transport.agent,
     adapters: { history },
-    // Keep reasoning boundaries in the runtime so the UI can render structural
-    // "Pensando…" activity markers. The Maestro presentation never renders CoT text.
-    showThinking: true,
+    // Reasoning may continue through the AGY/AG-UI lifecycle, but it is not a
+    // Maestro product surface. Public activity is tools + explicit commentary.
+    showThinking: false,
     unstable_enableMessageQueue: true,
     isSendDisabled: !conversationId || loadedId !== conversationId,
     onError(error) {

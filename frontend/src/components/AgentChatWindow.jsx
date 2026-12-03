@@ -58,6 +58,7 @@ function AgentChatWindowBody({ adapter, displayMode, isOpen, onClose }) {
     cancelTurn,
   } = adapter;
 
+  const emptyConversation = useAuiState(state => state.thread.isEmpty);
   const hasActiveRun = isRunning;
   const presentationState = analysisStatus === 'checkpoint'
     ? 'needs-input'
@@ -356,7 +357,7 @@ function AgentChatWindowBody({ adapter, displayMode, isOpen, onClose }) {
                 left: `calc(50% - ${desktopPanelBounds.width / 2}px)`,
                 width: `${desktopPanelBounds.width}px`,
                 maxWidth: '94vw',
-                height: `${desktopPanelBounds.height}px`,
+                height: `${useDefaultThread && emptyConversation && !isRunning ? Math.min(300, desktopPanelBounds.height) : desktopPanelBounds.height}px`,
                 maxHeight: 'calc(100vh - 32px)',
                 borderRadius: '16px',
                 border: '1px solid var(--maestro-panel-border)',
@@ -455,13 +456,9 @@ function AgentChatWindowBody({ adapter, displayMode, isOpen, onClose }) {
 
             <MaestroThreadSwitcher onNewThreadIntent={prepareNewThread} />
 
-            {(isRunning || analysisStatus === 'checkpoint') && (
-              <span style={{ fontSize: '10.5px', color: analysisStatus === 'checkpoint' ? '#eab308' : '#0284c7', display: 'flex', alignItems: 'center', gap: '4px', fontWeight: '600' }}>
-                {analysisStatus === 'checkpoint' ? (
-                  <><HelpCircle size={11} /> Decisão pendente</>
-                ) : (
-                  <><Loader2 size={11} className="animate-spin" /> Analisando...</>
-                )}
+            {analysisStatus === 'checkpoint' && (
+              <span style={{ fontSize: '10.5px', color: '#eab308', display: 'flex', alignItems: 'center', gap: '4px', fontWeight: '600' }}>
+                <HelpCircle size={11} /> Decisão pendente
               </span>
             )}
           </div>

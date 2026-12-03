@@ -72,7 +72,9 @@ Assistant UI e não precisam sobreviver a reinício do servidor.
 
 Autocomplete de candidatos/comandos, referências canônicas, checkpoints,
 investigações, artefatos e o shell responsivo continuam compostos com a conversa.
-O modo de exibir reasoning é apenas apresentação frontend.
+Reasoning/Chain-of-Thought pode continuar no lifecycle interno, mas não possui
+projeção visual. A atividade pública do turno reúne ferramentas e comentários
+explícitos, opcionais e breves, em um único `RunActivity`; a resposta final fica fora.
 
 Minimizar conserva a árvore, o rascunho, as referências e o foco. As regras
 atuais de persistência de conversas e de rascunho não foram redesenhadas nesta

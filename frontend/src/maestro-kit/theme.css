@@ -121,7 +121,6 @@
   overscroll-behavior: contain;
 }
 .maestro-kit-thread .maestro-kit-run { margin-block: 0 0.625rem; }
-.maestro-kit-thread .maestro-tool-details { background: var(--code-surface); border-color: var(--border); }
 .maestro-kit-thread .aui-md a:not(.citation-badge) { text-decoration: underline; text-underline-offset: 2px; }
 .maestro-kit-thread :where(.maestro-run-trigger, .maestro-document-link, summary):focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
 .maestro-kit-thread .maestro-kit-checkpoint {

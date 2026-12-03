@@ -603,7 +603,8 @@ describe('AgentChatWindow Component (Ticket 1 / Issue #77 Comprehensive QA Suite
           content: [
             { type: 'text', text: 'Fala intermediária que deve recolher.' },
             { type: 'reasoning', id: 'reasoning-settled', text: 'COT PERSISTIDO QUE NÃO PODE APARECER' },
-            { type: 'tool-call', toolCallId: 'tool-settled', toolName: 'listar_candidatos', args: {}, result: 'Concluída.' },
+            { type: 'tool-call', toolCallId: 'tool-settled', toolName: 'listar_candidatos',
+              args: { query: 'manutenção de elevadores', secret: 'NÃO EXIBIR' }, result: 'Concluída.' },
           ],
         },
         {
@@ -637,6 +638,9 @@ describe('AgentChatWindow Component (Ticket 1 / Issue #77 Comprehensive QA Suite
       expect(screen.getByText('Fala intermediária que deve recolher.')).toBeDefined();
       expect(screen.queryByText(/COT PERSISTIDO/)).toBeNull();
       expect(screen.getByTestId('run-tool-call')).toBeDefined();
+      expect(screen.getByText('Consultando contratações')).toBeDefined();
+      expect(screen.getByText(/manutenção de elevadores/)).toBeDefined();
+      expect(screen.queryByText(/NÃO EXIBIR/)).toBeNull();
     } finally {
       Object.assign(mockAdapterData, previous);
       window.history.replaceState(null, '', originalPath);
@@ -747,8 +751,10 @@ describe('AgentChatWindow Activity Pills (Bug 2 & 3)', () => {
     Object.assign(mockAdapterData, {
       messages: [],
       activity: [
-        { id: 'act-1', turn_id: 'turn-1', summary: 'Thinking 1', created_at: new Date().toISOString() },
-        { id: 'act-2', turn_id: 'turn-2', summary: 'Thinking 2', created_at: new Date().toISOString() }
+        { id: 'act-1', turn_id: 'turn-1', event_type: 'tool', status: 'failed',
+          metadata: { tool_name: 'listar_candidatos' }, summary: 'Consulta falhou', created_at: new Date().toISOString() },
+        { id: 'act-2', turn_id: 'turn-2', event_type: 'tool', status: 'stopped',
+          metadata: { tool_name: 'listar_candidatos' }, summary: 'Consulta interrompida', created_at: new Date().toISOString() }
       ],
       turns: [
         { id: 'turn-1', outcome_status: 'failed' },
@@ -892,6 +898,9 @@ describe('AgentChatWindow Activity Pills (Bug 2 & 3)', () => {
       activity: [{
         id: 'act-stopped-empty',
         turn_id: 'turn-stopped-empty',
+        event_type: 'tool',
+        status: 'stopped',
+        metadata: { tool_name: 'listar_candidatos' },
         summary: 'Execução interrompida.',
         created_at: '2026-09-05T12:00:00Z',
       }],
@@ -931,6 +940,9 @@ describe('AgentChatWindow Activity Pills (Bug 2 & 3)', () => {
       activity: [{
         id: 'act-1',
         turn_id: 'turn-1',
+        event_type: 'tool',
+        status: 'running',
+        metadata: { tool_name: 'listar_candidatos' },
         summary: 'Consultando candidatos.',
         created_at: '2026-09-05T12:00:00Z',
       }],
@@ -951,7 +963,7 @@ describe('AgentChatWindow Activity Pills (Bug 2 & 3)', () => {
     expect(activity.textContent).toContain('Execução em andamento');
   });
 
-  it('renders distinct A, tool and B parts in protocol order in verbose mode', () => {
+  it('omits reasoning while preserving public tools and the final answer', () => {
     const previous = { ...mockAdapterData };
     useWorkspaceStore.setState({
       currentWorkspace: { id: 'ws-123', name: 'Test' },
@@ -981,17 +993,17 @@ describe('AgentChatWindow Activity Pills (Bug 2 & 3)', () => {
       fireEvent.click(screen.getByTestId('resting-chat-pill'));
       const activity = screen.getByTestId('run-activity');
       fireEvent.click(within(activity).getByRole('button', { name: 'Execução concluída' }));
-      const parts = activity.querySelectorAll('[data-testid="run-reasoning"], [data-testid="run-tool-call"]');
-      expect(Array.from(parts, (part) => part.textContent)).toEqual([
-        'Texto A', 'listar_candidatosConsulta concluída', 'Texto B',
-      ]);
+      expect(activity.querySelectorAll('[data-testid="run-reasoning"]')).toHaveLength(0);
+      expect(within(activity).getAllByTestId('run-tool-call')).toHaveLength(1);
+      expect(screen.queryByText('Texto A')).toBeNull();
+      expect(screen.queryByText('Texto B')).toBeNull();
       expect(screen.getByText('Resposta final')).toBeDefined();
     } finally {
       Object.assign(mockAdapterData, previous);
     }
   });
 
-  it('restores one stopped Run Activity with grouped tools and safe reasoning summary', () => {
+  it('restores one stopped Run Activity with tools and no reasoning summary', () => {
     useWorkspaceStore.setState({
       currentWorkspace: { id: 'ws-123', name: 'Test' },
       analysisStatus: 'idle',
@@ -1062,7 +1074,7 @@ describe('AgentChatWindow Activity Pills (Bug 2 & 3)', () => {
     expect(activities).toHaveLength(1);
     expect(activities[0].textContent).toContain('Execução interrompida');
     fireEvent.click(within(activities[0]).getByRole('button', { name: 'Execução interrompida' }));
-    expect(activities[0].textContent).toContain('O agente atualizou o raciocínio.');
+    expect(activities[0].textContent).not.toContain('O agente atualizou o raciocínio.');
     expect(activities[0].textContent).toContain('Executando listar_candidatos.');
     expect(activities[0].textContent).toContain('Executando obter_detalhes_candidato.');
     expect(within(activities[0]).getByTestId('run-tool-group')).toBeDefined();
