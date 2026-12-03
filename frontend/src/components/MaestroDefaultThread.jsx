@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useRef, useState } from 'react';
-import { ComposerPrimitive, QueueItemPrimitive, unstable_useTriggerPopoverRootContext, useAui, useAuiState } from '@assistant-ui/react';
+import { ComposerPrimitive, QueueItemPrimitive, ThreadPrimitive, createThreadRowsSelector, unstable_useTriggerPopoverRootContext, useAui, useAuiState } from '@assistant-ui/react';
 import { FileText, Plus } from 'lucide-react';
 import { defaultUrlTransform } from 'react-markdown';
 import { AssistantMessage as DefaultAssistantMessage, Thread, ThreadComposer } from '@/components/assistant-ui/elements/thread.aui';
@@ -11,13 +11,23 @@ import { TooltipIconButton } from '@/components/assistant-ui/elements/tooltip-ic
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { useWorkspaceStore } from '../store/workspaceStore';
 import { PLAIN_TEXT_FORMATTER, useMaestroComposerExtensions } from './MaestroComposerExtensions';
-import { MaestroActivityPresentation } from './MaestroActivityPrototype';
-import { ActivityParts, citationLinks, MAESTRO_CITATION_RENDERER, MaestroPrototypeSwitcher } from './MaestroConversation';
+import { MaestroActivityPresentation, PrototypeThinking } from './MaestroActivityPrototype';
+import { ActivityParts, citationLinks, MAESTRO_CITATION_RENDERER, MaestroPrototypeSwitcher, ToolCallPart } from './MaestroConversation';
 import '@fontsource-variable/public-sans';
 import '@fontsource-variable/jetbrains-mono';
 import '../maestro-kit/theme.css';
 
 const Presentation = createContext(null);
+const MAESTRO_THREAD_ROWS = createThreadRowsSelector();
+
+function formatWorkedDuration(milliseconds) {
+  if (!Number.isFinite(milliseconds) || milliseconds < 0) return null;
+  const seconds = Math.max(1, Math.round(milliseconds / 1000));
+  if (seconds < 60) return `${seconds} s`;
+  const minutes = Math.floor(seconds / 60);
+  const remainder = seconds % 60;
+  return remainder ? `${minutes} min ${remainder} s` : `${minutes} min`;
+}
 
 function CitedMarkdown() {
   return <MarkdownText preprocess={citationLinks} components={MAESTRO_CITATION_RENDERER}
@@ -33,6 +43,7 @@ function useMaestroTurnPresentation() {
   const nextUserIndex = nextUserOffset < 0 ? messages.length : index + 1 + nextUserOffset;
   const turnStart = previousUserIndex + 1;
   const turnMessages = messages.slice(turnStart, nextUserIndex);
+  const turnMessageId = messages[previousUserIndex]?.id ?? turnMessages[0]?.id;
   const lastAssistantOffset = turnMessages.findLastIndex(entry => entry.role === 'assistant');
   const lastTextAssistantOffset = turnMessages.findLastIndex(entry => (
     entry.role === 'assistant' && entry.content?.some(part => part.type === 'text' && part.text?.trim())
@@ -42,13 +53,81 @@ function useMaestroTurnPresentation() {
     threadRunning || turnMessages.some(entry => entry.role === 'assistant'
       && ['running', 'in_progress', 'requires-action'].includes(entry.status?.type))
   );
-  return { turnLive, visible: turnLive || index === settledVisibleIndex };
+  return { turnLive, turnMessageId, visible: turnLive || index === settledVisibleIndex };
+}
+
+function SettledActivityRow({ info }) {
+  if (info.type !== 'part') return null;
+  const { part } = info;
+  switch (part.type) {
+    case 'text':
+      return <CitedMarkdown />;
+    case 'reasoning':
+      return <PrototypeThinking />;
+    case 'tool-call':
+      return part.toolUI ?? <ToolCallPart part={part} />;
+    case 'data':
+      return part.dataRendererUI ?? null;
+    default:
+      return null;
+  }
+}
+
+function settledStatus(message) {
+  const outcome = message.metadata?.custom?.run_outcome;
+  if (outcome === 'failed' || (message.status?.type === 'incomplete' && message.status.reason === 'error')) return 'error';
+  if (['stopped', 'cancelled'].includes(outcome) || ['cancelled', 'canceled'].includes(message.status?.reason)) return 'cancelled';
+  return 'complete';
+}
+
+function SettledTurnContent({ message, turnMessageId }) {
+  const rows = useAuiState(MAESTRO_THREAD_ROWS);
+  const messages = useAuiState(s => s.thread.messages);
+  const [open, setOpen] = useState(false);
+  const finalTextIndex = message.content.findLastIndex(part => part.type === 'text' && part.text?.trim());
+  const messageById = new Map(messages.map(entry => [entry.id, entry]));
+  const finalRow = rows.find(row => row.type === 'part' && row.messageId === message.id
+    && row.indices.length === 1 && row.indices[0] === finalTextIndex);
+  const activityRows = rows.filter(row => {
+    return row.type === 'part' && row.turnMessageId === turnMessageId && row !== finalRow;
+  });
+  const turnEnd = rows.find(row => row.type === 'turn-end' && row.turnMessageId === turnMessageId);
+  const custom = message.metadata?.custom || {};
+  const persistedStart = Date.parse(custom.run_started_at || '');
+  const persistedEnd = Date.parse(custom.run_completed_at || '');
+  const nativeDuration = turnEnd?.completedAt == null ? null : turnEnd.completedAt - turnEnd.startedAt;
+  const persistedDuration = Number.isFinite(persistedStart) && Number.isFinite(persistedEnd)
+    ? persistedEnd - persistedStart : null;
+  const durationLabel = formatWorkedDuration(nativeDuration ?? persistedDuration);
+  const status = settledStatus(message);
+  const statusLabel = status === 'error' ? 'Falhou após'
+    : status === 'cancelled' ? 'Interrompido após'
+      : durationLabel ? 'Trabalhou por' : 'Atividade concluída';
+  const entries = activityRows.map(row => {
+    const source = messageById.get(row.messageId);
+    const type = source?.parts?.[row.indices[0]]?.type ?? source?.content?.[row.indices[0]]?.type;
+    return {
+      id: row.key,
+      kind: type === 'tool-call' ? 'tool' : 'commentary',
+      label: '',
+      content: <ThreadPrimitive.Row row={row}>{info => <SettledActivityRow info={info} />}</ThreadPrimitive.Row>,
+    };
+  });
+  return <>
+    {entries.length > 0 && <RunActivity status={status} statusLabel={statusLabel} durationLabel={durationLabel}
+      entries={entries} open={open} onOpenChange={setOpen} className="maestro-kit-run" />}
+    {finalRow && <ThreadPrimitive.Row row={finalRow}>{info => (
+      info.type === 'part' && info.part.type === 'text' ? <CitedMarkdown /> : null
+    )}</ThreadPrimitive.Row>}
+  </>;
 }
 
 function ActivityContent() {
   const message = useAuiState(s => s.message);
-  const { turnLive } = useMaestroTurnPresentation();
-  return <ActivityParts message={message} Text={CitedMarkdown} live={turnLive} />;
+  const { turnLive, turnMessageId } = useMaestroTurnPresentation();
+  return turnLive
+    ? <ActivityParts message={message} Text={CitedMarkdown} live />
+    : <SettledTurnContent message={message} turnMessageId={turnMessageId} />;
 }
 
 function MaestroAssistantMessage() {
