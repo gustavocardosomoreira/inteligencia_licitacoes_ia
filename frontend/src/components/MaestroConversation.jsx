@@ -178,7 +178,7 @@ function NativeSubagentCard({ message }) {
   );
 }
 
-function ToolCallPart({ part }) {
+export function ToolCallPart({ part }) {
   const { variant } = useContext(MaestroActivityPresentation);
   if (variant) return <PrototypeToolDisclosure part={part}>
     {(part.messages || []).map(message => <NativeSubagentCard key={message.id} message={message} />)}

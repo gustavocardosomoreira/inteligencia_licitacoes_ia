@@ -610,6 +610,10 @@ describe('AgentChatWindow Component (Ticket 1 / Issue #77 Comprehensive QA Suite
           id: 'settled-turn-final',
           role: 'assistant',
           status: { type: 'complete' },
+          metadata: { custom: {
+            run_started_at: '2026-09-05T12:00:00Z',
+            run_completed_at: '2026-09-05T12:00:08Z',
+          } },
           content: [{ type: 'text', text: 'Resposta final preservada.' }],
         },
       ],
@@ -625,8 +629,14 @@ describe('AgentChatWindow Component (Ticket 1 / Issue #77 Comprehensive QA Suite
       expect(screen.getByText('Resposta final preservada.')).toBeDefined();
       expect(screen.queryByText('Fala intermediária que deve recolher.')).toBeNull();
       expect(screen.queryByText(/COT PERSISTIDO/)).toBeNull();
-      expect(screen.queryByTestId('run-activity')).toBeNull();
+      const activity = document.querySelector('[data-slot="run-activity"]');
+      expect(activity).toBeDefined();
+      expect(within(activity).getByRole('button', { name: 'Trabalhou por 8 s' })).toBeDefined();
       expect(screen.queryByTestId('run-tool-call')).toBeNull();
+      fireEvent.click(within(activity).getByRole('button', { name: 'Trabalhou por 8 s' }));
+      expect(screen.getByText('Fala intermediária que deve recolher.')).toBeDefined();
+      expect(screen.queryByText(/COT PERSISTIDO/)).toBeNull();
+      expect(screen.getByTestId('run-tool-call')).toBeDefined();
     } finally {
       Object.assign(mockAdapterData, previous);
       window.history.replaceState(null, '', originalPath);
