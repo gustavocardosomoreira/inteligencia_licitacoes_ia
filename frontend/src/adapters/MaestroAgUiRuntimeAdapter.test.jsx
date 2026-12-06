@@ -146,7 +146,11 @@ describe('Maestro native AG-UI bridge', () => {
       run.emit({ type: 'REASONING_MESSAGE_CONTENT', messageId: 'reasoning-a', delta: 'COT SECRETO A' });
     });
 
-    expect(await screen.findByText('Primeira fala do turno.')).toBeDefined();
+    const activitySelector = '[data-slot="run-activity"]';
+    const liveTrigger = await screen.findByRole('button', { name: 'Trabalhando' });
+    expect(screen.queryByText('Primeira fala do turno.')).toBeNull();
+    fireEvent.click(liveTrigger);
+    expect(await within(liveTrigger.closest(activitySelector)).findByText('Primeira fala do turno.')).toBeDefined();
     expect(screen.queryByText('Pensando…')).toBeNull();
     expect(screen.queryByText(/COT SECRETO/)).toBeNull();
 
@@ -160,9 +164,11 @@ describe('Maestro native AG-UI bridge', () => {
       run.emit({ type: 'REASONING_MESSAGE_CONTENT', messageId: 'reasoning-b', delta: 'COT SECRETO B' });
     });
 
-    expect(await screen.findByText('Segunda fala do turno.')).toBeDefined();
+    const currentTrigger = screen.getByRole('button', { name: 'Trabalhando' });
+    expect(currentTrigger.getAttribute('aria-expanded')).toBe('true');
+    expect(await within(currentTrigger.closest(activitySelector)).findByText('Segunda fala do turno.')).toBeDefined();
     expect(screen.queryByText(/COT SECRETO/)).toBeNull();
-    expect(document.querySelectorAll('[data-slot="run-activity"]').length).toBeGreaterThanOrEqual(1);
+    expect(document.querySelectorAll(activitySelector)).toHaveLength(1);
 
     await act(async () => {
       const run = http.runs[0];
@@ -177,7 +183,7 @@ describe('Maestro native AG-UI bridge', () => {
     await waitFor(() => expect(screen.queryByText('Primeira fala do turno.')).toBeNull());
     expect(screen.queryByText('Segunda fala do turno.')).toBeNull();
     expect(screen.queryByText(/COT SECRETO/)).toBeNull();
-    const activity = document.querySelector('[data-slot="run-activity"]');
+    const activity = document.querySelector(activitySelector);
     expect(activity).toBeDefined();
     const trigger = within(activity).getByRole('button', { name: /Trabalhou por/ });
     fireEvent.click(trigger);

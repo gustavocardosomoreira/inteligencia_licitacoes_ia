@@ -8,62 +8,86 @@ export const MaestroActivityPresentation = createContext({ variant: null });
 const TOOL_LABELS = {
   ler_documento: 'Lendo documento',
   documento_ler: 'Lendo documento',
-  obter_detalhes: 'Consultando detalhes',
-  obter_detalhes_candidato: 'Consultando detalhes',
-  consultar_detalhes: 'Consultando detalhes',
-  contratacao_detalhes: 'Consultando detalhes',
+  obter_detalhes: 'Consultando contratação',
+  obter_detalhes_candidato: 'Consultando contratação',
+  consultar_detalhes: 'Consultando contratação',
+  contratacao_detalhes: 'Consultando contratação',
   pesquisar_licitacoes: 'Pesquisando referências',
   web_pesquisar: 'Pesquisando referências',
+  buscar_pncp: 'Buscando contratações',
+  buscar_evidencias_preco: 'Buscando preços',
   listar_candidatos: 'Consultando contratações',
   contratacoes_listar: 'Consultando contratações',
+  listar_fontes_referenciais: 'Consultando fontes',
+  ler_fonte_referencial: 'Lendo referência',
+  consultar_pesquisa_precos: 'Consultando preços',
+  registrar_observacao_preco: 'Registrando preço',
+  registrar_comparabilidade_preco: 'Registrando comparabilidade',
+  salvar_analise: 'Salvando análise',
+  gerar_relatorio_art23: 'Gerando relatório',
   invoke_subagent: 'Analisando com subagente',
   start_subagent: 'Analisando com subagente',
 };
 
-const SAFE_TARGET_KEYS = [
-  'query', 'search_query', 'termo', 'busca', 'texto',
-  'candidate_id', 'candidato_id', 'contratacao_id', 'pncp_id', 'numero_controle_pncp',
-  'documento', 'document_id', 'arquivo', 'filename', 'nome', 'titulo', 'item', 'item_id',
-];
+const DOCUMENT_TOOLS = new Set(['ler_documento', 'documento_ler']);
+const DETAIL_TOOLS = new Set(['obter_detalhes', 'obter_detalhes_candidato', 'consultar_detalhes', 'contratacao_detalhes']);
+const SEARCH_TOOLS = new Set(['buscar_pncp', 'buscar_evidencias_preco', 'pesquisar_licitacoes', 'web_pesquisar']);
 
-function compactTarget(value) {
-  if (typeof value === 'number' && Number.isFinite(value)) return String(value);
+function publicText(value) {
   if (typeof value !== 'string') return null;
-  const compact = value.replace(/\s+/g, ' ').trim();
-  if (!compact) return null;
-  return compact.length > 84 ? `${compact.slice(0, 81)}…` : compact;
+  const text = value.replace(/\s+/g, ' ').trim();
+  if (!text || /(?:https?:\/\/|[\\/]|(?:token|secret|password|api[_-]?key)\s*[:=]|\bBearer\s)/i.test(text)) return null;
+  return text;
 }
 
-function targetFromValue(value) {
-  const scalar = compactTarget(value);
-  if (scalar) return scalar;
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
-  for (const key of ['titulo', 'nome', 'filename', 'numero', 'id']) {
-    const nested = compactTarget(value[key]);
-    if (nested) return nested;
-  }
-  return null;
+function publicFilename(value) {
+  const text = publicText(value);
+  return text && /\.(?:pdf|docx?|xlsx?|odt|ods|txt|csv|pptx?)$/i.test(text) ? text : null;
 }
 
 export function activityToolLabel(part) {
-  return TOOL_LABELS[part.toolName] || (part.toolName || 'Ferramenta').replaceAll('_', ' ');
+  return TOOL_LABELS[part.toolName] || 'Executando ferramenta';
 }
 
 export function activityToolTarget(part) {
   const args = part?.args;
   if (!args || typeof args !== 'object' || Array.isArray(args)) return null;
-  for (const key of SAFE_TARGET_KEYS) {
-    if (!(key in args)) continue;
-    const target = targetFromValue(args[key]);
-    if (target) return target;
+  // assistant-ui can expose a best-effort parse of an unfinished argument stream.
+  // Wait for valid JSON before projecting any public target.
+  if (typeof part.argsText === 'string') {
+    try {
+      JSON.parse(part.argsText);
+    } catch {
+      return null;
+    }
   }
+  if (DOCUMENT_TOOLS.has(part.toolName)) {
+    const file = args.arquivo;
+    return publicFilename(typeof file === 'object' && file !== null ? file.filename ?? file.nome : file)
+      ?? publicFilename(args.filename);
+  }
+  if (DETAIL_TOOLS.has(part.toolName)) {
+    const value = args.candidate_id ?? args.candidato_id ?? args.contratacao_id;
+    if ((typeof value === 'number' || typeof value === 'string') && /^\d+$/.test(String(value))) return String(value);
+    const pncp = args.numero_controle_pncp;
+    return typeof pncp === 'string' && /^\d{14}-\d-\d+\/\d{4}$/.test(pncp) ? pncp : null;
+  }
+  if (SEARCH_TOOLS.has(part.toolName)) return publicText(args.query ?? args.search_query ?? args.termo);
   return null;
 }
 
 export function activityToolSummary(part) {
   const label = activityToolLabel(part);
   const target = activityToolTarget(part);
-  return target ? `${label} · ${target}` : label;
+  if (!target) return label;
+  if (DOCUMENT_TOOLS.has(part.toolName)) return `Lendo “${target}”`;
+  if (SEARCH_TOOLS.has(part.toolName)) return `Buscando “${target}”`;
+  return `${label} ${target}`;
+}
+
+export function isActivityToolRunning(part, turnRunning) {
+  return Boolean(turnRunning && !part.isError && part.status?.type !== 'incomplete'
+    && (part.isPreliminary === true || part.result === undefined));
 }
 
 // Reuse only explicit source URLs supplied with a document. Never guess a URL
@@ -81,8 +105,7 @@ function documentLink(part) {
 export function PrototypeToolDisclosure({ part, children, testId = 'run-tool-call' }) {
   const failed = part.isError === true || part.status?.type === 'incomplete';
   const threadRunning = useAuiState(state => state.thread.isRunning);
-  const running = !failed && (part.isPreliminary === true || part.status?.type === 'running'
-    || (threadRunning && part.result === undefined));
+  const running = isActivityToolRunning(part, threadRunning);
   const source = documentLink(part);
   const target = activityToolTarget(part);
   const StatusIcon = running ? Loader2 : failed ? Wrench : Check;

@@ -4,6 +4,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { act, render, screen, fireEvent, cleanup, waitFor, within } from '@testing-library/react';
 import { useExternalStoreRuntime } from '@assistant-ui/react';
 import { AgentChatWindow } from './AgentChatWindow';
+import { activityToolSummary } from './MaestroActivityPrototype';
 import { useWorkspaceStore } from '../store/workspaceStore';
 
 const originalSearchBrowserReferences = useWorkspaceStore.getState().searchBrowserReferences;
@@ -599,11 +600,11 @@ describe('AgentChatWindow Component (Ticket 1 / Issue #77 Comprehensive QA Suite
         {
           id: 'settled-turn-intermediate',
           role: 'assistant',
-          status: { type: 'complete' },
+          status: { type: 'requires-action', reason: 'tool-calls' },
           content: [
             { type: 'text', text: 'Fala intermediária que deve recolher.' },
             { type: 'reasoning', id: 'reasoning-settled', text: 'COT PERSISTIDO QUE NÃO PODE APARECER' },
-            { type: 'tool-call', toolCallId: 'tool-settled', toolName: 'listar_candidatos',
+            { type: 'tool-call', toolCallId: 'tool-settled', toolName: 'buscar_pncp',
               args: { query: 'manutenção de elevadores', secret: 'NÃO EXIBIR' }, result: 'Concluída.' },
           ],
         },
@@ -638,7 +639,7 @@ describe('AgentChatWindow Component (Ticket 1 / Issue #77 Comprehensive QA Suite
       expect(screen.getByText('Fala intermediária que deve recolher.')).toBeDefined();
       expect(screen.queryByText(/COT PERSISTIDO/)).toBeNull();
       expect(screen.getByTestId('run-tool-call')).toBeDefined();
-      expect(screen.getByText('Consultando contratações')).toBeDefined();
+      expect(screen.getByText('Buscando contratações')).toBeDefined();
       expect(screen.getByText(/manutenção de elevadores/)).toBeDefined();
       expect(screen.queryByText(/NÃO EXIBIR/)).toBeNull();
     } finally {
@@ -646,6 +647,110 @@ describe('AgentChatWindow Component (Ticket 1 / Issue #77 Comprehensive QA Suite
       window.history.replaceState(null, '', originalPath);
     }
   }, 15000);
+
+  it('summarizes the newest active tool and keeps the last shown tool between calls', async () => {
+    const previous = { ...mockAdapterData };
+    const originalPath = window.location.href;
+    window.history.replaceState(null, '', '/');
+    mockAdapterState.rawMessages = true;
+    const first = { type: 'tool-call', toolCallId: 'tool-first', toolName: 'buscar_pncp',
+      args: { query: 'piso tátil' } };
+    const second = { type: 'tool-call', toolCallId: 'tool-second', toolName: 'ler_documento',
+      args: { arquivo: 'projeto.pdf', source_ref: 'interno-privado' } };
+    const comment = { type: 'text', text: 'Vou comparar as referências disponíveis.' };
+    const setMessages = (parts, running = true) => Object.assign(mockAdapterData, {
+      messages: [
+        { id: 'user-live', role: 'user', content: 'Analise.' },
+        { id: 'assistant-live', role: 'assistant', status: { type: running ? 'running' : 'complete' },
+          metadata: { custom: { run_started_at: new Date(Date.now() - 12000).toISOString() } },
+          content: parts },
+      ],
+      activity: [], turns: [], isRunning: running,
+    });
+    setMessages([comment, first, second]);
+    try {
+      const { rerender } = render(<AgentChatWindow isOpen />);
+      fireEvent.click(screen.getByTestId('resting-chat-pill'));
+      await screen.findByRole('textbox', { name: 'Mensagem ao Maestro' }, { timeout: 10000 });
+      const activity = document.querySelector('[data-slot="run-activity"]');
+      const trigger = within(activity).getByRole('button', { name: 'Trabalhando' });
+      expect(trigger.textContent).toContain('Lendo “projeto.pdf”');
+      expect(trigger.textContent).toMatch(/\d+ s/);
+      expect(screen.queryByText(comment.text)).toBeNull();
+      fireEvent.click(trigger);
+      expect(screen.getByText(comment.text)).toBeDefined();
+      expect(screen.queryByText(/interno-privado/)).toBeNull();
+      fireEvent.click(trigger);
+      setMessages([comment, first, { ...second, result: 'ok' }]);
+      rerender(<AgentChatWindow isOpen />);
+      await waitFor(() => expect(within(activity).getByRole('status').textContent).toContain('Buscando “piso tátil”'));
+      const followUp = { type: 'text', text: 'Os documentos confirmam a referência.' };
+      setMessages([comment, { ...first, result: 'ok' }, { ...second, result: 'ok' }, followUp]);
+      rerender(<AgentChatWindow isOpen />);
+      await waitFor(() => {
+        expect(within(activity).getByRole('status').textContent).toContain('Buscando “piso tátil”');
+        expect(screen.queryByText(followUp.text)).toBeNull();
+      });
+    } finally {
+      Object.assign(mockAdapterData, previous);
+      window.history.replaceState(null, '', originalPath);
+    }
+  }, 15000);
+
+  it.each([
+    ['complete', 'stop', null],
+    ['incomplete', 'cancelled', /Interrompido/],
+    ['incomplete', 'error', /Falhou/],
+  ])('keeps text-only turns in activity until %s (%s)', async (type, reason, terminalLabel) => {
+    const previous = { ...mockAdapterData };
+    const originalPath = window.location.href;
+    window.history.replaceState(null, '', '/');
+    mockAdapterState.rawMessages = true;
+    const text = 'O preço de referência é R$ 84,50 por m².';
+    const setMessages = status => Object.assign(mockAdapterData, {
+      messages: [
+        { id: 'user-text-only', role: 'user', content: 'Qual é o preço?' },
+        { id: 'assistant-text-only', role: 'assistant', status, content: [{ type: 'text', text }] },
+      ],
+      activity: [], turns: [], isRunning: status.type === 'running',
+    });
+    setMessages({ type: 'running' });
+    try {
+      const { rerender } = render(<AgentChatWindow isOpen />);
+      fireEvent.click(screen.getByTestId('resting-chat-pill'));
+      await screen.findByRole('textbox', { name: 'Mensagem ao Maestro' }, { timeout: 10000 });
+      const activity = document.querySelector('[data-slot="run-activity"]');
+      expect(within(activity).getByRole('status').textContent).toBe('Trabalhando');
+      expect(screen.queryByText(text)).toBeNull();
+      fireEvent.click(within(activity).getByRole('button', { name: 'Trabalhando' }));
+      expect(await within(activity).findByText(text)).toBeDefined();
+      setMessages({ type, reason });
+      rerender(<AgentChatWindow isOpen />);
+      if (terminalLabel) {
+        const trigger = within(activity).getByRole('button', { name: terminalLabel });
+        await waitFor(() => expect(trigger.getAttribute('aria-expanded')).toBe('false'));
+        expect(screen.queryByText(text)).toBeNull();
+        expect(screen.queryByRole('button', { name: 'Copiar' })).toBeNull();
+        fireEvent.click(trigger);
+        expect(within(activity).getByText(text)).toBeDefined();
+      } else {
+        expect(await screen.findByText(text)).toBeDefined();
+        expect(document.querySelector('[data-slot="run-activity"]')).toBeNull();
+      }
+    } finally {
+      Object.assign(mockAdapterData, previous);
+      window.history.replaceState(null, '', originalPath);
+    }
+  }, 15000);
+
+  it('uses public tool targets only after complete arguments and rejects internal paths', () => {
+    const document = { toolName: 'ler_documento', args: { arquivo: 'projeto.pdf' } };
+    expect(activityToolSummary({ ...document, argsText: '{"arquivo":"projeto.pdf' })).toBe('Lendo documento');
+    expect(activityToolSummary({ ...document, argsText: '{"arquivo":"projeto.pdf"}' })).toBe('Lendo “projeto.pdf”');
+    expect(activityToolSummary({ ...document, args: { arquivo: '/private/projeto.pdf' } })).toBe('Lendo documento');
+    expect(activityToolSummary({ toolName: 'obter_detalhes_candidato', args: { candidate_id: 5681 } })).toBe('Consultando contratação 5681');
+    expect(activityToolSummary({ toolName: 'internal_tool', args: { query: 'private value' } })).toBe('Executando ferramenta');
+  });
 
   it('minimizes active window when Escape key is pressed', () => {
     render(<AgentChatWindow isOpen={true} />);

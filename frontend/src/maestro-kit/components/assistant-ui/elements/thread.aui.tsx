@@ -194,6 +194,12 @@ const isHistoryLoadingView = (s: AssistantState) =>
   !s.thread.isDisabled &&
   !s.threads.isLoading;
 
+const isMaestroNewChatView = (s: AssistantState) =>
+  s.thread.messages.length === 0 && !s.thread.isLoading && !s.threads.isLoading;
+
+const isMaestroHistoryLoadingView = (s: AssistantState) =>
+  s.thread.messages.length === 0 && (s.thread.isLoading || s.threads.isLoading);
+
 const ThreadHistorySkeleton: FC = () => (
   <div
     data-slot="aui_thread-history-skeleton"
@@ -219,7 +225,7 @@ export const Thread: FC<ThreadProps> = ({
   components = EMPTY_COMPONENTS,
   autoFocus = true,
 }) => {
-  const isEmpty = useAuiState(isNewChatView);
+  const isEmpty = useAuiState(components.ReplaceTranscript ? isMaestroNewChatView : isNewChatView);
 
   return (
     <ThreadComponentsContext.Provider value={components}>
@@ -238,6 +244,8 @@ const ThreadRoot: FC<{ isEmpty: boolean; autoFocus: boolean }> = ({
     BeforeComposer,
     ReplaceTranscript,
   } = useContext(ThreadComponentsContext);
+  const newChatView = ReplaceTranscript ? isMaestroNewChatView : isNewChatView;
+  const historyLoadingView = ReplaceTranscript ? isMaestroHistoryLoadingView : isHistoryLoadingView;
 
   return (
     <ThreadPrimitive.Root
@@ -259,13 +267,13 @@ const ThreadRoot: FC<{ isEmpty: boolean; autoFocus: boolean }> = ({
         <div
           className={cn(
             "mx-auto flex w-full max-w-(--thread-max-width) flex-1 flex-col px-4 pt-4",
-            isEmpty && "justify-center",
+            isEmpty && !ReplaceTranscript && "justify-center",
           )}
         >
-          <AuiIf condition={isNewChatView}>
+          <AuiIf condition={newChatView}>
             <Welcome />
           </AuiIf>
-          <AuiIf condition={isHistoryLoadingView}>
+          <AuiIf condition={historyLoadingView}>
             <ThreadHistorySkeleton />
           </AuiIf>
 
@@ -278,7 +286,7 @@ const ThreadRoot: FC<{ isEmpty: boolean; autoFocus: boolean }> = ({
           <ThreadPrimitive.ViewportFooter
             className={cn(
               "aui-thread-viewport-footer bg-background flex flex-col gap-4 overflow-visible pb-4 md:pb-6",
-              !isEmpty &&
+              (!isEmpty || ReplaceTranscript) &&
                 "sticky bottom-0 mt-auto rounded-t-(--composer-radius)",
             )}
           >
@@ -286,7 +294,7 @@ const ThreadRoot: FC<{ isEmpty: boolean; autoFocus: boolean }> = ({
             <ThreadFollowupSuggestions />
             {BeforeComposer && <BeforeComposer />}
             <ComposerComponent autoFocus={autoFocus} />
-            <AuiIf condition={(s) => isNewChatView(s) && s.composer.isEmpty}>
+            <AuiIf condition={(s) => newChatView(s) && s.composer.isEmpty}>
               <ThreadSuggestions />
             </AuiIf>
           </ThreadPrimitive.ViewportFooter>
@@ -862,21 +870,19 @@ export const AssistantMessage: FC = () => {
         <MessageError />
       </div>
 
-      <div
+      {!AssistantContent && <div
         data-slot="aui_assistant-message-footer"
         className={cn("ms-1 flex items-center", ACTION_BAR_HEIGHT)}
       >
-        {AssistantContent ? <MaestroTextCopy /> : <>
-          <BranchPicker />
-          <AssistantActionBar />
-        </>}
-      </div>
+        <BranchPicker />
+        <AssistantActionBar />
+      </div>}
     </MessagePrimitive.Root>
   );
 };
 
-const MaestroTextCopy: FC = () => (
-  <AuiIf condition={(s) => s.message.content.some((p) => p.type === "text" && p.text.trim())}>
+export const MaestroTextCopy: FC = () => (
+  <div data-slot="aui_assistant-message-footer" className="-ms-1 flex min-h-7.5 items-center pt-0.5">
     <ActionBarPrimitive.Root
       hideWhenRunning
       autohide="not-last"
@@ -889,7 +895,7 @@ const MaestroTextCopy: FC = () => (
         </TooltipIconButton>
       </ActionBarPrimitive.Copy>
     </ActionBarPrimitive.Root>
-  </AuiIf>
+  </div>
 );
 
 const AssistantActionBar: FC = () => {

@@ -1,6 +1,7 @@
 "use client";
 
 import type { ReactNode } from "react";
+import { useEffect, useState } from "react";
 import { ChevronRightIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
 import {
@@ -8,7 +9,7 @@ import {
   CollapsibleContent,
   CollapsibleTrigger,
 } from "./collapsible-root";
-import { collapsePanel } from "./surfaces";
+import { collapsePanel, labelSwap, labelSwapIn, labelSwapOut, ShimmerLabel } from "./surfaces";
 
 export type RunActivityStatus =
   | "running"
@@ -21,7 +22,6 @@ export type RunActivityStatus =
 export type RunActivityEntry = {
   id: string;
   kind: "commentary" | "tool";
-  label: string;
   content: ReactNode;
 };
 
@@ -30,6 +30,9 @@ export type RunActivityProps = {
   statusLabel: string;
   /** Formatted from the caller's persisted run timing. */
   durationLabel?: ReactNode;
+  startedAt?: number;
+  actionLabel?: string;
+  actionInProgress?: boolean;
   entries: readonly RunActivityEntry[];
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -40,10 +43,46 @@ export type RunActivityProps = {
   className?: string;
 };
 
+function RunningDuration({ startedAt }: { startedAt: number }) {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  const seconds = Math.max(0, Math.floor((now - startedAt) / 1000));
+  const minutes = Math.floor(seconds / 60);
+  return <span aria-hidden="true"> · {minutes > 0 ? `${minutes} min ${seconds % 60} s` : `${seconds} s`}</span>;
+}
+
+function RunningAction({ label, inProgress }: { label: string; inProgress: boolean }) {
+  const [swap, setSwap] = useState<{ active: 0 | 1; labels: [string, string] }>({
+    active: 0, labels: [label, ""],
+  });
+  if (swap.labels[swap.active] !== label) {
+    const active = swap.active === 0 ? 1 : 0;
+    const labels: [string, string] = [...swap.labels];
+    labels[active] = label;
+    setSwap({ active, labels });
+  }
+  return (
+    <span aria-hidden="true" className="grid min-w-0 grid-cols-[minmax(0,1fr)] overflow-hidden">
+      {swap.labels.map((value, index) => (
+        <span key={index} className={cn(labelSwap, "block w-full min-w-0 truncate leading-normal",
+          swap.active === index ? labelSwapIn : labelSwapOut)}>
+          <ShimmerLabel active={inProgress && swap.active === index}>{value}</ShimmerLabel>
+        </span>
+      ))}
+    </span>
+  );
+}
+
 export function RunActivity({
   status,
   statusLabel,
   durationLabel,
+  startedAt,
+  actionLabel,
+  actionInProgress = true,
   entries,
   open,
   onOpenChange,
@@ -51,16 +90,15 @@ export function RunActivity({
   children,
   className,
 }: RunActivityProps) {
-  const latestActivity =
-    status === "running"
-      ? entries.findLast((entry) => entry.label.trim())?.label
-      : undefined;
-  const visibleStatusLabel = latestActivity ?? statusLabel;
-
   const summary = (
-    <span className="text-start tabular-nums">
-      {visibleStatusLabel}
+    <span className="flex min-w-0 flex-col text-start tabular-nums">
+      <span>{statusLabel}
+      {status === "running" && startedAt != null && <RunningDuration startedAt={startedAt} />}
       {durationLabel != null && <> {durationLabel}</>}
+      </span>
+      {status === "running" && !open && actionLabel && (
+        <RunningAction label={actionLabel} inProgress={actionInProgress} />
+      )}
     </span>
   );
 
@@ -98,6 +136,7 @@ export function RunActivity({
       {/* Announce the settled duration without announcing streaming timer ticks. */}
       <span role="status" aria-atomic="true" className="sr-only">
         {statusLabel}
+        {status === "running" && actionLabel && <>. {actionLabel}</>}
         {status !== "running" && durationLabel != null && <> {durationLabel}</>}
       </span>
       {attention}

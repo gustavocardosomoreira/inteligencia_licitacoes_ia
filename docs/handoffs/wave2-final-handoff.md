@@ -40,6 +40,13 @@ O prompt comum define quando comentar e evita narração rotineira. Welcome em
 português, MarkdownText com hierarquia padrão, tooltips e dismiss externo da
 lista de conversas fazem parte da mesma implementação.
 
+O delta de 2026-12-04 usa duas linhas durante a execução, com tempo decorrido
+e o último rótulo de ferramenta em gerúndio entre chamadas. Texto provisório
+fica na expansão. A última fala pública vai para o transcript após conclusão
+bem-sucedida. A #191 está encerrada. Após recarregar, o histórico ainda não
+restaura ferramentas, duração ou estado terminal. A correção fica adiada até
+haver suporte upstream no `ag-ui-antigravity`.
+
 Validação local de #191 inclui 393 testes frontend, 3 testes do prompt backend,
 5 cenários de Configurações no navegador e o fluxo AG-UI com duas ferramentas,
 CoT oculto, expansão durante streaming e recolhimento ao concluir. Build e lint
