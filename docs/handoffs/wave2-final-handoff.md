@@ -33,18 +33,36 @@ ciclos reais de sono do PostgreSQL ainda seguem os limites registrados abaixo.
 Validação focal: 236 testes distintos de backend aprovados em rodadas, 77 de
 frontend, build e diff-check verdes; Alembic tem somente o head `f182c9d0e1f2`.
 
-A conversa produtiva usa o protótipo C e as primitives do assistant-ui. A issue
+A conversa produtiva usa a interface aprovada e as primitives do assistant-ui. A issue
 #191 unifica live/histórico em um RunActivity recolhido por turno, com ferramentas
 e comentários públicos breves, resposta final fora e reasoning sempre oculto.
 O prompt comum define quando comentar e evita narração rotineira. Welcome em
 português, MarkdownText com hierarquia padrão, tooltips e dismiss externo da
 lista de conversas fazem parte da mesma implementação.
 
+O delta de 2026-12-04 usa duas linhas durante a execução, com tempo decorrido
+e o último rótulo de ferramenta em gerúndio entre chamadas. Texto provisório
+fica na expansão. A última fala pública vai para o transcript após conclusão
+bem-sucedida. A #191 está encerrada. Após recarregar, o histórico ainda não
+restaura ferramentas, duração ou estado terminal. A correção fica adiada até
+haver suporte upstream no `ag-ui-antigravity`.
+
+Consolidação de 2026-12-07: demonstração e variantes de protótipo retiradas.
+O caminho legado `?maestro-ui=current` permanece temporariamente para recuperação.
+O renderer genérico do registry e seus componentes de ferramentas e reasoning
+foram retirados após verificar os consumidores. Anexos, arquivos, imagem, mídia,
+TaskCard e RunActivity permanecem. Validação: 398 testes frontend, 2 cenários
+Playwright da interface aprovada, build e lint; paridade HTTP/SSE validada nos 7 cenários do contrato atual: a ferramenta
+client-side retoma a execução nativa, o resultado chega ao modelo e o transcript
+público é recuperado. A restauração do card da ferramenta continua adiada até
+suporte upstream.
+
 Validação local de #191 inclui 393 testes frontend, 3 testes do prompt backend,
 5 cenários de Configurações no navegador e o fluxo AG-UI com duas ferramentas,
 CoT oculto, expansão durante streaming e recolhimento ao concluir. Build e lint
-passam com avisos. A suíte composta HTTP/SSE passou 6 de 7 cenários e falhou na
-persistência do resultado de ferramenta client-side. A suíte visual antiga ainda
+passam com avisos. A suíte composta HTTP/SSE foi alinhada à limitação de
+histórico registrada acima, mantendo a verificação da entrega real do resultado
+da ferramenta ao modelo. A suíte visual antiga ainda
 tem casos que injetam no store/transporte removidos e precisa de migração própria.
 
 ## Railway DEV idle-resource remediation

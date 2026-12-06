@@ -10,7 +10,7 @@ import ChatComposer from './ChatComposer';
 import { DesktopPanelResizeHandle } from './DesktopPanelResizeHandle';
 import { MobilePanelResizeHandle } from './MobilePanelResizeHandle';
 import { useDesktopPanelBounds } from './desktopPanelBounds';
-import { useMaestroPrototypeVariant, useMaestroUiVariant, useVisualViewportKeyboard } from '../hooks/useMaestroUiPresentation';
+import { useMaestroUiVariant, useVisualViewportKeyboard } from '../hooks/useMaestroUiPresentation';
 import {
   Loader2, Sparkles,
   X, Minimize2,
@@ -96,8 +96,7 @@ function AgentChatWindowBody({ adapter, displayMode, isOpen, onClose }) {
   const closeQuestionModal = useCallback(() => setIsQuestionModalOpen(false), []);
   const panelVisible = isOpen && !isMinimized && Boolean(currentWorkspace);
   const maestroUiVariant = useMaestroUiVariant();
-  const maestroPrototype = useMaestroPrototypeVariant('C');
-  const useDefaultThread = maestroPrototype === 'C';
+  const useDefaultThread = maestroUiVariant === 'assistant';
   const showInvestigation = Boolean(artifactInvestigationId || isInvestigationIndexOpen);
   const { keyboardOpen, keyboardInset, visualHeight } = useVisualViewportKeyboard(isMobile && panelVisible);
   // A question is a native interrupt, not a tool result or a projected turn.
@@ -299,8 +298,7 @@ function AgentChatWindowBody({ adapter, displayMode, isOpen, onClose }) {
         data-state={presentationState}
         data-testid="active-chat-window"
         data-layout={isMobile ? 'mobile' : layoutMode}
-        data-maestro-ui={useDefaultThread ? 'assistant' : maestroUiVariant}
-        data-maestro-prototype={maestroPrototype || undefined}
+        data-maestro-ui={maestroUiVariant}
         data-keyboard-open={keyboardOpen ? 'true' : 'false'}
         ref={panelRef}
         onFocusCapture={(event) => {

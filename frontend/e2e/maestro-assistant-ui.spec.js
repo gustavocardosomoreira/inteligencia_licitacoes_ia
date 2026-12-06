@@ -633,10 +633,29 @@ async function contrastMetric(locator) {
 }
 
 
+test('Maestro AG-UI: contextual welcome follows the workspace without adding a message', async ({ page }, testInfo) => {
+  await openChat(page, { empty: true, variant: 'assistant' });
+  await expect(page.getByText('Maestro · Pesquisa de Preços', { exact: true })).toBeVisible();
+  await patchStore(page, { currentWorkspace: {
+    id: workspaceId, modo_operacao: 'benchmarking', descricao_necessidade: 'Obra de construção de calçada',
+  } });
+  await expect(page.getByText('Maestro · Benchmarking', { exact: true })).toBeVisible();
+  await expect(page.getByTestId('active-chat-window').getByText('Obra de construção de calçada', { exact: true })).toBeVisible();
+  await expect(page.locator('[data-slot="aui_message-group"]')).toBeEmpty();
+  await expect(page.getByTestId('chat-composer-input')).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath('welcome-desktop.png') });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(page.getByTestId('chat-composer-input')).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath('welcome-mobile.png') });
+});
+
 test('Maestro AG-UI: public activity persists across live frames and completion', async ({ page }) => {
   await openChat(page, { empty: true, variant: 'assistant' });
-  await expect(page.getByText('O que vamos analisar?')).toBeVisible();
+  await expect(page.getByText('Maestro · Pesquisa de Preços', { exact: true })).toBeVisible();
   await page.evaluate(() => {
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
+      async writeText(value) { window.__copiedAnswer = value; },
+    } });
     const original = window.fetch.bind(window);
     window.fetch = async (url, options) => {
       if (!String(url).endsWith('/agui/run')) return original(url, options);
@@ -656,40 +675,66 @@ test('Maestro AG-UI: public activity persists across live frames and completion'
   await page.getByTestId('chat-composer-input').press('Enter');
   await expect.poll(() => page.evaluate(() => Boolean(window.__emitAgUi))).toBe(true);
   const emit = events => page.evaluate(events => events.forEach(window.__emitAgUi), events);
+  const activity = page.locator('[data-slot="run-activity"]');
+  const trigger = activity.getByRole('button', { name: 'Trabalhando' });
   await emit([
     { type: 'TEXT_MESSAGE_START', messageId: 'comment', role: 'assistant' },
     { type: 'TEXT_MESSAGE_CONTENT', messageId: 'comment', delta: 'Vou verificar a fonte adicional.' },
     { type: 'TEXT_MESSAGE_END', messageId: 'comment' },
+  ]);
+  await expect(trigger).toBeVisible();
+  await expect(trigger).not.toContainText('Processando');
+  await expect(page.getByText('Vou verificar a fonte adicional.', { exact: true })).toHaveCount(0);
+  await emit([
     { type: 'REASONING_MESSAGE_START', messageId: 'private', role: 'reasoning' },
     { type: 'REASONING_MESSAGE_CONTENT', messageId: 'private', delta: 'PRIVATE_SENTINEL' },
     { type: 'REASONING_MESSAGE_END', messageId: 'private' },
-    { type: 'TOOL_CALL_START', toolCallId: 'one', toolCallName: 'listar_candidatos' },
+    { type: 'TOOL_CALL_START', toolCallId: 'one', toolCallName: 'buscar_pncp' },
     { type: 'TOOL_CALL_ARGS', toolCallId: 'one', delta: '{"query":"calçada","secret":"PRIVATE_SENTINEL"}' },
     { type: 'TOOL_CALL_END', toolCallId: 'one' },
   ]);
-  const activity = page.locator('[data-slot="run-activity"]');
   await expect(activity).toHaveCount(1);
-  await activity.getByRole('button').click();
+  await expect(trigger).toContainText('Buscando “calçada”');
+  await trigger.click();
   await expect(activity.getByText('Vou verificar a fonte adicional.', { exact: true })).toBeVisible();
   await expect(activity.getByTestId('run-tool-call').getByText('Em andamento', { exact: true })).toBeVisible();
+  await trigger.click();
   await emit([
     { type: 'TOOL_CALL_RESULT', toolCallId: 'one', messageId: 'r-one', role: 'tool', content: 'PRIVATE_SENTINEL' },
-    { type: 'TOOL_CALL_START', toolCallId: 'two', toolCallName: 'listar_candidatos' },
+    { type: 'TEXT_MESSAGE_START', messageId: 'between', role: 'assistant' },
+    { type: 'TEXT_MESSAGE_CONTENT', messageId: 'between', delta: 'Encontrei uma segunda referência.' },
+    { type: 'TEXT_MESSAGE_END', messageId: 'between' },
+  ]);
+  await expect(trigger).toContainText('Buscando “calçada”');
+  await expect(page.getByText('Encontrei uma segunda referência.', { exact: true })).toHaveCount(0);
+  await emit([
+    { type: 'TOOL_CALL_START', toolCallId: 'two', toolCallName: 'buscar_pncp' },
     { type: 'TOOL_CALL_ARGS', toolCallId: 'two', delta: '{"query":"pavimentação"}' },
     { type: 'TOOL_CALL_END', toolCallId: 'two' },
   ]);
+  await expect(trigger).toContainText('Buscando “pavimentação”');
+  await trigger.click();
   await expect(activity.getByTestId('run-tool-call')).toHaveCount(2);
+  await expect(activity.getByText('Encontrei uma segunda referência.', { exact: true })).toBeVisible();
   await emit([
     { type: 'TOOL_CALL_RESULT', toolCallId: 'two', messageId: 'r-two', role: 'tool', content: 'PRIVATE_SENTINEL' },
     { type: 'TEXT_MESSAGE_START', messageId: 'final', role: 'assistant' },
     { type: 'TEXT_MESSAGE_CONTENT', messageId: 'final', delta: 'oi' },
     { type: 'TEXT_MESSAGE_END', messageId: 'final' },
   ]);
-  await expect(activity.getByTestId('run-tool-call')).toHaveCount(2);
+  await expect(activity.getByText('oi', { exact: true })).toBeVisible();
+  await expect(page.getByText('oi', { exact: true })).toHaveCount(1);
+  await trigger.click();
+  await expect(trigger).toContainText('Buscando “pavimentação”');
+  await expect(page.getByText('oi', { exact: true })).toHaveCount(0);
+  await trigger.click();
+  await expect(activity.getByText('oi', { exact: true })).toBeVisible();
   await page.evaluate(() => window.__finishAgUi());
   await expect(activity.getByRole('button', { name: /Trabalhou por/ })).toBeVisible();
   await expect(activity.getByTestId('run-tool-call')).toHaveCount(0);
   await expect(page.getByText('oi', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Copiar', exact: true }).click();
+  await expect.poll(() => page.evaluate(() => window.__copiedAnswer)).toBe('oi');
   await activity.getByRole('button').click();
   await expect(activity.getByTestId('run-tool-call')).toHaveCount(2);
   await expect(activity.getByText('oi', { exact: true })).toHaveCount(0);

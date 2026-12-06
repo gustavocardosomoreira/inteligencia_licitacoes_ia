@@ -1,4 +1,4 @@
-/* Default tokens from assistant-ui's docs theme. Only the C surface uses them. */
+/* Default tokens from assistant-ui's docs theme. Scoped to the assistant-ui conversation. */
 @import "tailwindcss/theme.css" layer(maestro-theme);
 @import "tw-animate-css";
 @import "tw-shimmer";
@@ -40,7 +40,7 @@
 }
 
 .maestro-kit,
-.maestro-panel[data-maestro-ui][data-maestro-prototype='C'] {
+.maestro-panel[data-maestro-ui='assistant'] {
   --tint: 106;
   --background: oklch(0.992 0.002 var(--tint));
   --foreground: oklch(0.145 0.006 var(--tint));
@@ -96,7 +96,7 @@
   --maestro-research-notice: var(--foreground);
 }
 
-/* Preflight for the registry elements, scoped to the prototype. */
+/* Preflight for the registry elements, scoped to the conversation. */
 @scope (.maestro-kit) {
   :where(*, *::before, *::after) { border: 0 solid var(--border); }
   :where(button, input, optgroup, select, textarea) {
@@ -134,19 +134,19 @@
   font-size: 0.875rem;
 }
 .maestro-kit-thread .maestro-kit-checkpoint:hover { background: var(--muted); }
-.maestro-panel[data-maestro-prototype='C'] .maestro-question-dialog {
+.maestro-panel[data-maestro-ui='assistant'] .maestro-question-dialog {
   border-color: var(--border);
   border-radius: 12px;
   background: var(--background);
   color: var(--foreground);
 }
-.maestro-panel[data-maestro-prototype='C'] .maestro-decision-option,
-.maestro-panel[data-maestro-prototype='C'] .maestro-decision-custom {
+.maestro-panel[data-maestro-ui='assistant'] .maestro-decision-option,
+.maestro-panel[data-maestro-ui='assistant'] .maestro-decision-custom {
   border-color: var(--border);
   color: var(--foreground);
 }
-.maestro-panel[data-maestro-prototype='C'] .maestro-decision-option:has(input:checked) {
+.maestro-panel[data-maestro-ui='assistant'] .maestro-decision-option:has(input:checked) {
   background: var(--muted);
   border-color: var(--ring);
 }
-.maestro-panel[data-maestro-prototype='C'] .maestro-decision-option input { accent-color: var(--primary); }
+.maestro-panel[data-maestro-ui='assistant'] .maestro-decision-option input { accent-color: var(--primary); }
