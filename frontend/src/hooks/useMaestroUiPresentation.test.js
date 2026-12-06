@@ -13,11 +13,12 @@ afterEach(() => {
 });
 
 describe('Maestro UI presentation helpers', () => {
-  it('keeps the current visual as the default and opts into the assistant variant by URL', () => {
-    expect(resolveMaestroUiVariant('')).toBe('current');
-    expect(resolveMaestroUiVariant('?foo=bar')).toBe('current');
+  it('uses the assistant variant by default with an explicit legacy recovery URL', () => {
+    expect(resolveMaestroUiVariant('')).toBe('assistant');
+    expect(resolveMaestroUiVariant('?foo=bar')).toBe('assistant');
     expect(resolveMaestroUiVariant('?maestro-ui=current')).toBe('current');
     expect(resolveMaestroUiVariant('?maestro-ui=assistant')).toBe('assistant');
+    expect(resolveMaestroUiVariant('?maestro-prototype=D')).toBe('assistant');
   });
 
   it('derives keyboard occlusion from VisualViewport without requiring it', () => {

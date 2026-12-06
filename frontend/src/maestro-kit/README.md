@@ -12,7 +12,7 @@ layout, composer shell and Markdown styles come from the registry. The question 
 retains its current form because choices, free text and skipped questions all map to the
 existing interrupt responses.
 
-The workspace uses C by default. The existing comparison view is available through
-`?maestro-ui=current`. The fixture at
-`?maestro-demo=1&maestro-prototype=C` exercises the visual controls without a server or provider.
-Add `&maestro-reference=1` to show the unextended Thread with the Styling sample's two messages.
+The workspace uses the approved assistant-ui conversation by default. The temporary
+legacy recovery path is available through `?maestro-ui=current`. The visual comparison
+fixtures have been retired. Maestro's turn activity renders tools and public comments;
+private reasoning and the generic registry tool fallback are not part of this presentation.
