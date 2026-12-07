@@ -51,6 +51,10 @@ describe('Workspace chat layout preference', () => {
     useWorkspaceStore.setState({
       currentWorkspace: { id: 'ws-1', descricao_necessidade: 'Pesquisa', total_candidates: 0 },
       browserView: 'editais', browserRows: [], isLoadingBrowser: false,
+      candidateDecisionStates: { 999: { analysis_lifecycle: 'completed', is_canonical: true } },
+      candidateDecisionStatesStatus: 'ready',
+      candidateDecisionStatesError: null,
+      candidateDecisionStatesWorkspaceId: 'ws-1',
       defaultChatLayout: 'floating',
       threads: [], activeThreadId: 'default', analysisStatus: 'idle',
       analysisProgress: { atual: 0, total: 0 }, checkpointData: null,
@@ -207,6 +211,75 @@ describe('Workspace chat layout preference', () => {
 
     fireEvent.keyDown(document, { key: 'Escape' });
     expect(screen.queryByRole('menu')).toBeNull();
+  });
+
+  it('disables analyzed export with a visible reason when the global decision projection is confirmed empty', () => {
+    useWorkspaceStore.setState({
+      candidateDecisionStates: {},
+      candidateDecisionStatesStatus: 'ready',
+      candidateDecisionStatesWorkspaceId: 'ws-1',
+    });
+    render(<WorkspacePage />);
+    openWorkspaceActions();
+
+    expect(screen.getByRole('menuitem', { name: 'Baixar analisados (ZIP)' }).disabled).toBe(true);
+    expect(screen.getByText('Nenhuma análise concluída.')).toBeDefined();
+  });
+
+  it('uses the global decision projection even when the completed candidate is outside the visible page', () => {
+    useWorkspaceStore.setState({
+      browserRows: [{ candidate_id: 1 }],
+      candidateDecisionStates: {
+        1: { analysis_lifecycle: 'running', is_canonical: true },
+        200: { analysis_lifecycle: 'completed', is_canonical: true },
+      },
+      candidateDecisionStatesStatus: 'ready',
+      candidateDecisionStatesWorkspaceId: 'ws-1',
+    });
+    render(<WorkspacePage />);
+    openWorkspaceActions();
+
+    expect(screen.getByRole('menuitem', { name: 'Baixar analisados (ZIP)' }).disabled).toBe(false);
+  });
+
+  it('keeps a ready selected ZIP accessible without any current visual selection', () => {
+    useWorkspaceStore.setState({
+      documentExportProgress: {
+        analyzed: null,
+        selected: {
+          id: 'job-selected-ready',
+          scope: 'selected',
+          requestedScope: 'selected',
+          status: 'completed',
+          filename: 'selecionados.zip',
+        },
+      },
+      selectedCandidateIds: [],
+    });
+    render(<WorkspacePage />);
+    openWorkspaceActions();
+
+    expect(screen.getByRole('menuitem', { name: 'Baixar novamente ZIP selecionado' })).toBeDefined();
+  });
+
+  it('distinguishes loading and decision-load errors from a confirmed empty projection', () => {
+    useWorkspaceStore.setState({
+      candidateDecisionStates: {},
+      candidateDecisionStatesStatus: 'loading',
+      candidateDecisionStatesWorkspaceId: 'ws-1',
+    });
+    const view = render(<WorkspacePage />);
+    openWorkspaceActions();
+    expect(screen.getByText('Verificando análises concluídas…')).toBeDefined();
+
+    fireEvent.keyDown(document, { key: 'Escape' });
+    act(() => useWorkspaceStore.setState({
+      candidateDecisionStatesStatus: 'error',
+      candidateDecisionStatesError: 'Falha ao carregar decisões.',
+    }));
+    view.rerender(<WorkspacePage />);
+    openWorkspaceActions();
+    expect(screen.getByText('Falha ao carregar decisões.')).toBeDefined();
   });
 });
 

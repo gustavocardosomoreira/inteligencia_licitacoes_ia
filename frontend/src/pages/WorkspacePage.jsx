@@ -31,6 +31,12 @@ export function WorkspacePage() {
   const isLoadingBrowser = useWorkspaceStore((state) => state.isLoadingBrowser);
   const downloadAnalyzedFilesZip = useWorkspaceStore((state) => state.downloadAnalyzedFilesZip);
   const isDownloadingAnalyzedZip = useWorkspaceStore((state) => state.isDownloadingAnalyzedZip);
+  const candidateDecisionStates = useWorkspaceStore((state) => state.candidateDecisionStates);
+  const candidateDecisionStatesStatus = useWorkspaceStore((state) => state.candidateDecisionStatesStatus);
+  const candidateDecisionStatesError = useWorkspaceStore((state) => state.candidateDecisionStatesError);
+  const candidateDecisionStatesWorkspaceId = useWorkspaceStore((state) => state.candidateDecisionStatesWorkspaceId);
+  const documentExportProgress = useWorkspaceStore((state) => state.documentExportProgress);
+  const downloadReadyDocumentExport = useWorkspaceStore((state) => state.downloadReadyDocumentExport);
 
   // Deep Analysis Store State & Actions
   const analysisStatus = useWorkspaceStore((state) => state.analysisStatus);
@@ -196,6 +202,28 @@ export function WorkspacePage() {
   }
 
   const activeCapabilityUi = capabilityUi[capability];
+  const decisionStateIsCurrent = (
+    candidateDecisionStatesWorkspaceId !== null
+    && String(candidateDecisionStatesWorkspaceId) === String(currentWorkspace.id)
+  );
+  const decisionStateReady = decisionStateIsCurrent && candidateDecisionStatesStatus === 'ready';
+  const hasAnalyzedEligible = decisionStateReady && Object.values(candidateDecisionStates || {}).some(
+    (state) => state?.analysis_lifecycle === 'completed' && state?.is_canonical !== false,
+  );
+  const analyzedExport = documentExportProgress?.analyzed;
+  const selectedExport = documentExportProgress?.selected;
+  const analyzedReady = analyzedExport?.status === 'completed' || analyzedExport?.status === 'completed_partial';
+  const selectedReady = selectedExport?.status === 'completed' || selectedExport?.status === 'completed_partial';
+  let analyzedUnavailableReason = null;
+  if (!analyzedReady && !isDownloadingAnalyzedZip) {
+    if (!decisionStateIsCurrent || candidateDecisionStatesStatus === 'idle' || candidateDecisionStatesStatus === 'loading') {
+      analyzedUnavailableReason = 'Verificando análises concluídas…';
+    } else if (candidateDecisionStatesStatus === 'error') {
+      analyzedUnavailableReason = candidateDecisionStatesError || 'Não foi possível verificar as análises concluídas.';
+    } else if (!hasAnalyzedEligible) {
+      analyzedUnavailableReason = 'Nenhuma análise concluída.';
+    }
+  }
   const statisticsRows = browserView === 'editais' && visibleEditalIds !== null
     ? (browserRows || []).filter((row) => visibleEditalIds.includes(String(row?.candidate_id)))
     : browserRows;
@@ -276,15 +304,32 @@ export function WorkspacePage() {
               >
                 <Sparkles size={13} aria-hidden="true" /> Análise profunda
               </button>
-              {(browserView === 'editais' || capability === 'benchmarking') && (
-                <div className="workspace-actions-separator" role="separator" />
+              <div className="workspace-actions-separator" role="separator" />
+              <button
+                type="button"
+                role="menuitem"
+                disabled={!analyzedReady && (isDownloadingAnalyzedZip || !hasAnalyzedEligible)}
+                onClick={() => {
+                  if (analyzedReady) downloadReadyDocumentExport('analyzed');
+                  else downloadAnalyzedFilesZip();
+                  closeActionsMenu({ restoreFocus: true });
+                }}
+              >
+                <Archive size={13} aria-hidden="true" /> {
+                  analyzedReady
+                    ? 'Baixar novamente analisados (ZIP)'
+                    : (isDownloadingAnalyzedZip ? 'Preparando analisados…' : 'Baixar analisados (ZIP)')
+                }
+              </button>
+              {analyzedUnavailableReason && (
+                <span className="workspace-actions-hint" role="note">{analyzedUnavailableReason}</span>
               )}
-              {browserView === 'editais' && (
-                <button type="button" role="menuitem" disabled={isDownloadingAnalyzedZip} onClick={() => {
-                  downloadAnalyzedFilesZip();
+              {selectedReady && (
+                <button type="button" role="menuitem" onClick={() => {
+                  downloadReadyDocumentExport('selected');
                   closeActionsMenu({ restoreFocus: true });
                 }}>
-                  <Archive size={13} aria-hidden="true" /> {isDownloadingAnalyzedZip ? 'Preparando analisados…' : 'Baixar analisados (ZIP)'}
+                  <Archive size={13} aria-hidden="true" /> Baixar novamente ZIP selecionado
                 </button>
               )}
               {capability === 'benchmarking' && (

@@ -42,6 +42,7 @@ from app.entry_preparation.confirmation import (
     EntryReferenceService,
 )
 from app.procurement import ProcurementAcquisition, get_procurement_acquisition
+from app.core.config import settings
 from app.services.candidate_decision_service import CandidateDecisionService
 from app.services.ingestion import IngestionService
 from app.services.scheduler import HydrationCoordinator
@@ -435,7 +436,10 @@ def get_document_download_service(
 
 
 def get_document_export_service() -> WorkspaceDocumentExportService:
-    return WorkspaceDocumentExportService()
+    return WorkspaceDocumentExportService(
+        max_candidates=settings.DOWNLOAD_EXPORT_MAX_CANDIDATES,
+        dispatch_claim_seconds=settings.DOWNLOAD_EXPORT_LEASE_SECONDS,
+    )
 
 
 def get_document_export_artifact_client() -> DocumentExportArtifactClient:
@@ -2893,17 +2897,23 @@ def download_document_export(
     if job.status not in {"completed", "completed_partial"} or not job.artifact_key:
         raise HTTPException(status_code=409, detail="A exportação ainda está em processamento.")
 
+    job_id = job.id
+    filename = job.filename or f"workspace_{workspace_id[:8]}_documentos.zip"
+    short_session = _short_session_factory(db)
     try:
-        response = artifacts.open(job.id)
+        response = artifacts.open(job_id)
     except DocumentExportArtifactUnavailable as exc:
-        job.status = "expired"
-        db.commit()
+        with short_session() as short_db:
+            current = short_db.get(WorkspaceDocumentExport, job_id)
+            if current is not None and current.status in {"completed", "completed_partial"}:
+                current.status = "expired"
+                short_db.commit()
         raise HTTPException(status_code=410, detail=str(exc)) from exc
     except DocumentExportWorkerUnavailable as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
     headers = {
-        "Content-Disposition": f'attachment; filename="{job.filename or f"workspace_{workspace_id[:8]}_documentos.zip"}"'
+        "Content-Disposition": f'attachment; filename="{filename}"'
     }
     if response.headers.get("Content-Length"):
         headers["Content-Length"] = response.headers["Content-Length"]

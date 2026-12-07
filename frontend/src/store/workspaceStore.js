@@ -13,6 +13,7 @@ let browserPageRequestSequence = 0;
 let workspaceCapabilityRequestSequence = 0;
 let workspaceLoadRequestSequence = 0;
 const documentExportPollers = new Map();
+const documentExportAutoDownloads = new Set();
 
 function invalidateWorkspaceCapabilityRequest() {
   workspaceCapabilityRequestSequence += 1;
@@ -121,38 +122,43 @@ function persistActiveConversation(workspaceId, conversationId) {
   }
 }
 
-function documentExportStorageKey(workspaceId, scope) {
-  return `${DOCUMENT_EXPORT_STORAGE_PREFIX}${workspaceId}:${scope}`;
+function documentExportStorageKey(workspaceId, requestedScope) {
+  return `${DOCUMENT_EXPORT_STORAGE_PREFIX}${workspaceId}:${requestedScope}`;
 }
 
-function persistDocumentExport(workspaceId, job) {
-  if (!workspaceId || !job?.id || !job?.scope || typeof window === 'undefined' || !window.localStorage) return;
+function persistDocumentExport(workspaceId, requestedScope, job) {
+  if (!workspaceId || !requestedScope || !job?.id || typeof window === 'undefined' || !window.localStorage) return;
   try {
     window.localStorage.setItem(
-      documentExportStorageKey(workspaceId, job.scope),
-      JSON.stringify({ id: job.id, scope: job.scope, filename: job.filename || null }),
+      documentExportStorageKey(workspaceId, requestedScope),
+      JSON.stringify({
+        id: job.id,
+        requestedScope,
+        scope: job.scope || null,
+        filename: job.filename || null,
+      }),
     );
   } catch {
     // Server state is authoritative; persistence only restores polling after reload.
   }
 }
 
-function readDocumentExport(workspaceId, scope) {
+function readDocumentExport(workspaceId, requestedScope) {
   if (!workspaceId || typeof window === 'undefined' || !window.localStorage) return null;
   try {
-    const raw = window.localStorage.getItem(documentExportStorageKey(workspaceId, scope));
+    const raw = window.localStorage.getItem(documentExportStorageKey(workspaceId, requestedScope));
     if (!raw) return null;
     const parsed = JSON.parse(raw);
-    return parsed?.id ? { ...parsed, scope } : null;
+    return parsed?.id ? { ...parsed, requestedScope } : null;
   } catch {
     return null;
   }
 }
 
-function clearDocumentExport(workspaceId, scope) {
+function clearDocumentExport(workspaceId, requestedScope) {
   if (!workspaceId || typeof window === 'undefined' || !window.localStorage) return;
   try {
-    window.localStorage.removeItem(documentExportStorageKey(workspaceId, scope));
+    window.localStorage.removeItem(documentExportStorageKey(workspaceId, requestedScope));
   } catch {
     // Best-effort local recovery state.
   }
@@ -245,6 +251,9 @@ export const useWorkspaceStore = create((set, get) => ({
   expandedAtaPncpId: null,
   isFetchingAtaFiles: false,
   candidateDecisionStates: {},
+  candidateDecisionStatesStatus: 'idle',
+  candidateDecisionStatesError: null,
+  candidateDecisionStatesWorkspaceId: null,
   selectedCandidateDetail: null,
   isPreviewOpen: false,
   activeTab: 'home',
@@ -448,6 +457,9 @@ export const useWorkspaceStore = create((set, get) => ({
       ataFilesByKey: {},
       expandedAtaPncpId: null,
       candidateDecisionStates: {},
+      candidateDecisionStatesStatus: 'idle',
+      candidateDecisionStatesError: null,
+      candidateDecisionStatesWorkspaceId: null,
       activeTab: 'home',
       selectedCandidateDetail: null,
       isPreviewOpen: false,
@@ -458,6 +470,11 @@ export const useWorkspaceStore = create((set, get) => ({
       pendingMaestroIntent: null,
       isSwitchingWorkspaceCapability: false,
       workspaceCapabilityError: null,
+      isDownloadingAnalyzedZip: false,
+      isDownloadingSelectedZip: false,
+      analyzedZipDownloadError: null,
+      selectedZipDownloadError: null,
+      documentExportProgress: { analyzed: null, selected: null },
     });
   },
 
@@ -543,6 +560,15 @@ export const useWorkspaceStore = create((set, get) => ({
   },
   loadCandidateDecisionStates: async (workspaceId, options = {}) => {
     if (!workspaceId) return {};
+    const isCurrentRequest = () => !options.isCurrentRequest || options.isCurrentRequest();
+    if (isCurrentRequest()) {
+      set({
+        candidateDecisionStates: {},
+        candidateDecisionStatesStatus: 'loading',
+        candidateDecisionStatesError: null,
+        candidateDecisionStatesWorkspaceId: String(workspaceId),
+      });
+    }
     try {
       const res = await fetch(`${API_BASE}/workspace/${workspaceId}/candidate-decisions`);
       if (!res.ok) throw new Error(`Erro ao carregar estados dos candidatos: ${res.status}`);
@@ -553,9 +579,12 @@ export const useWorkspaceStore = create((set, get) => ({
         }
         return result;
       }, {});
-      if (options.isCurrentRequest && !options.isCurrentRequest()) return states;
+      if (!isCurrentRequest()) return states;
       set(current => ({
         candidateDecisionStates: states,
+        candidateDecisionStatesStatus: 'ready',
+        candidateDecisionStatesError: null,
+        candidateDecisionStatesWorkspaceId: String(workspaceId),
         candidates: current.candidates.map(candidate => ({
           ...candidate,
           decision_state: states[candidate.id] || null,
@@ -568,6 +597,14 @@ export const useWorkspaceStore = create((set, get) => ({
       return states;
     } catch (err) {
       console.error('Error loading candidate decision states:', err);
+      if (isCurrentRequest()) {
+        set({
+          candidateDecisionStates: {},
+          candidateDecisionStatesStatus: 'error',
+          candidateDecisionStatesError: err instanceof Error ? err.message : 'Erro ao carregar estados dos candidatos.',
+          candidateDecisionStatesWorkspaceId: String(workspaceId),
+        });
+      }
       return {};
     }
   },
@@ -712,6 +749,9 @@ export const useWorkspaceStore = create((set, get) => ({
         pendingNavigation: null,
         hydrationLifecycle: null,
         candidateDecisionStates: {},
+        candidateDecisionStatesStatus: 'idle',
+        candidateDecisionStatesError: null,
+        candidateDecisionStatesWorkspaceId: null,
         isLoadingWorkspace: false,
         activeTab: 'workspace',
         threads: [],
@@ -719,6 +759,11 @@ export const useWorkspaceStore = create((set, get) => ({
         conversationsLoadedForWorkspace: null,
         isSwitchingWorkspaceCapability: false,
         workspaceCapabilityError: null,
+        isDownloadingAnalyzedZip: false,
+        isDownloadingSelectedZip: false,
+        analyzedZipDownloadError: null,
+        selectedZipDownloadError: null,
+        documentExportProgress: { analyzed: null, selected: null },
       });
       await get().loadConversations(ws.id);
       await get().loadBrowserPage(ws.id, { view: 'editais', offset: 0, query: '' });
@@ -759,6 +804,9 @@ export const useWorkspaceStore = create((set, get) => ({
         pendingNavigation: null,
         hydrationLifecycle: null,
         candidateDecisionStates: {},
+        candidateDecisionStatesStatus: 'idle',
+        candidateDecisionStatesError: null,
+        candidateDecisionStatesWorkspaceId: null,
         isLoadingWorkspace: false,
         activeTab: 'workspace',
         threads: [],
@@ -1310,7 +1358,10 @@ export const useWorkspaceStore = create((set, get) => ({
     set(state => ({
       candidateDecisionStates: {
         ...state.candidateDecisionStates,
-        [candidateId]: updatedState,
+        [candidateId]: {
+          ...updatedState,
+          is_canonical: state.candidateDecisionStates?.[candidateId]?.is_canonical ?? true,
+        },
       },
       candidates: state.candidates.map(candidate => (
         candidate.id === candidateId
@@ -1430,14 +1481,14 @@ export const useWorkspaceStore = create((set, get) => ({
   analyzedZipDownloadError: null,
   selectedZipDownloadError: null,
   documentExportProgress: { analyzed: null, selected: null },
-  monitorDocumentExport: async (workspaceId, initialJob) => {
-    if (!workspaceId || !initialJob?.id || !initialJob?.scope) return false;
-    const scope = initialJob.scope;
-    const pollerKey = `${workspaceId}:${initialJob.id}`;
+  monitorDocumentExport: async (workspaceId, initialJob, requestedScope = initialJob?.requestedScope || initialJob?.scope, options = {}) => {
+    if (!workspaceId || !initialJob?.id || !requestedScope
+      || String(get().currentWorkspace?.id) !== String(workspaceId)) return false;
+    const pollerKey = `${workspaceId}:${initialJob.id}:${requestedScope}`;
     if (documentExportPollers.has(pollerKey)) return documentExportPollers.get(pollerKey);
 
     const poller = (async () => {
-      const isSelected = scope === 'selected';
+      const isSelected = requestedScope === 'selected';
       const activeField = isSelected ? 'isDownloadingSelectedZip' : 'isDownloadingAnalyzedZip';
       const errorField = isSelected ? 'selectedZipDownloadError' : 'analyzedZipDownloadError';
       if (String(get().currentWorkspace?.id) === String(workspaceId)) {
@@ -1454,20 +1505,25 @@ export const useWorkspaceStore = create((set, get) => ({
             throw new Error(detail.detail || `Não foi possível consultar a exportação (${res.status}).`);
           }
           job = await res.json();
-          persistDocumentExport(workspaceId, job);
+          const projectedJob = { ...job, requestedScope };
+          persistDocumentExport(workspaceId, requestedScope, projectedJob);
+          if (String(get().currentWorkspace?.id) !== String(workspaceId)) return false;
           set(state => ({
             documentExportProgress: {
               ...state.documentExportProgress,
-              [scope]: job,
+              [requestedScope]: projectedJob,
             },
           }));
 
           if (job.status === 'completed' || job.status === 'completed_partial') {
-            triggerNativeDownload(
-              `${API_BASE}/workspace/${workspaceId}/document-exports/${encodeURIComponent(job.id)}/download`,
-              job.filename || `workspace_${workspaceId.slice(0, 8)}_documentos.zip`,
-            );
-            clearDocumentExport(workspaceId, scope);
+            const autoDownloadKey = `${workspaceId}:${job.id}`;
+            if (options.autoDownload && !documentExportAutoDownloads.has(autoDownloadKey)) {
+              documentExportAutoDownloads.add(autoDownloadKey);
+              triggerNativeDownload(
+                `${API_BASE}/workspace/${workspaceId}/document-exports/${encodeURIComponent(job.id)}/download`,
+                job.filename || `workspace_${workspaceId.slice(0, 8)}_documentos.zip`,
+              );
+            }
             if (job.status === 'completed_partial') {
               publishStatusNotice(
                 'warning',
@@ -1480,11 +1536,17 @@ export const useWorkspaceStore = create((set, get) => ({
             return true;
           }
           if (job.status === 'failed') {
-            clearDocumentExport(workspaceId, scope);
+            clearDocumentExport(workspaceId, requestedScope);
+            set(state => ({
+              documentExportProgress: { ...state.documentExportProgress, [requestedScope]: null },
+            }));
             throw new Error(job.error || 'A exportação de documentos falhou.');
           }
           if (job.status === 'expired') {
-            clearDocumentExport(workspaceId, scope);
+            clearDocumentExport(workspaceId, requestedScope);
+            set(state => ({
+              documentExportProgress: { ...state.documentExportProgress, [requestedScope]: null },
+            }));
             throw new Error('O pacote ZIP expirou. Inicie uma nova exportação.');
           }
           await delay(5000);
@@ -1509,15 +1571,15 @@ export const useWorkspaceStore = create((set, get) => ({
   },
   resumeDocumentExports: (workspaceId = get().currentWorkspace?.id) => {
     if (!workspaceId) return;
-    for (const scope of ['analyzed', 'selected']) {
-      const stored = readDocumentExport(workspaceId, scope);
-      if (stored) void get().monitorDocumentExport(workspaceId, stored);
+    for (const requestedScope of ['analyzed', 'selected']) {
+      const stored = readDocumentExport(workspaceId, requestedScope);
+      if (stored) void get().monitorDocumentExport(workspaceId, stored, requestedScope, { autoDownload: false });
     }
   },
-  requestDocumentExport: async (scope, candidateIds = []) => {
+  requestDocumentExport: async (requestedScope, candidateIds = []) => {
     const state = get();
     const ws = state.currentWorkspace;
-    const isSelected = scope === 'selected';
+    const isSelected = requestedScope === 'selected';
     const activeField = isSelected ? 'isDownloadingSelectedZip' : 'isDownloadingAnalyzedZip';
     const errorField = isSelected ? 'selectedZipDownloadError' : 'analyzedZipDownloadError';
     if (!ws || state[activeField]) return false;
@@ -1527,7 +1589,7 @@ export const useWorkspaceStore = create((set, get) => ({
       const res = await fetch(`${API_BASE}/workspace/${ws.id}/document-exports`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ scope, candidate_ids: candidateIds }),
+        body: JSON.stringify({ scope: requestedScope, candidate_ids: candidateIds }),
       });
       if (!res.ok) {
         const detail = await res.json().catch(() => ({}));
@@ -1535,12 +1597,69 @@ export const useWorkspaceStore = create((set, get) => ({
       }
       const job = await res.json();
       if (!job?.id) throw new Error('O servidor não retornou uma exportação válida.');
-      persistDocumentExport(ws.id, job);
-      return await get().monitorDocumentExport(ws.id, job);
+      const projectedJob = { ...job, requestedScope };
+      persistDocumentExport(ws.id, requestedScope, projectedJob);
+      if (String(get().currentWorkspace?.id) !== String(ws.id)) return false;
+      return await get().monitorDocumentExport(ws.id, projectedJob, requestedScope, { autoDownload: true });
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Não foi possível iniciar a exportação de documentos.';
       if (String(get().currentWorkspace?.id) === String(ws.id)) {
         set({ [activeField]: false, [errorField]: message });
+        publishStatusNotice('error', message, 9000);
+      }
+      return false;
+    }
+  },
+  downloadReadyDocumentExport: async (requestedScope) => {
+    const state = get();
+    const ws = state.currentWorkspace;
+    const isSelected = requestedScope === 'selected';
+    const errorField = isSelected ? 'selectedZipDownloadError' : 'analyzedZipDownloadError';
+    const stored = ws ? readDocumentExport(ws.id, requestedScope) : null;
+    const current = state.documentExportProgress?.[requestedScope] || stored;
+    if (!ws || !current?.id) return false;
+    try {
+      const res = await fetch(
+        `${API_BASE}/workspace/${ws.id}/document-exports/${encodeURIComponent(current.id)}`,
+      );
+      if (!res.ok) {
+        const detail = await res.json().catch(() => ({}));
+        throw new Error(detail.detail || `Não foi possível consultar a exportação (${res.status}).`);
+      }
+      const job = await res.json();
+      if (String(get().currentWorkspace?.id) !== String(ws.id)) return false;
+      if (job.status === 'expired' || job.status === 'failed') {
+        clearDocumentExport(ws.id, requestedScope);
+        set(currentState => ({
+          documentExportProgress: {
+            ...currentState.documentExportProgress,
+            [requestedScope]: null,
+          },
+          [errorField]: job.status === 'expired'
+            ? 'O pacote ZIP expirou. Inicie uma nova exportação.'
+            : (job.error || 'A exportação de documentos falhou.'),
+        }));
+        return false;
+      }
+      if (job.status !== 'completed' && job.status !== 'completed_partial') return false;
+      const projectedJob = { ...job, requestedScope };
+      persistDocumentExport(ws.id, requestedScope, projectedJob);
+      set(currentState => ({
+        documentExportProgress: {
+          ...currentState.documentExportProgress,
+          [requestedScope]: projectedJob,
+        },
+        [errorField]: null,
+      }));
+      triggerNativeDownload(
+        `${API_BASE}/workspace/${ws.id}/document-exports/${encodeURIComponent(job.id)}/download`,
+        job.filename || `workspace_${String(ws.id).slice(0, 8)}_documentos.zip`,
+      );
+      return true;
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Não foi possível baixar o pacote ZIP.';
+      if (String(get().currentWorkspace?.id) === String(ws.id)) {
+        set({ [errorField]: message });
         publishStatusNotice('error', message, 9000);
       }
       return false;

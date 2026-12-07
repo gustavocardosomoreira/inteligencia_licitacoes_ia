@@ -18,7 +18,6 @@ class WorkspaceDocumentExport(Base):
         Index(
             "uq_workspace_document_export_active_signature",
             "workspace_id",
-            "scope",
             "candidate_signature",
             unique=True,
             sqlite_where=text("status IN ('queued', 'running')"),
@@ -59,3 +58,7 @@ class WorkspaceDocumentExport(Base):
     started_at = Column(DateTime(timezone=True), nullable=True)
     completed_at = Column(DateTime(timezone=True), nullable=True)
     expires_at = Column(DateTime(timezone=True), nullable=True, index=True)
+    run_token = Column(String(36), nullable=True)
+    lease_expires_at = Column(DateTime(timezone=True), nullable=True, index=True)
+    recovery_count = Column(Integer, nullable=False, default=0)
+    last_enqueued_at = Column(DateTime(timezone=True), nullable=True)

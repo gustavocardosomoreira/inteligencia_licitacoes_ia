@@ -9,6 +9,7 @@ import sys
 import time
 
 from app.core.config import settings
+from app.workers.document_export_tasks import cleanup_expired_artifacts, reconcile_document_exports
 
 
 def _terminate(processes: list[subprocess.Popen]) -> None:
@@ -26,6 +27,10 @@ def _terminate(processes: list[subprocess.Popen]) -> None:
 def main() -> int:
     workers = max(1, int(settings.DOWNLOAD_EXPORT_WORKERS or 1))
     port = os.environ.get("PORT", "8080")
+    # Recover durable work before the consumer starts. Duplicate Huey messages are
+    # harmless because the durable queued->running claim is fenced by run_token.
+    reconcile_document_exports(startup=True)
+    cleanup_expired_artifacts()
     processes = [
         subprocess.Popen(
             [
@@ -37,7 +42,6 @@ def main() -> int:
                 str(workers),
                 "-k",
                 "thread",
-                "-n",
                 "-g",
                 "TERM",
             ]

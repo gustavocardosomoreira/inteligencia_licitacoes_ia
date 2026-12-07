@@ -1556,7 +1556,28 @@ class CandidateDecisionCases(_ScopedCases):
 
     def list(self, db: Session, context: ExecutionContext, workspace_id: str) -> list[dict[str, Any]]:
         self._authorize(context, action="candidate_decision.list", workspace_id=workspace_id)
-        return [self._decisions.state_payload(state) for state in self._decisions.list_states(db, workspace_id)]
+        states = self._decisions.list_states(db, workspace_id)
+        candidate_ids = [int(state.candidate_id) for state in states]
+        canonical_ids = {
+            int(row[0])
+            for row in (
+                db.query(WorkspaceCandidate.id)
+                .filter(
+                    WorkspaceCandidate.workspace_id == workspace_id,
+                    WorkspaceCandidate.id.in_(candidate_ids),
+                    WorkspaceCandidate.merged_into_candidate_id.is_(None),
+                )
+                .all()
+                if candidate_ids
+                else []
+            )
+        }
+        payloads = []
+        for state in states:
+            payload = self._decisions.state_payload(state)
+            payload["is_canonical"] = int(state.candidate_id) in canonical_ids
+            payloads.append(payload)
+        return payloads
 
     def get(
         self,

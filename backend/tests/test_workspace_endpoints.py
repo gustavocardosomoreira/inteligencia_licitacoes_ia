@@ -329,6 +329,37 @@ def test_document_export_endpoint_reports_candidate_limit(client):
     assert "50" in response.json()["detail"]
 
 
+def test_document_export_factory_uses_configured_candidate_limit(db_session, monkeypatch):
+    from app.core.config import settings
+
+    workspace = Workspace(
+        id="workspace-configured-export-limit",
+        descricao_necessidade="Equipamentos",
+        criterios_json="{}",
+    )
+    candidates = [
+        WorkspaceCandidate(
+            workspace_id=workspace.id,
+            numero_controle_pncp=f"configured-limit-{index}",
+            title=f"Candidato {index}",
+        )
+        for index in (1, 2)
+    ]
+    db_session.add_all([workspace, *candidates])
+    db_session.commit()
+    monkeypatch.setattr(settings, "DOWNLOAD_EXPORT_MAX_CANDIDATES", 1)
+
+    service = get_document_export_service()
+    with pytest.raises(Exception) as exc_info:
+        service.resolve_candidate_ids(
+            db_session,
+            workspace.id,
+            "selected",
+            [candidate.id for candidate in candidates],
+        )
+    assert "1" in str(exc_info.value)
+
+
 def test_document_export_download_proxies_worker_artifact(client, db_session):
     ws_id = client.post("/api/workspace", json={
         "descricao_necessidade": "Água mineral",
@@ -345,13 +376,15 @@ def test_document_export_download_proxies_worker_artifact(client, db_session):
     job.artifact_key = f"{job.id}.zip"
     job.filename = "selecionadas.zip"
     db_session.commit()
+    expected_job_id = job.id
 
     class _WorkerResponse:
         headers = {"Content-Length": "7"}
 
     class _Artifacts:
         def open(self, job_id):
-            assert job_id == job.id
+            assert job_id == expected_job_id
+            assert db_session.in_transaction() is False
             return _WorkerResponse()
 
         def iter_content(self, _response):
@@ -360,7 +393,7 @@ def test_document_export_download_proxies_worker_artifact(client, db_session):
     from main import app
     app.dependency_overrides[get_document_export_artifact_client] = lambda: _Artifacts()
 
-    response = client.get(f"/api/workspace/{ws_id}/document-exports/{job.id}/download")
+    response = client.get(f"/api/workspace/{ws_id}/document-exports/{expected_job_id}/download")
 
     assert response.status_code == 200
     assert response.content == b"zipdata"
