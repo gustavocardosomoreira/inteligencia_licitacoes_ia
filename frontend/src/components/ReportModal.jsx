@@ -29,6 +29,7 @@ export function ReportModal() {
   const [observacoes, setObservacoes] = useState('');
   const [targetSelection, setTargetSelection] = useState(null);
   const [selectionReady, setSelectionReady] = useState(false);
+  const selectionEditedRef = useRef(false);
   const [isExporting, setIsExporting] = useState(false);
   const [isClosing, setIsClosing] = useState(false);
   const isClosingRef = useRef(false);
@@ -68,6 +69,7 @@ export function ReportModal() {
 
   useEffect(() => {
     if (!isReportModalOpen || !workspaceId) return undefined;
+    selectionEditedRef.current = false;
     setSelectionReady(false);
     setTargetSelection(null);
     setIsExporting(false);
@@ -79,10 +81,14 @@ export function ReportModal() {
   // advisory and must not silently remove candidates from the default sample.
   useEffect(() => {
     if (isReportModalOpen && candidates) {
-      const initialSelected = candidates
-        .filter(c => c.user_disposition !== 'excluded')
-        .map(c => c.id);
-      setSelectedIds(initialSelected);
+      const availableIds = new Set(candidates.map(c => c.id));
+      setSelectedIds(previous => {
+        const next = selectionEditedRef.current
+          ? previous.filter(id => availableIds.has(id))
+          : candidates.filter(c => c.user_disposition !== 'excluded').map(c => c.id);
+        return previous.length === next.length && previous.every((id, index) => id === next[index])
+          ? previous : next;
+      });
       setSelectionReady(true);
     } else {
       setSelectionReady(false);
@@ -105,12 +111,14 @@ export function ReportModal() {
   if (!isReportModalOpen) return null;
 
   const handleToggleCandidate = (id) => {
+    selectionEditedRef.current = true;
     setSelectedIds(prev =>
       prev.includes(id) ? prev.filter(item => item !== id) : [...prev, id]
     );
   };
 
   const handleSelectAll = () => {
+    selectionEditedRef.current = true;
     if (selectedIds.length === candidates.length) {
       setSelectedIds([]);
     } else {
@@ -140,6 +148,8 @@ export function ReportModal() {
   const previewData = previewIsCurrent ? reportPreviewData : null;
   const stats = previewData?.estatisticas || null;
   const hasReportData = Number(stats?.quantidade_amostras) > 0;
+  // Keep form controls mounted while their edits are calculating a new preview.
+  const showReportControls = Boolean(selectedTarget && !reportPreviewError && (!previewData || hasReportData));
   const targetsLoading = isFetchingReportTargets || (!targetsReady && !reportTargetsError);
   const canExport = Boolean(previewData && hasReportData && !isFetchingReportPreview
     && !reportPreviewError && !reportTargetsError && !isExporting && !isClosing && selectedIds.length);
@@ -266,7 +276,7 @@ export function ReportModal() {
               </div>
             )}
 
-            {previewData?.collection && (
+            {hasReportData && previewData?.collection && (
               <div role="status" className="mt-3 p-3 rounded-xl border border-amber-200 bg-amber-50 text-xs text-slate-800">
                 <p className="font-semibold">
                   {previewData.collection.below_minimum ? 'Amostra insuficiente'
@@ -279,7 +289,7 @@ export function ReportModal() {
             )}
 
             {/* Seleção de Métrica de Referência */}
-            <div className="mt-4 bg-slate-50 p-4 rounded-xl border border-slate-200 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 report-metric-row">
+            {showReportControls && <div className="mt-4 bg-slate-50 p-4 rounded-xl border border-slate-200 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 report-metric-row">
               <span className="text-xs font-bold text-slate-700 uppercase">Preço de Referência Escolhido:</span>
               <div className="flex items-center gap-4 text-xs font-medium report-metric-options">
                 <label className="flex items-center gap-2 cursor-pointer">
@@ -306,9 +316,9 @@ export function ReportModal() {
                   <span>Média Aritmética</span>
                 </label>
               </div>
-            </div>
+            </div>}
 
-            <div className="mt-3 bg-slate-50 p-4 rounded-xl border border-slate-200 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 report-quantity-row">
+            {showReportControls && <div className="mt-3 bg-slate-50 p-4 rounded-xl border border-slate-200 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 report-quantity-row">
               <span className="text-xs font-bold text-slate-700 uppercase">
                 Quantidade confirmada no Referencial
               </span>
@@ -325,7 +335,7 @@ export function ReportModal() {
                   </span>
                 )}
               </div>
-            </div>
+            </div>}
           </div>
 
           {/* Seleção Dinâmica de Candidatos */}
@@ -428,7 +438,7 @@ export function ReportModal() {
           )}
 
           {/* Observações Customizadas */}
-          <div>
+          {showReportControls && <div>
             <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">
               💬 Observações / Notas Adicionais do Usuário
             </label>
@@ -438,7 +448,7 @@ export function ReportModal() {
               placeholder="Adicione ressalvas, regras locais ou observações técnicas adicionais..."
               className="w-full text-xs p-3 border border-slate-200 rounded-xl focus:ring-2 focus:ring-teal-500 focus:border-transparent outline-none resize-none h-20"
             />
-          </div>
+          </div>}
           {reportExportError && <p role="alert" className="text-sm text-red-800">{reportExportError}</p>}
         </div>
 
