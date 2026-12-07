@@ -674,6 +674,31 @@
   font-weight: 800;
 }
 
+.report-unavailable {
+  padding: 18px;
+  border: 1px solid #fcd34d;
+  border-radius: var(--radius-card);
+  background: #fffbeb;
+  color: #78350f;
+}
+
+.report-unavailable-title {
+  margin-bottom: 6px;
+  font-size: 13px;
+  font-weight: 800;
+}
+
+.report-unavailable p {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.report-unavailable-hint {
+  margin-top: 5px !important;
+  color: #92400e;
+}
+
 .report-metric-row {
   margin-top: 16px;
   padding: 12px;
@@ -1172,6 +1197,17 @@
 
   .report-metric-row {
     align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .report-quantity-row {
+    align-items: flex-start !important;
+    flex-direction: column !important;
+  }
+
+  .report-quantity-controls {
+    width: 100%;
+    align-items: flex-start !important;
     flex-direction: column;
   }
 

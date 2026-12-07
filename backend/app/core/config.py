@@ -1,6 +1,10 @@
 import os
 from typing import List, Dict, Any, Optional
+from pydantic import model_validator
 from pydantic_settings import BaseSettings
+
+DEFAULT_DOWNLOAD_EXPORT_ARTIFACT_TTL_SECONDS = 7 * 24 * 60 * 60
+
 
 class Settings(BaseSettings):
     """
@@ -13,6 +17,21 @@ class Settings(BaseSettings):
     # this at its mounted volume; the application derives one directory per
     # workspace and persists that exact path alongside the conversation ID.
     AGY_STORAGE_DIR: Optional[str] = None
+
+    # Collective Workspace document exports run in a separate worker service.
+    # The backend talks to its private HTTP endpoint only when the artifact is
+    # ready; the worker owns this filesystem and never publishes its paths to
+    # the shared Procurement cache.
+    DOWNLOAD_WORKER_URL: Optional[str] = None
+    DOWNLOAD_WORKER_TOKEN: str = ""
+    DOWNLOAD_EXPORT_STORAGE_DIR: Optional[str] = None
+    DOWNLOAD_EXPORT_WORKERS: int = 2
+    DOWNLOAD_EXPORT_MAX_CANDIDATES: int = 50
+    DOWNLOAD_EXPORT_MAX_DOCUMENT_BYTES: int = 25 * 1024 * 1024
+    DOWNLOAD_EXPORT_MAX_PACKAGE_BYTES: int = 250 * 1024 * 1024
+    DOWNLOAD_EXPORT_ARTIFACT_TTL_SECONDS: int = DEFAULT_DOWNLOAD_EXPORT_ARTIFACT_TTL_SECONDS
+    DOWNLOAD_EXPORT_LEASE_SECONDS: int = 3 * 60
+    DOWNLOAD_EXPORT_CLEANUP_INTERVAL_SECONDS: int = 60
 
     # Operational feature gate for adaptive Investigation/deep-analysis child
     # trajectories. The #94 architecture is implemented; environments may keep
@@ -59,6 +78,27 @@ class Settings(BaseSettings):
         "gemini/gemini-2.0-flash": {"RPM": 15, "RPD": 1500},
         "default": {"RPM": 60, "RPD": 10000},
     }
+
+    @model_validator(mode="after")
+    def validate_download_export_policy(self):
+        positive_fields = (
+            "DOWNLOAD_EXPORT_WORKERS",
+            "DOWNLOAD_EXPORT_MAX_CANDIDATES",
+            "DOWNLOAD_EXPORT_MAX_DOCUMENT_BYTES",
+            "DOWNLOAD_EXPORT_MAX_PACKAGE_BYTES",
+            "DOWNLOAD_EXPORT_ARTIFACT_TTL_SECONDS",
+            "DOWNLOAD_EXPORT_LEASE_SECONDS",
+            "DOWNLOAD_EXPORT_CLEANUP_INTERVAL_SECONDS",
+        )
+        for field_name in positive_fields:
+            if int(getattr(self, field_name)) <= 0:
+                raise ValueError(f"{field_name} must be positive")
+        if self.DOWNLOAD_EXPORT_MAX_PACKAGE_BYTES < self.DOWNLOAD_EXPORT_MAX_DOCUMENT_BYTES:
+            raise ValueError(
+                "DOWNLOAD_EXPORT_MAX_PACKAGE_BYTES must be greater than or equal to "
+                "DOWNLOAD_EXPORT_MAX_DOCUMENT_BYTES"
+            )
+        return self
 
 
     @property

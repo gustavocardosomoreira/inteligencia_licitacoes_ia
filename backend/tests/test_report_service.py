@@ -1,7 +1,7 @@
 import pytest
 import io
 import json
-from unittest.mock import patch, AsyncMock
+from unittest.mock import patch
 from openpyxl import load_workbook
 from fastapi.testclient import TestClient
 from reportlab.platypus import Table as ReportLabTable
@@ -406,13 +406,7 @@ def test_default_report_omits_new_user_exclusions_but_explicit_sample_can_includ
     finally:
         db.close()
 
-@patch("app.services.report_service.ReportService.gerar_sintese_maestro", new_callable=AsyncMock)
-def test_report_endpoints(mock_sintese_fn):
-    mock_sintese_fn.return_value = {
-        "sintese_executiva": "Síntese de teste mock",
-        "parecer_tecnico_auditavel": "Parecer de teste mock",
-        "boas_praticas_alertas": ["Alerta mock"]
-    }
+def test_report_endpoints():
     from main import app
     client = TestClient(app)
     db = TestingSessionLocal()

@@ -1,8 +1,41 @@
 # Planejamento mestre de UX
 
-`status`: integração reunida em codex/issue-172-ux-finalization sobre main; transições entre telas aprovadas pelo usuário; validações funcionais e dependências de domínio continuam explícitas
+`status`: HISTÓRICO — CONCLUÍDO no escopo UX entregue; planejamento ativo encerrado
 
-`atualizado_em`: 2026-11-04
+`atualizado_em`: 2026-11-17
+
+## Encerramento — 2026-11-17
+
+O usuário confirmou o encerramento da auditoria, do planejamento de Início e
+Configurações e da integração do Workspace. Este documento permanece no mesmo
+caminho para preservar referências, como histórico da evolução da UX. Os
+checkpoints abaixo, incluindo pendências de integração local e de aceite,
+descrevem seus respectivos momentos e não constituem uma fila atual de trabalho.
+
+Por determinação do usuário, em divergências com este plano prevalecem as
+decisões materializadas nos commits entregues. Entre as entregas que atualizam
+este histórico:
+
+- `07d53d9`: consolidação de painéis documentais, navegação Ata → contratação,
+  itens confirmados e abertura do chat conforme Configurações;
+- `a72bfa6`: consolidação da Início, importação de itens e revisão contínua no
+  mesmo formulário, superando a apresentação anterior em duas telas;
+- `be90d09`: apresentação da base confirmada de Benchmarking.
+
+A confirmação e o registro da primeira base ao trocar Pesquisa de Preços /
+Benchmarking (antigo T10) ficam como funcionalidade futura: `07d53d9` adiou
+explicitamente esse comportamento, e a implementação conferida realiza a troca
+direta. A pendência não reabre o escopo UX entregue. Expansão remota (#130),
+inteligência de Benchmarking (#100) e revisão sucessora do referencial seguem
+suas trilhas próprias; este histórico não determina seu status atual.
+
+Para retomar trabalho de produto, consultar o handoff atual e as specs pertinentes.
+Este encerramento não acrescenta validações técnicas ou aceites individuais aos
+registros históricos abaixo.
+
+---
+
+## Histórico preservado
 
 **Fechamento da integração — 2026-11-04:** a branch
 `codex/issue-172-ux-finalization` deriva da versão publicada de

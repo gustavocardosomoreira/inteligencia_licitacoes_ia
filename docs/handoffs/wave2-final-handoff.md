@@ -2,6 +2,15 @@
 
 Updated: 2026-12-01. Canonical integration target: `main`.
 
+## Exportação coletiva de documentos do Workspace — integração local
+
+Os dois downloads coletivos usam jobs duráveis: candidatos canônicos analisados
+(`analysis_lifecycle == "completed"`) ou seleção explícita. O worker separado
+usa Huey/PostgreSQL e `zipstream-ng`, grava um ZIP com pasta por candidato e
+registra omissões. O TTL padrão é de sete dias após a conclusão. O ZIP individual
+preserva o fluxo existente. A configuração e o aceite do worker Railway DEV
+continuam pendentes. Spec: [exportação coletiva](../architecture/workspace_document_export_worker_spec.md).
+
 ## Maestro — ponte AGY -> AG-UI -> Assistant UI
 
 A implementação atual está em `codex/maestro-clean-history`. O objetivo é

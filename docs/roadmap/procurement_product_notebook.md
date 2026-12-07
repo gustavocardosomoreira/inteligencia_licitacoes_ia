@@ -1,5 +1,22 @@
 # Caderno de produto e prática de licitações
 
+## 2026-11-18 — ações do Workspace e atalhos do Maestro
+
+- **DECIDIDO / implementação autorizada pelo usuário** — retirar do menu `⋯` as
+  ações duplicadas `Mostrar filtros` e `Relatório Art. 23`, pois os dois fluxos já
+  possuem controles visíveis na barra. Renomear `Atualizar fila` para `Recarregar
+  dados do workspace`, refletindo que a operação recarrega o Workspace, volta o
+  navegador para Editais e repõe conversas, primeira página e decisões.
+- **PRÁTICA / diagnóstico histórico de 2026-11-18** — `Análise profunda` é uma intenção adaptativa
+  enviada como turno comum ao Maestro, não uma forma informal de Benchmarking.
+  No Workspace de Pesquisa de Preços, o turno recebe o prompt de Art. 23. No modo
+  Benchmarking atual, recebe o skill placeholder que declara a capacidade ainda
+  não implementada; portanto o atalho pode produzir apenas recusa/explicação ou
+  comportamento inconsistente e não comprova Benchmarking funcional.
+- **PENDENTE / direção futura do usuário** — tornar funcionais e validar com casos
+  reais o download coletivo de anexos ZIP e o Relatório Art. 23. A presença dos
+  controles e endpoints atuais não constitui aceite funcional dessas entregas.
+
 ## 2026-11-15 — contrato de avaliação da Pesquisa de Preços
 
 - **DECIDIDO** — o evaluator é independente do estado vivo do app: usa pacotes de

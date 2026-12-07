@@ -3,7 +3,6 @@
 import io
 import json
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import FastAPI
@@ -74,8 +73,7 @@ def report_case():
         first = add_price(1, 3200)
         second = add_price(2, 12)
         add_price(None, 99999, source="legado")
-        llm = SimpleNamespace(ainvoke=AsyncMock(side_effect=RuntimeError("provider indisponível")))
-        reports = ReportService(maestro_service=SimpleNamespace(llm=llm), price_evidence_service=evidence)
+        reports = ReportService(price_evidence_service=evidence)
         cases = PriceResearchCases(evidence, PermitAllAuthorizationPolicy(), referentials, reports=reports)
         app = FastAPI()
         app.include_router(workspace_endpoints.router)
@@ -85,7 +83,7 @@ def report_case():
         app.dependency_overrides[price_evidence_endpoints.get_price_research_cases] = lambda: cases
         yield SimpleNamespace(
             db=db, workspace=workspace, candidate=candidate, evidence=evidence, reports=reports,
-            referentials=referentials, llm=llm, client=TestClient(app), add_price=add_price,
+            referentials=referentials, client=TestClient(app), add_price=add_price,
             first=first, second=second,
         )
     engine.dispose()
@@ -163,8 +161,8 @@ def test_research_read_http_exposes_confirmed_targets_and_scoped_collection(repo
 
 
 @pytest.mark.parametrize("count,result", [(0, "insufficient_sample"), (1, "insufficient_sample"),
-                                         (3, "minimum_with_limitation"), (5, "target_met")])
-def test_narrative_cannot_approve_limited_samples_and_llm_failure_preserves_table(report_case, count, result):
+                                         (3, "minimum_with_limitation"), (4, "minimum_with_limitation"), (5, "target_met")])
+def test_deterministic_narrative_preserves_sample_and_collection_outcome(report_case, count, result):
     case = report_case
     for index in range(1, count):
         case.add_price(1, 3200, source=f"elevador-{index}")
@@ -183,8 +181,14 @@ def test_narrative_cannot_approve_limited_samples_and_llm_failure_preserves_tabl
     assert "exequib" not in data["parecer_tecnico_auditavel"].lower()
     if count < 5:
         assert data["limitation"]
-    else:
-        case.llm.ainvoke.assert_awaited_once()
+    if not count:
+        assert "R$ 0" not in data["parecer_tecnico_auditavel"]
+    repeated = case.client.post(f"/api/workspace/{case.workspace.id}/relatorio/preview", json={
+        "reference_target_key": "rev-1:item:1", **({"candidate_ids": []} if not count else {}),
+    })
+    assert repeated.status_code == 200
+    for key in ("sintese_executiva", "parecer_tecnico_auditavel", "boas_praticas_alertas", "estatisticas"):
+        assert repeated.json()[key] == data[key]
 
 
 def test_explicit_target_uses_real_estimated_route_receipt_not_caller_policy_flag(report_case):
@@ -290,17 +294,10 @@ def test_target_exports_show_unit_collection_goals_and_limitation(report_case, f
 
 
 @pytest.mark.parametrize("format_name", ["json", "excel", "pdf"])
-def test_malformed_auxiliary_narrative_cannot_break_export_or_replace_quantity(report_case, format_name):
+def test_full_sample_deterministic_export_preserves_quantity(report_case, format_name):
     case = report_case
     for index in range(1, 5):
         case.add_price(1, 3200, source=f"elevador-{index}")
-    case.llm.ainvoke.side_effect = None
-    case.llm.ainvoke.return_value = SimpleNamespace(content=json.dumps({
-        "sintese_executiva": ["Pesquisa aprovada com garantias"],
-        "parecer_tecnico_auditavel": "Aprovado, garantindo exequibilidade",
-        "boas_praticas_alertas": None,
-        "research_quantity": 1,
-    }))
     response = case.client.post(f"/api/workspace/{case.workspace.id}/relatorio/export", json={
         "reference_target_key": "rev-1:item:1", "format": format_name,
     })
@@ -313,3 +310,14 @@ def test_malformed_auxiliary_narrative_cannot_break_export_or_replace_quantity(r
         assert data["estimated_total"] == 96000
         assert data["estatisticas"]["quantidade_amostras"] == 5
         assert "aprov" not in data["parecer_tecnico_auditavel"].lower()
+
+    elif format_name == "excel":
+        book = load_workbook(io.BytesIO(response.content), data_only=True)
+        content = "\n".join(str(cell.value) for sheet in book for row in sheet for cell in row if cell.value is not None)
+        assert "SÍNTESE EXECUTIVA" in content
+        assert "MAESTRO LLM" not in content
+    else:
+        with pdfplumber.open(io.BytesIO(response.content)) as document:
+            content = "\n".join(page.extract_text() or "" for page in document.pages)
+        assert "rev-1:item:1" in content
+        assert "Maestro LLM" not in content

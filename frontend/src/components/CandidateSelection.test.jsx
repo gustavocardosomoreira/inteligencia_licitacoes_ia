@@ -269,6 +269,7 @@ describe('candidate multi-selection interactions', () => {
   });
 
   it('shows the selected count and a removable candidate panel once selection reaches two', () => {
+    const downloadSelectedFilesZip = vi.fn();
     useWorkspaceStore.setState({
       currentWorkspace: {
         id: 'workspace-selection',
@@ -288,6 +289,9 @@ describe('candidate multi-selection interactions', () => {
       browserScrollPositions: { editais: 0, atas: 0 },
       isLoadingBrowser: false,
       hydrationLifecycle: 'idle_complete',
+      isDownloadingSelectedZip: false,
+      selectedZipDownloadError: null,
+      downloadSelectedFilesZip,
       candidateSelectionByWorkspace: {
         'workspace-selection': [
           { candidateId: '7', title: 'Pregão 7/2026' },
@@ -303,8 +307,12 @@ describe('candidate multi-selection interactions', () => {
     expect(within(panel).getByText('Pregão 7/2026')).toBeDefined();
     expect(within(panel).getByText('Pregão 9/2026')).toBeDefined();
     expect(screen.getByRole('button', { name: 'Usar seleção no Maestro' }).disabled).toBe(true);
-    expect(screen.getByRole('button', { name: 'Baixar documentos selecionados' }).disabled).toBe(true);
+    const downloadSelection = screen.getByRole('button', { name: 'Baixar documentos selecionados' });
+    expect(downloadSelection.disabled).toBe(false);
     expect(screen.getByText(/não é enviada ao Maestro automaticamente/i)).toBeDefined();
+
+    fireEvent.click(downloadSelection);
+    expect(downloadSelectedFilesZip).toHaveBeenCalledWith(['7', '9']);
 
     const removeFromPanel = screen.getByRole('button', { name: 'Remover Pregão 7/2026 da seleção' });
     removeFromPanel.focus();

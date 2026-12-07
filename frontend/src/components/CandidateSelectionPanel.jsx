@@ -17,6 +17,9 @@ function focusCandidateSelectionControl(candidateId) {
 export function CandidateSelectionPanel({ workspaceId, entries }) {
   const removeCandidateSelection = useWorkspaceStore((state) => state.removeCandidateSelection);
   const clearCandidateSelection = useWorkspaceStore((state) => state.clearCandidateSelection);
+  const downloadSelectedFilesZip = useWorkspaceStore((state) => state.downloadSelectedFilesZip);
+  const isDownloadingSelectedZip = useWorkspaceStore((state) => state.isDownloadingSelectedZip);
+  const selectedZipDownloadError = useWorkspaceStore((state) => state.selectedZipDownloadError);
 
   const removeEntry = (entry) => {
     const focusEntry = entries.find((candidate) => candidate.candidateId !== entry.candidateId);
@@ -71,14 +74,24 @@ export function CandidateSelectionPanel({ workspaceId, entries }) {
         ))}
       </ul>
 
-      {/* IMPLEMENTATION HANDOFF: pending bulk-selection actions (send selected candidates to Maestro and download selected documents). Reference: docs/roadmap/ux_master_plan.md, Workspace prototype page benchmark-workspace-final-prototype.html / "multisseleção e ações coletivas". Remove this comment when the backend-supported bulk actions are integrated. */}
       <div className="workspace-selection-actions" aria-describedby="workspace-selection-unavailable">
         <button type="button" disabled>Usar seleção no Maestro</button>
-        <button type="button" disabled>Baixar documentos selecionados</button>
+        <button
+          type="button"
+          disabled={isDownloadingSelectedZip}
+          onClick={() => downloadSelectedFilesZip(entries.map((entry) => entry.candidateId))}
+        >
+          {isDownloadingSelectedZip ? 'Preparando ZIP…' : 'Baixar documentos selecionados'}
+        </button>
       </div>
       <p id="workspace-selection-unavailable" className="workspace-selection-unavailable">
-        Ações coletivas ainda não possuem um fluxo suportado nesta versão.
+        O envio em lote ao Maestro ainda não está disponível.
       </p>
+      {selectedZipDownloadError && (
+        <p className="workspace-selection-download-error" role="alert">
+          {selectedZipDownloadError}
+        </p>
+      )}
     </aside>
   );
 }
