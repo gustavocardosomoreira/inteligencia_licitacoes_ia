@@ -176,8 +176,47 @@ doc = TipoDocumentoId(11)  # Ata de Registro de Preço
 > **`domain:investigation`** — Durable, Workspace-scoped and capability-aware line
 > of inquiry centered on a question or subproblem. It tracks progress, open hypotheses,
 > gaps, trajectory references and links to admitted outcomes without owning the
-> capability's evidence semantics.
+> capability's evidence semantics. `Investigation` is an internal architecture/domain
+> term; in Maestro-facing context it is presented in task language as a **Pergunta em
+> investigação**. A conversation may coordinate more than one open Investigation, and
+> the current user message decides which question(s), if any, should advance.
 > _Avoid_: universal Research Engine, one record per model turn, evidence store.
+
+> **`domain:maestroBaseContext`** — Compact, task-oriented context supplied to Maestro
+> on every turn. It carries the current research mode, object, optional initial objective,
+> a compact index of open questions, the status of the reference basis, a compact
+> description of the object's item structure, and only the capability summary or real
+> focus needed for the current work. Its vocabulary is
+> intentionally user/task-facing and preferably Portuguese; internal persistence names,
+> database identifiers, revision keys and orchestration terminology are not part of this
+> context unless a concrete choice requires a stable short reference.
+> _Avoid_: raw persistence dump, internal architecture glossary, full price ledger,
+> complete referential sources, search terms, unresolved intake notes by default.
+
+> **`domain:researchScopeQuery`** — Shared consultation of the confirmed items of the
+> research need, presented to Maestro as `itens_referencia_listar`. These are the user's
+> reference items, usable by both Benchmarking and Price Research, distinct from items
+> found in a candidate procurement.
+> _Avoid_: Price Research progress query, generic Referential dump, capability-specific target ledger.
+
+> **`domain:researchDocumentIndex`** — List of available research documents, identified
+> by reference, name/type and origin. A compact reference-document index accompanies the
+> base context when small; focused procurement documents accompany the focus context.
+> `documentos_listar` provides discovery and continuation beyond the supplied index;
+> `documento_ler` supplies the document content.
+> _Avoid_: document contents, duplicate document register, mandatory list-before-read sequence.
+
+> **`domain:openQuestionIndex`** — Compact awareness of every open question available to
+> Maestro in the current Workspace. Each entry carries only a stable short reference,
+> the question and its state. Presence in the index is awareness, not an instruction to
+> work on the question; the conversation decides the actual focus.
+> _Avoid_: active-work queue, automatic fan-out, full Investigation checkpoint, hidden priority list.
+
+> **`domain:researchProgress`** — Recorded state of research work, including free-text
+> annotations, pending work, coverage of an identified population and supported findings.
+> It references source evidence and assessments. Price counts and statistics are derived
+> from their canonical records. The concept applies to both research modes.
+> _Avoid_: manually maintained duplicate price ledger, unverified conclusion, private reasoning.
 
 > **`domain:agentTrajectory`** — One provider-managed execution and conversational
 > continuity attempt used to advance an Investigation. The Maestro prefers resumption
@@ -241,7 +280,10 @@ doc = TipoDocumentoId(11)  # Ata de Registro de Preço
 > evidence, samples, and reports remain separate. Stored as `modo_operacao` for compatibility
 > and mapped to `AgentInputContext.workspace_type` at the API boundary.
 > Values: `"pesquisa_precos"` (default), `"benchmarking"` (future).
-> _Avoid_: immutable workspace type, converting benchmark findings into price observations.
+> It establishes the default operational behavior and context, not a hard authorization or
+> tool-visibility boundary: one turn may legitimately need shared operations or operations
+> from another capability when the user's request crosses capability concerns.
+> _Avoid_: immutable workspace type, hard tool firewall, converting benchmark findings into price observations.
 
 > **`domain:buscarPncp`** — Domain tool that performs expanded PNCP search when
 > the workspace's initial candidates are exhausted without reaching the Art. 23
@@ -407,15 +449,16 @@ doc = TipoDocumentoId(11)  # Ata de Registro de Preço
 > participation. It is distinct from the item or lot observed in a source.
 
 > **`domain:comparabilityAssessment`** — Revision-specific evaluation that relates a Price
-> Observation to one Reference Target and records structured rationale, dimension scores,
-> overall score, and mismatches. It can change without overwriting the observation.
+> Observation to one Reference Target using the active qualitative scale, rationale,
+> relevant dimensions and material differences. Numeric scoring remains a historical
+> alternative. It can change without overwriting the observation.
 
-> **`domain:partialComparableObservation`** — Price Observation assessed between 50% and
-> 79% against the active referential. It remains visible in the final report with its
-> mismatches but is excluded from primary statistics unless explicitly promoted with rationale.
+> **`domain:partialComparableObservation`** — Price Observation whose relevant differences
+> limit its applicability to the target. It remains available with those differences
+> recorded. Statistical use follows the explicit policy of the active scale.
 
 > **`domain:directComparableObservation`** — Price Observation whose explicit evidence
-> and structured comparison meet the active threshold, currently 80%, without arithmetic
+> and structured comparison meet the active eligibility policy without arithmetic
 > transformation. It is the preferred evidence for the primary sample.
 
 > **`domain:priceBasis`** — Provenance category of a Price Observation. The organizational

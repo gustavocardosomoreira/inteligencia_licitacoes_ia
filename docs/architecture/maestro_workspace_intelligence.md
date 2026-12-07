@@ -1,8 +1,13 @@
 # Maestro Workspace Intelligence and Research Flow
 
 `date`: `2026-08-26`
-`updated`: `2026-09-12`
+`updated`: `2026-12-01`
 `status`: `ACTIVE CANONICAL REFERENCE`
+
+O catálogo e os contratos de ferramentas alinhados até 2026-12-07 estão consolidados
+em [Contratos das ferramentas do Maestro](maestro_tool_contracts_spec.md).
+Essa especificação rege as operações planejadas. Nomes antigos presentes nas seções
+de implementação servem à rastreabilidade durante a migração.
 
 This document defines how Maestro understands a workspace, collaborates with the user, selects candidate contratações, delegates document work, and produces auditable research. It complements the AGY runtime architecture: AGY owns the conversation and agent lifecycle, while application-owned research state remains durable outside chat history.
 
@@ -40,6 +45,189 @@ A **Research Decision Request** is different. It represents a material choice re
 Model prompts and a future **Learning Curation Policy** may use explicit user guidance and recorded accept/edit/reject feedback to influence what Maestro considers useful enough to propose and how proposals are ranked. They do not establish evidence, silently promote memory, or revive the retired pre-triage pipeline. The exact prompting strategy and checkpoint timing are replaceable policy; the capture, provenance, scope, and promotion lifecycle are application-owned invariants. See ADR-007 and ADR-015.
 
 ## 2. Context assembly: directory plus detail on demand
+
+### 2.1 Maestro-facing base context, tools, and hidden application state
+
+Design approved in the 2026-12-01 alignment; this section specifies the target agent
+contract. It does not claim that the current prompts, tool registry or schemas already
+implement these decisions. Existing implementation names used elsewhere remain traceability
+references until migration, not additional model-facing tools.
+
+The application must distinguish three surfaces that serve different purposes:
+
+1. **Maestro base context** — compact, task-oriented awareness supplied without a tool call;
+2. **tools** — explicit operations Maestro may invoke when it needs data or wants to perform an action;
+3. **internal application state** — persistence/orchestration mechanics that remain outside the model's working vocabulary.
+
+The base context uses stable task language rather than mirroring database or architecture names.
+Internal `Investigation` records are therefore presented to Maestro as **Perguntas em investigação**.
+Likewise, internal capability/revision fields are expressed as concepts such as **Modo: Benchmarking**,
+**Modo: Pesquisa de Preços** and **Base de referência: vigente** rather than exposing fields such as
+`primary_capability`, `investigation_id` or `referential_revision`.
+
+The normal base-context envelope contains:
+
+- current mode/capability in user-facing language;
+- the research object;
+- a compact description of the object's structure and total confirmed item/scope count;
+- the optional initial objective/question supplied at entry;
+- a compact index of all open questions, with a stable short reference, question text and state;
+- reference-basis status, normally only whether the current basis is vigente or historical;
+- a compact index of user-supplied reference documents when the collection is small;
+- a compact capability-specific research summary when useful;
+- an explicit current focus only when the user, UI or Maestro has established a real focus for that turn.
+
+The open-question index provides **awareness, not work assignment**. A question appearing in the
+base context does not instruct Maestro to advance it. The current conversation and user message
+decide whether zero, one or several open questions are relevant to the turn.
+
+The base context does **not** eagerly include search terms, intake `lacunas`/"Pontos para conferir",
+full reference-source contents, large complete item collections, price observations, assessments, tool
+receipts, checkpoints or internal lifecycle metadata. Those enter only when relevant to the current
+focus or are retrieved through an appropriate read operation.
+
+Items/scopes belong to the shared research need, not to Price Research. When the complete confirmed
+item set is small enough to fit compactly, it may be included in the base context in full. Otherwise
+the base context carries structure/count plus any real current focus, and Maestro uses a shared,
+task-oriented `itens_referencia_listar` operation to inspect or page the confirmed items. Price Research then
+adds its own target/progress/comparability state on top of that shared scope; Benchmarking may use the
+same items without invoking a price-specific operation.
+
+Internal identifiers such as Workspace IDs, Referential Revision IDs, Investigation IDs, trajectory
+IDs, checkpoint IDs and persistence enums are hidden from Maestro by default. The runtime supplies
+technical scope/version information to operations that require it. Entities Maestro must actually
+choose between may receive stable short references such as a question, candidate or item reference;
+the model does not need the backing database key.
+
+The exposed tool catalog follows the same principle. Tool names and descriptions should be
+task-oriented, internally consistent and preferably Portuguese. A model-facing tool should describe
+the action Maestro intends to perform, not teach the model the persistence ontology. Shared operations
+remain available across capabilities. Capability-specific operations may be selected by relevance to
+the current turn rather than being rigidly hidden by the persisted mode. If runtime-level dynamic tool
+selection would materially complicate or weaken cross-capability work, a small complete catalog with
+clear capability-specific names is preferable to a hard mode-based tool firewall. Backend/module names
+may remain different while implementation is migrated.
+
+This separation is an agent-contract rule, not a UI naming decision. UI labels may evolve independently
+provided they preserve the same domain semantics.
+
+#### Vocabulário de trabalho e catálogo em alinhamento — 2026-12-01
+
+O vocabulário apresentado ao Maestro deve usar termos naturais ao trabalho de pesquisa
+em licitações. A preferência do usuário é por ações como listar, ler e ver detalhes,
+evitando conceitos de infraestrutura quando o agente não precisa deles. A tradução dos
+nomes internos não altera os vínculos de evidência, versão ou capacidade.
+
+| Nome exposto | Decisão e finalidade |
+| --- | --- |
+| `contratacoes_listar` | Aceito em substituição a `contratacoes_consultar`. Lista, filtra e pagina as contratações incorporadas, com total da população filtrada; também atende pedidos de contagem. |
+| `contratacao_detalhes` | Aceito em substituição a `contratacao_obter`. Apresenta os detalhes de uma contratação identificada, incluindo itens e índice documental limitado. |
+| `documentos_listar` | Aceito em Q17 para localizar/paginar documentos das contratações e documentos de referência fornecidos na Início, incluindo anexos e membros de arquivos compactados. Retorna referências e metadados, sem ler o conteúdo. |
+| `documento_ler` | Aceito em substituição a `fonte_ler`, acompanhando a família `documentos_listar`. Lê conteúdo documental limitado e preserva referências aos trechos e à versão. |
+| `itens_referencia_listar` | Aceito em Q16 em substituição a `escopo_consultar`. Lista/filtra/pagina os itens confirmados da necessidade; disponível em ambos os modos. |
+| `web_pesquisar`, `web_ler` | Preferência aceita por `web` em vez de `internet` na futura família de acesso à Web. Backend ainda não implementado; não expor como ferramentas executáveis. |
+
+`contratacoes_listar` precisa explicar na descrição que a busca e os totais dizem
+respeito ao acervo incorporado no espaço de trabalho. O nome não autoriza uma busca
+externa implícita no PNCP nem uma seleção de semelhantes feita pelo backend.
+
+No contexto-base, apresentar um índice compacto dos documentos de referência fornecidos
+pelo usuário quando a coleção for pequena. No contexto de foco, apresentar o índice
+limitado dos documentos da contratação em foco. Cada entrada identifica referência,
+nome/tipo e origem; a presença no índice não significa que o conteúdo foi lido.
+Quando a coleção for limitada, informar a cobertura e como consultar o restante.
+
+O índice recebido pode bastar para a próxima leitura. Nessa situação, o Maestro chama
+`documento_ler` com a referência já disponível, sem repetir a listagem. `documentos_listar`
+serve para descobrir documentos ainda não apresentados, filtrar/paginar coleções grandes
+ou consultar documentos de outra contratação. O contexto e a ferramenta projetam as
+mesmas identidades documentais; não existem dois cadastros de documentos nem uma
+sequência obrigatória de listar antes de ler.
+
+Na apresentação, distinguir documentos da contratação e documentos de referência da
+necessidade. Texto fornecido pelo usuário também pode ser uma referência documental:
+identificar sua origem como texto fornecido, sem inventar um arquivo PDF. A leitura
+permanece limitada e auditável, conforme ADR-005. O índice documental não precisa ser
+acoplado à consulta dos itens: são decisões de acesso distintas.
+
+O nome `referencial_consultar` foi retirado do catálogo proposto. Isso preserva a
+consulta aos dados: objeto e objetivo ficam no contexto, itens usam a operação
+compartilhada, documentos usam listagem/leitura, e os detalhes da pesquisa de preços
+usam `precos_consultar`. Termos de busca e pontos para conferir continuam recuperáveis
+quando necessários; a forma exata de recuperá-los ainda deve ser fechada no schema,
+sem pressupor que o modelo adivinhe informação omitida.
+
+#### Outras decisões aprovadas no alinhamento
+
+- Progresso, decisão de 2026-12-06: adotar `progresso_consultar` e `progresso_registrar`
+  para anotação livre, pendências, cobertura e achados da pesquisa, com campos próprios
+  e referências à pergunta, aos alvos e à população pertinentes. Essas operações
+  substituem as propostas `pergunta_cobertura_consultar`, `pergunta_cobertura_registrar`
+  e `pesquisa_resultado_registrar`. A referência estável da população preserva a
+  cobertura reprodutível. O contrato declara sua eventual materialização técnica.
+  Consultar progresso não inicia uma pergunta.
+- Análise da contratação, decisão de 2026-12-06: retirar `contratacao_analise_registrar`
+  do catálogo planejado. Análises históricas continuam consultáveis nos detalhes.
+  Novos fatos de preço e avaliações usam seus registros específicos, enquanto
+  conclusões e anotações da pesquisa usam progresso com referência à contratação.
+- Integridade do progresso: referências a preços e avaliações evitam retranscrever
+  esses dados. Contagens de preços válidos e estatísticas são calculadas sobre os
+  registros canônicos. Achados permanecem sujeitos às validações de evidência de
+  cada capacidade. Benchmarking mantém a dependência do contrato da #100.
+- Artefatos AGY: o reaproveitamento para apresentação de planos e anotações permanece
+  em avaliação. A captura local contém instruções sobre artefatos, mas a allowlist
+  atual não habilita criar/editar arquivos. Recuperação entre conversas e integração
+  com a apresentação do app precisam ser verificadas antes de escolher esse suporte.
+- Abertura de pergunta: consultar, ler e responder em chat não exige criar uma pergunta
+  durável. A criação é explícita quando há valor em acompanhamento/retomada, por pedido
+  do usuário ou decisão visível do Maestro. Histórico, cache documental e registros de
+  evidência continuam sujeitos aos seus próprios contratos de persistência.
+- Pesquisa de Preços: fornecer resumo compacto dos alvos/progresso/limitações e a escala
+  de comparabilidade ativa; a escala padrão é Muito alta / Alta / Média / Baixa / Incerta.
+  Outra escala fundamentada pode ser adotada e mantida consistente no contexto. Conservar
+  o método histórico de score nos documentos; a escala qualitativa é a direção de produto
+  aprovada, ainda sem migração de implementação neste alinhamento.
+- Modo: perguntas pontuais de outra capacidade não alteram o modo persistido. Mudança
+  durável de modo depende da orientação do usuário; uma pergunta sobre preços não cria
+  automaticamente uma Pesquisa de Preços formal.
+
+#### Protótipo de apresentação ao Maestro — ilustrativo, não dados de um Workspace real
+
+```text
+AMBIENTE DE TRABALHO
+Você pesquisa contratações reunidas neste espaço de trabalho e os documentos de
+referência fornecidos pelo usuário. A mensagem atual orienta o trabalho.
+
+Modo padrão: Pesquisa de Preços
+Objeto da contratação: manutenção preventiva e corretiva de elevadores.
+Objetivo inicial: comparar condições de manutenção e preços praticados.
+Necessidade confirmada: vigente.
+Itens de referência: 18. Consulte a lista quando precisar das especificações.
+
+PERGUNTAS EM INVESTIGAÇÃO
+P1 — Como os contratos tratam o fornecimento de peças? — Aberta.
+P2 — Quais prazos de atendimento emergencial aparecem? — Aberta.
+As perguntas indicam trabalho existente. Avance aquelas que a conversa solicitar;
+estar aberta não é uma ordem para continuar nem um bloqueio a outros assuntos.
+
+PESQUISA DE PREÇOS
+18 alvos: 7 concluídos, 3 com limitação, 8 pendentes.
+Comparabilidade: Muito alta / Alta / Média / Baixa / Incerta.
+Foco deste turno: nenhum item ou contratação indicado.
+
+ACESSO AOS DADOS
+contratacoes_listar: localizar, filtrar e contar contratações já incorporadas.
+contratacao_detalhes: consultar uma contratação identificada.
+itens_referencia_listar: consultar os itens da necessidade confirmada.
+documentos_listar: localizar documentos da necessidade ou de uma contratação.
+documento_ler: ler um documento identificado, por trechos verificáveis.
+precos_consultar: consultar registros e progresso da pesquisa de preços.
+```
+
+Este protótipo testa vocabulário de processo, não um novo modelo de armazenamento.
+Os nomes `itens_referencia_listar` e `documentos_listar` foram aprovados em Q16–Q17;
+campos ilustrativos só entram quando existem no fluxo real. O schema e a implementação
+das operações permanecem trabalho posterior.
 
 Every Maestro turn receives a compact **Workspace Directory** containing the same decision-useful card-level information the user can see: candidate identifier, PNCP identity, object summary, organization, modality, dates, estimated and homologated values when present, triage signals, user disposition, analysis lifecycle, evidence counts, file counts and sizes, and freshness markers. Candidates have stable identifiers that can be referenced with `@`.
 
@@ -109,6 +297,11 @@ Every triage result, comparison, deep analysis, price observation, benchmark fin
 ### 3.1 Research capability activation and transitions
 
 A Workspace is the durable container for the research, not a permanent Price Research or Benchmarking type. `modo_operacao` selects the research capability active for the next run and may change over the Workspace lifetime. A pure Price Research workspace may never activate Benchmarking; a pure Benchmarking workspace may never activate Price Research; both remain first-class cases.
+
+The active capability is a **default operational orientation**, not an authorization boundary. A
+Benchmarking-style question may be answered while the Workspace default is Price Research, and one
+turn may legitimately use operations from both capabilities when the user's request requires it.
+Durable capability-specific evidence still enters only through its owning capability's admission rules.
 
 Switching capability preserves shared Workspace state: the confirmed Research Referential and revisions, candidate directory, source documents, PNCP hydration, provenance, memory, and user dispositions. Capability-specific outputs remain owned by their capability. Benchmark findings are not converted into Price Observations, and Price Research samples/reports do not become benchmark coverage.
 

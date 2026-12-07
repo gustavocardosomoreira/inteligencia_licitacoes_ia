@@ -2,7 +2,10 @@
 
 `status`: `ACCEPTED`
 
-`updated`: `2026-11-12`
+`updated`: `2026-12-06`
+
+The 2026-12-06 design uses qualitative comparability. Runtime migration is pending.
+Numeric implementation fields remain descriptions of the existing implementation.
 
 ## Context
 
@@ -56,14 +59,26 @@ discarding unrelated valid observations.
 ### 4. Comparability is persisted per confirmed research target
 
 `registrar_comparabilidade_preco` is the canonical path relating an observation to the
-Research Referential. The assessment receives `reference_target_key`, `score_percent` from
-0 to 100, rationale, dimensions and explicit `price_basis_relation`.
+Research Referential. The target assessment uses the active qualitative scale,
+semantic rationale, relevant dimensions and explicit `price_basis_relation`.
+The default scale is Muito alta / Alta / Média / Baixa / Incerta. A justified
+object-specific scale may replace it and must remain identifiable and consistent.
+Statistical inclusion needs an explicit policy for that scale. No numeric mapping
+is implied by a qualitative label.
 `comparar_candidato` is retired from the canonical Price Research catalog; historical
 candidate analyses are not implicitly converted into evidence.
 
 `consultar_pesquisa_precos` provides the compact canonical state — confirmed targets,
 observations, assessments, transformations, collection progress and gaps — so work can
 resume without replaying OCR or treating conversation history as a ledger.
+
+#### Historical numeric alternative
+
+The earlier contract required `reference_target_key`, `score_percent` from 0 to
+100, rationale, dimension scores and `price_basis_relation`. Preserve this method
+and existing numeric assessments as a future alternative and historical data.
+The qualitative agent catalog must expose the active method consistently. Numeric
+helpers may remain inactive when their isolation preserves that clarity.
 
 ### 5. Evidence verification remains behind one replaceable interface
 

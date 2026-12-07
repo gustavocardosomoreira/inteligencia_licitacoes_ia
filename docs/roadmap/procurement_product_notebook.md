@@ -1,5 +1,80 @@
 # Caderno de produto e prática de licitações
 
+## 2026-12-07 — fechamento funcional das ferramentas
+
+- **DECIDIDO — síntese da spec** — contratos e schemas documentais das 16 ferramentas
+  consolidados em [Contratos das ferramentas do Maestro](../architecture/maestro_tool_contracts_spec.md).
+  A fronteira de validação foi confirmada pelo usuário. Uma revisão Web levou a
+  completar recuperação de transformações, escala ativa, cobertura individual,
+  continuação dos itens e resultados PNCP por origem. São decisões de contrato,
+  ainda sem execução das ferramentas. A decomposição em seis tickets aguarda
+  aprovação de granularidade e dependências.
+- **DECIDIDO** — Maestro registra separadamente a comparabilidade qualitativa e
+  o uso da referência como amostra principal, complementar ou fora da amostra,
+  com justificativa. O aplicativo valida vínculos, dados de cálculo e aceites
+  exigidos, calcula sobre a seleção registrada e devolve impedimentos para correção.
+  Não altera silenciosamente a seleção nem substitui o julgamento de comparabilidade.
+- **DECIDIDO** — o alinhamento funcional do catálogo de 16 ferramentas está encerrado.
+  A avaliação estática de artefatos recomenda manter as operações de progresso.
+  A spec e os schemas foram consolidados na rodada de síntese registrada acima.
+  Publicação e aprovação dos tickets são acompanhadas pelo documento consolidado.
+  Prompts/contexto seguem postergados para #192. Implementação continua
+  sem autorização nesta frente.
+
+## 2026-12-06 — anotação da pesquisa
+
+- **DECIDIDO** — manter anotação da pesquisa em texto livre, anteriormente chamada
+  nota analítica, para interpretações provisórias, dúvidas, limitações e decisões
+  úteis à continuidade. Comparabilidade usa sua escala própria, e observações
+  acompanham os registros correspondentes.
+- **PENDENTE** — especificar onde a anotação é persistida e como suas atualizações
+  são versionadas pelo contrato de progresso aprovado abaixo.
+
+- **DECIDIDO — consolidação das ferramentas** — `progresso_consultar` e
+  `progresso_registrar` atendem aos dois modos e reúnem anotação, pendências,
+  cobertura e achados com campos próprios. Substituem as duas propostas de cobertura
+  e `pesquisa_resultado_registrar`. Preços e comparabilidades usam referências aos
+  registros próprios, com contagens calculadas pelo aplicativo.
+- **DECIDIDO** — retirar `contratacao_analise_registrar` do catálogo planejado.
+  Análises históricas permanecem consultáveis. Novos registros usam preços,
+  comparabilidade ou progresso conforme o conteúdo.
+- **PENDENTE** — fechar schemas, atualização/versionamento e persistência do progresso.
+  Avaliar reaproveitamento dos artefatos AGY, incluindo recuperação entre conversas.
+
+## 2026-12-01 — vocabulário e contexto do Maestro
+
+- **PENDENTE — auditoria da entrada do agente** — fechar o destino da aquisição
+  de evidências de preço, geração do relatório e registro da síntese no catálogo
+  proposto. Fechar também a escrita da nota analítica e a elegibilidade estatística
+  com escala qualitativa. A prévia completa e as divergências estáticas do runtime
+  estão em [entrada do Maestro em nova conversa](../research/2026-12-01-maestro-new-conversation-preview.md).
+- **DECIDIDO** — contexto-base usa vocabulário do trabalho; ferramentas descrevem
+  ações e o backend mantém o escopo técnico, as versões e a persistência. Perguntas
+  abertas dão consciência do trabalho; a conversa decide quais avançar.
+- **DECIDIDO** — itens confirmados da necessidade são compartilhados por Benchmarking
+  e Pesquisa de Preços. Contagem/estrutura entram no contexto; detalhes grandes são
+  consultados. Modo orienta o comportamento padrão e não fecha o acesso a capacidades.
+- **DECIDIDO** — preferir `contratacoes_listar`, `contratacao_detalhes` e a família
+  documental `documentos_listar` / `documento_ler` aos nomes abstratos anteriores.
+  O usuário prefere `web` para as futuras ferramentas da internet.
+- **PRÁTICA** — nomes próximos ao processo administrativo tornam a operação mais
+  reconhecível para o usuário. Evitar mistura desnecessária de inglês/português e
+  exigir que o modelo aprenda nomes do banco para pesquisar licitações.
+- **DECIDIDO — Q16–Q17** — adotar `itens_referencia_listar` em substituição a
+  `escopo_consultar` e manter `documentos_listar` para descobrir, filtrar e paginar
+  documentos além dos índices apresentados. O contexto-base recebe um índice pequeno
+  dos documentos de referência da Início; o contexto de foco recebe o índice limitado
+  dos documentos da contratação. Referências já conhecidas permitem `documento_ler`
+  diretamente, sem listagem prévia. Listar retorna metadados, não lê o conteúdo.
+- **DECIDIDO** — preservar cobertura por pergunta e abertura explícita de pergunta
+  durável quando útil. A proposta de registro genérico da análise da contratação
+  foi substituída pela consolidação de progresso aprovada em 2026-12-06. Consultar
+  e responder não exige abrir investigação. Nomes/schemas restantes continuam em
+  alinhamento; nenhuma implementação é autorizada por este registro.
+- **IDEIA** — protótipo textual de contexto com Objeto da contratação, Necessidade
+  confirmada, Itens de referência, Perguntas em investigação e Pesquisa de Preços.
+  Referência e estado de decisão: [contrato do Maestro](../architecture/maestro_workspace_intelligence.md#21-maestro-facing-base-context-tools-and-hidden-application-state).
+
 ## 2026-11-15 — contrato de avaliação da Pesquisa de Preços
 
 - **DECIDIDO** — o evaluator é independente do estado vivo do app: usa pacotes de
