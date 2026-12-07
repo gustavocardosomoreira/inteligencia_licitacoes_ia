@@ -164,6 +164,8 @@ Chat remains the single logical dialogue and control thread but need not always 
 
 During an active turn, the UI distinguishes user messages, safe live activity, and the final assistant response. Safe activity may show progress summaries, tool status, child attribution, evidence counts, requests, and errors. It must not expose raw tool arguments/results, provider payloads, secrets, signatures, or hidden chain-of-thought.
 
+Live SSE carries `activity: serialize_activity(row)`, the same public envelope as GET `/workspace/{id}/activity`, including application row ID, persisted sequence, type, status, safe summary and trajectory attribution. The browser validates/adapts that envelope into Assistant UI parts without deriving those fields from event names. Historical database rows also pass through the current serializer; they require no legacy wire-format mapper. The outer SSE `turn_id` addresses the root stream, while `activity.turn_id` may identify a child. The event payload remains alongside activity for response text/deltas and HITL questions/options. Opt-in provider reasoning is live only, outside the durable safe summary; `execution_readiness` remains a control event without activity.
+
 The composer remains available while work runs. New messages are addressed to Maestro and may steer the current work immediately or wait in order for the next safe boundary. Opening a child shows a related read-only activity/conversation panel with clear parent navigation and real lifecycle state; the main composer still directs Maestro.
 
 ### 5.3 User attention and decisions
@@ -216,9 +218,10 @@ The persistence rule is broader than output eligibility: all grounded reusable f
 
 ### 7.2 Collection target and minimum sample
 
-- **Collection target:** 5 directly valid observations from distinct sources for each Reference Target.
+- **Default collection target:** 5 directly valid observations from distinct sources for each Reference Target.
 - **Minimum usable sample:** 3 directly valid observations for each Reference Target.
-- Five is the ideal acquisition target and provides room for later justified exclusions.
+- **Explicit user target:** when the user requests a different number of references, that number replaces the default collection target for the affected target during the turn. It guides progress and closure but does not prescribe query count, tool order, or a search cutoff.
+- Five is the default acquisition target and provides room for later justified exclusions; reaching the active target does not technically block additional search requested or chosen for a material reason.
 - With three or four, Maestro may proceed with an explicit limitation.
 - Below three, Maestro continues bounded search expansion and eventually requests direction if reasonable routes are exhausted.
 - The user may always request additional searching after Maestro stops.
@@ -231,9 +234,9 @@ These are research-workflow rules, not a claim that a universal legal quorum exi
 
 The organizational default is to prefer **homologated prices**. Maestro extends the search for directly comparable homologated evidence before supplementing with officially published estimated prices.
 
-Estimated-price fallback is unlocked from a persisted receipt of the actual bounded homologated search for that Reference Target and Referential Revision. A model declaration that homologated evidence is exhausted is not sufficient by itself.
+Before Maestro can search published estimated prices, the application requires a persisted receipt proving that at least one bounded homologated expansion actually ran for that Reference Target and Referential Revision. After that invariant is satisfied, Maestro owns the strategy decision to keep searching homologated sources, reformulate the query, try another route, or explicitly request the estimated route. The backend never promotes a bounded result into a claim that the homologated market is globally exhausted.
 
-Homologated and estimated observations remain distinguishable. Statistics expose their separate counts and distributions, and any consolidated result discloses the composition and fallback methodology. “Estimated” means an estimated value published by the source, never a value invented by the model.
+Homologated and estimated observations remain distinguishable. An estimated observation enters the live statistical population only after an estimated route was explicitly executed for that target/revision. Statistics expose the separate counts and distributions, and any consolidated result discloses the composition and supplementation methodology. “Estimated” means an estimated value published by the source, never a value invented by the model.
 
 Homologation records and documents may be primary price evidence and must not be categorically discarded as bureaucratic noise.
 

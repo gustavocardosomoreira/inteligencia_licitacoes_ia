@@ -7,7 +7,7 @@
   possuem controles visíveis na barra. Renomear `Atualizar fila` para `Recarregar
   dados do workspace`, refletindo que a operação recarrega o Workspace, volta o
   navegador para Editais e repõe conversas, primeira página e decisões.
-- **PRÁTICA / contrato vigente** — `Análise profunda` é uma intenção adaptativa
+- **PRÁTICA / diagnóstico histórico de 2026-11-18** — `Análise profunda` é uma intenção adaptativa
   enviada como turno comum ao Maestro, não uma forma informal de Benchmarking.
   No Workspace de Pesquisa de Preços, o turno recebe o prompt de Art. 23. No modo
   Benchmarking atual, recebe o skill placeholder que declara a capacidade ainda
@@ -16,6 +16,28 @@
 - **PENDENTE / direção futura do usuário** — tornar funcionais e validar com casos
   reais o download coletivo de anexos ZIP e o Relatório Art. 23. A presença dos
   controles e endpoints atuais não constitui aceite funcional dessas entregas.
+
+## 2026-11-15 — contrato de avaliação da Pesquisa de Preços
+
+- **DECIDIDO** — o evaluator é independente do estado vivo do app: usa pacotes de
+  avaliação imutáveis, com schema próprio e estável, preservados mesmo após exclusão do
+  Workspace/conversa/dados originais. O oráculo não reutiliza ORM/services do app para
+  decidir correção.
+- **DECIDIDO** — replay determinístico é extensão de regressão/TDD e avalia somente
+  invariantes objetivos (integridade, reprodutibilidade, matemática, base/unidade,
+  deduplicação, proveniência, fidelidade de projeção e regressões conhecidas). Não mede
+  qualidade semântica da pesquisa nem comparabilidade.
+- **DECIDIDO** — mudanças de comportamento do Maestro exigem nova execução focalizada do
+  agente; pesquisa live completa fica reservada a marcos relevantes/validação E2E.
+- **DECIDIDO** — avaliação semântica usa 12 perguntas fixas condicionadas ao Research
+  Referential, admite `not_evaluable` e nunca tenta provar recall sobre o universo
+  desconhecido de fontes. ChatGPT Web é referência histórica/capability baseline, não
+  verdade absoluta.
+- **DECIDIDO** — armazenamento inicial por fixtures/pacotes imutáveis versionados; outro
+  banco só será considerado se houver necessidade concreta de escala/consulta.
+
+Contrato normativo:
+[`price_research_evaluation_contract.md`](../architecture/price_research_evaluation_contract.md).
 
 ## 2026-11-12 — critério de causa-raiz e revisão da extração
 
@@ -404,7 +426,7 @@ Este arquivo não substitui:
 ### Evidência e amostra
 
 - **DECIDIDO** — um `PriceObservation` é um preço factual por item ou lote, com fonte, unidade, quantidade, base de preço, citação e verificação. Comparabilidade é uma avaliação separada e vinculada à revisão do Research Referential. Referência: ADR-012.
-- **DECIDIDO** — alvo operacional de cinco observações diretamente comparáveis de fontes distintas; mínimo de três, com limitação explícita quando houver apenas três ou quatro.
+- **DECIDIDO** — alvo operacional padrão de cinco observações diretamente comparáveis de fontes distintas; se o usuário pedir explicitamente outra quantidade de referências, ela substitui a meta padrão para o alvo correspondente. O mínimo utilizável permanece três; quando a meta ativa não for alcançada, a limitação deve ser explícita. A meta não funciona como cutoff rígido de busca.
 - **DECIDIDO** — observações parciais permanecem visíveis, mas não entram automaticamente na estatística primária.
 - **DECIDIDO** — `PriceEvidenceService` é dono da evidência, comparabilidade revisionada, relações/transformações da #166 e da montagem canônica da população comparável. Essa montagem ocorre por um único caminho reutilizado por relatório ao vivo e congelamento; média, mediana, quartis, dispersão e saneamento pertencem exclusivamente ao módulo estatístico determinístico.
 - **DECIDIDO** — o conjunto amplo de evidências pode conter preço unitário e global, mas a população entregue ao módulo estatístico já deve estar tipada como preço unitário comparável. Se uma medida global chegar nessa população, é erro interno; não deve ser silenciosamente filtrada. Interfaces escalares `List[float]` sem proveniência não fazem parte do contrato final da #131.

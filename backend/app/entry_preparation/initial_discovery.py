@@ -5,11 +5,13 @@ from datetime import datetime, timedelta, timezone
 import json
 import logging
 import threading
+import time
 from typing import Any, Callable, Protocol
 import uuid
 
 from sqlalchemy.orm import Session
 
+from app.db.connectivity import transient_database_error
 from app.db.workspace_models import EntryConfirmationReceipt
 from app.db.session import SessionLocal
 from app.procurement.discovery import ProcurementDiscovery
@@ -27,6 +29,16 @@ from app.workspace_core.service import WorkspaceCoreService
 logger = logging.getLogger(__name__)
 DISCOVERY_PAGE_SIZE = 50
 DISCOVERY_LEASE_SECONDS = 5 * 60
+
+
+class InitialDiscoveryDatabaseUnavailable(RuntimeError):
+    """Transient DB failure after this worker acquired a durable discovery lease."""
+
+    def __init__(self, workspace_id: str, lease_token: str, *, made_progress: bool = False):
+        super().__init__(f"Initial discovery database unavailable for {workspace_id}")
+        self.workspace_id = workspace_id
+        self.lease_token = lease_token
+        self.made_progress = made_progress
 
 
 @dataclass(frozen=True)
@@ -190,6 +202,27 @@ class InitialDiscoveryService:
         db.commit()
         return token
 
+    def _resume_claim(self, db: Session, workspace_id: str, lease_token: str) -> bool:
+        """Fence and renew a lease already owned by this admitted worker."""
+        receipt = (
+            db.query(EntryConfirmationReceipt)
+            .filter_by(workspace_id=workspace_id)
+            .with_for_update()
+            .one()
+        )
+        if (
+            receipt.discovery_status in {"complete", "failed"}
+            or receipt.discovery_lease_token != lease_token
+        ):
+            db.rollback()
+            return False
+        receipt.discovery_status = "running"
+        receipt.discovery_lease_expires_at = self._clock() + timedelta(
+            seconds=DISCOVERY_LEASE_SECONDS
+        )
+        db.commit()
+        return True
+
     @staticmethod
     def _consumed(receipt: EntryConfirmationReceipt, source: str) -> int:
         if source == "editais":
@@ -256,11 +289,21 @@ class InitialDiscoveryService:
         db.commit()
         return receipt
 
-    def drain_workspace(self, db: Session, workspace_id: str) -> None:
-        lease_token = self._claim(db, workspace_id)
+    def drain_workspace(
+        self,
+        db: Session,
+        workspace_id: str,
+        *,
+        lease_token: str | None = None,
+    ) -> None:
         if lease_token is None:
+            lease_token = self._claim(db, workspace_id)
+            if lease_token is None:
+                return
+        elif not self._resume_claim(db, workspace_id, lease_token):
             return
 
+        made_progress = False
         try:
             while True:
                 receipt = self._receipt(db, workspace_id)
@@ -281,6 +324,7 @@ class InitialDiscoveryService:
                 if consumed >= budget or receipt.discovery_term_index >= len(terms):
                     if self._advance_source(receipt, sources, source):
                         db.commit()
+                        made_progress = True
                         continue
                     receipt.discovery_status = "complete"
                     receipt.discovery_error = None
@@ -374,6 +418,7 @@ class InitialDiscoveryService:
                         commit=False,
                     )
                     db.commit()
+                    made_progress = True
                     if admitted_batch:
                         self._hydration_notifier(workspace_id)
                     continue
@@ -384,7 +429,21 @@ class InitialDiscoveryService:
                     seconds=DISCOVERY_LEASE_SECONDS
                 )
                 db.commit()
-        except Exception:
+                made_progress = True
+        except Exception as exc:
+            if transient_database_error(exc):
+                try:
+                    db.rollback()
+                except Exception:
+                    logger.debug(
+                        "Initial discovery rollback also failed during DB outage",
+                        exc_info=True,
+                    )
+                raise InitialDiscoveryDatabaseUnavailable(
+                    workspace_id,
+                    lease_token,
+                    made_progress=made_progress,
+                ) from exc
             logger.exception("Initial PNCP discovery failed for workspace %s", workspace_id)
             db.rollback()
             (
@@ -414,7 +473,7 @@ class InitialDiscoveryService:
 def notify_existing_hydration(workspace_id: str) -> None:
     """Signal committed candidates without changing the user's active priority."""
     try:
-        from app.services.scheduler import wake_after_candidate_commit
+        from app.hydration_gateway import wake_after_candidate_commit
 
         wake_after_candidate_commit(workspace_id)
     except Exception:
@@ -422,8 +481,13 @@ def notify_existing_hydration(workspace_id: str) -> None:
 
 
 def build_initial_discovery_service() -> InitialDiscoveryService:
+    from app.hydration_gateway import record_candidate_commit_wake
+
     decisions = CandidateDecisionService()
-    core = WorkspaceCoreService(decision_service=decisions)
+    core = WorkspaceCoreService(
+        decision_service=decisions,
+        candidate_commit_recorder=record_candidate_commit_wake,
+    )
     gateway = ProcurementInitialDiscoveryGateway(
         ProcurementDiscovery(IngestionService())
     )
@@ -452,6 +516,8 @@ class InitialDiscoveryWaker:
         self._lock = threading.Lock()
         self._active: set[str] = set()
         self._pending: set[str] = set()
+        self._recovery_seconds = 30.0
+        self._recovery_delay = 0.5
 
     def wake(self, workspace_id: str) -> bool:
         context = ExecutionContext.system(
@@ -484,19 +550,67 @@ class InitialDiscoveryWaker:
             raise
 
     def _drain(self, workspace_id: str) -> None:
+        recovery_deadline: float | None = None
+        resume_lease_token: str | None = None
         while True:
             db = None
+            retry_infrastructure = False
             try:
                 db = self._session_factory()
-                self._service_factory().drain_workspace(db, workspace_id)
-            except Exception:
-                logger.exception("Initial discovery worker crashed for workspace %s", workspace_id)
+                service = self._service_factory()
+                if resume_lease_token is None:
+                    service.drain_workspace(db, workspace_id)
+                else:
+                    service.drain_workspace(
+                        db,
+                        workspace_id,
+                        lease_token=resume_lease_token,
+                    )
+            except InitialDiscoveryDatabaseUnavailable as exc:
+                resume_lease_token = exc.lease_token
+                now = time.monotonic()
+                if recovery_deadline is None or exc.made_progress:
+                    recovery_deadline = now + self._recovery_seconds
+                if now < recovery_deadline:
+                    retry_infrastructure = True
+                    logger.warning(
+                        "Initial discovery database temporarily unavailable for workspace %s; "
+                        "resuming owned lease",
+                        workspace_id,
+                    )
+                else:
+                    logger.exception(
+                        "Initial discovery database recovery budget exhausted for workspace %s",
+                        workspace_id,
+                    )
+            except Exception as exc:
+                now = time.monotonic()
+                if transient_database_error(exc) and recovery_deadline is None:
+                    recovery_deadline = now + self._recovery_seconds
+                if (
+                    transient_database_error(exc)
+                    and now < recovery_deadline
+                ):
+                    retry_infrastructure = True
+                    logger.warning(
+                        "Initial discovery database temporarily unavailable for workspace %s; "
+                        "retrying admitted work",
+                        workspace_id,
+                    )
+                else:
+                    logger.exception(
+                        "Initial discovery worker crashed for workspace %s", workspace_id
+                    )
             finally:
                 if db is not None:
                     try:
                         db.close()
                     except Exception:
                         logger.exception("Initial discovery session cleanup failed")
+            if retry_infrastructure:
+                time.sleep(self._recovery_delay)
+                continue
+            recovery_deadline = None
             # Consume a wake or release ownership atomically. A retry arriving
             # during drain/close must get a fresh session and claim attempt.
             with self._lock:

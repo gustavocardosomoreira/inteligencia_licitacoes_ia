@@ -78,6 +78,17 @@ I/O. Closing clears only the matching focus. The frontend serializes/coalesces t
 best-effort writes so a delayed old close cannot overwrite the new selection. This
 is process-local UI preference, not a durable queue or a multi-user presence registry.
 
+2026-11-20 deployment-shape clarification: while hydration runs inside the same
+process as the web API, this preference may remain process-local. If hydration is
+cut over to the independently sleepable runtime allowed by ADR-014, the same
+ephemeral focus/active-Workspace preference may be projected through the shared
+PostgreSQL coordination seam so that the separate executor can observe current
+priority without waking the web process for each decision. That projection remains
+transient and coalesced: it is not canonical Workspace state, not a durable work
+queue, not a historical presence log, and not a multi-user presence registry. Newer
+focus generations supersede delayed older updates, preserving the existing rule that
+an old close cannot clear a newer focus.
+
 Opening/switching cards retains immediate foreground Candidate Dossier acquisition.
 Returning to a visible window coalesces `focus` and `visibilitychange` (200 ms) and
 retries only the currently open candidate when its projection has failed resources,

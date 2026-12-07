@@ -7,12 +7,11 @@ import inspect
 import json
 import logging
 import re
-import tempfile
-from dataclasses import asdict, dataclass
+from dataclasses import asdict
 from importlib.metadata import PackageNotFoundError, version as package_version
 from pathlib import Path
 from datetime import datetime, timezone
-from typing import List, Dict, Any, Optional, AsyncGenerator, Awaitable, Callable, Protocol
+from typing import List, Dict, Any, Optional, AsyncGenerator, Callable, Protocol
 from sqlalchemy.orm import Session, sessionmaker
 
 from google.antigravity import Agent, LocalOpenAIAgentConfig, CapabilitiesConfig
@@ -31,7 +30,6 @@ from app.investigation import (
     InvestigationWideCoveragePlan,
     PrepareFocusedInvestigationRequest,
 )
-from app.domain.hitl import HitlCheckpointInterrupt, HitlState
 from app.domain.tools import (
     InvestigationToolContext,
     InvestigationWideCoverageRecord,
@@ -41,6 +39,13 @@ from app.domain.tools import (
 from app.llm.router import RouterLLM, provider_to_router_config
 from app.llm.router_bridge import RouterLLMBridge
 from app.core.config import settings
+from app.services.agy_storage import (
+    AgentStorageConfigurationError,
+    check_agy_storage_readiness,
+    default_agy_app_data_dir,
+    default_sdk_storage_path,
+    validate_agy_storage_configuration,
+)
 from app.services.workspace_trajectory import (
     normalize_sdk_trajectory_id,
     normalize_trajectory_kind,
@@ -63,8 +68,8 @@ logger = logging.getLogger(__name__)
 
 SYSTEM_ERROR_LIVENESS_TIMEOUT_SECONDS = 50.0
 SYSTEM_ERROR_CANCEL_GRACE_SECONDS = 5.0
-SYSTEM_ERROR_RECOVERY_LIMIT = 3
-EXPLICIT_TURN_CONTINUATION_LIMIT = 6
+HITL_RECOVERY_LIMIT = 3
+SYNTHESIS_CONTINUATION_LIMIT = 6
 EMPTY_HITL_RECOVERY_PROMPT = (
     "Continue the interrupted turn after the invalid ask_question call. "
     "The user's previous HITL answer was already accepted. If the requested next step is "
@@ -93,29 +98,6 @@ def _investigation_capability(context: AgentInputContext) -> Optional[ResearchCa
     if admission is CapabilityAdmission.CONVERSATIONAL_ONLY:
         return ResearchCapability.BENCHMARKING
     return None
-
-
-@dataclass(frozen=True)
-class InvestigationExecutionPolicy:
-    """Bound focused and selective wide child trajectories per Maestro turn."""
-
-    max_child_trajectories_per_turn: int = 1
-    max_selective_child_trajectories_per_wide_turn: int = 4
-
-    def __post_init__(self) -> None:
-        if self.max_child_trajectories_per_turn < 1:
-            raise ValueError("max_child_trajectories_per_turn must be positive")
-        if self.max_selective_child_trajectories_per_wide_turn < 1:
-            raise ValueError(
-                "max_selective_child_trajectories_per_wide_turn must be positive"
-            )
-
-    def child_trajectory_limit(self, *, wide_coverage_active: bool) -> int:
-        return (
-            self.max_selective_child_trajectories_per_wide_turn
-            if wide_coverage_active
-            else self.max_child_trajectories_per_turn
-        )
 
 
 class TrajectoryResumeUnavailable(RuntimeError):
@@ -177,23 +159,12 @@ _GENERIC_CONTINUATION_RE = re.compile(
     flags=re.IGNORECASE,
 )
 
-_EXPLICIT_TOOL_COUNT_WORDS = {
-    "1": 1,
-    "uma": 1,
-    "um": 1,
-    "2": 2,
-    "duas": 2,
-    "dois": 2,
-}
-_TOOL_CARDINALITY_DENIAL_PREFIX = "Tool cardinality guard:"
-_STEERING_DECISION_BOUNDARY_PREFIX = "Active-turn steering boundary:"
-
 try:
     _AGY_SDK_VERSION = package_version("google-antigravity")
 except PackageNotFoundError:
     _AGY_SDK_VERSION = ""
 
-_AGY_BRIDGE_REASONING_FALLBACK_VERSIONS = frozenset({"0.1.8", "0.1.23"})
+_AGY_BRIDGE_REASONING_FALLBACK_VERSIONS = frozenset({"0.1.8", "0.1.23", "0.1.24"})
 
 
 def _requires_bridge_reasoning_fallback() -> bool:
@@ -212,66 +183,7 @@ def _requests_focused_child(message: Optional[str]) -> bool:
     )
 
 
-def _explicit_tool_call_limits(
-    message: Optional[str], tool_names: set[str]
-) -> dict[str, int]:
-    """Extract narrow, explicit per-turn call counts for named local tools."""
-    text = message or ""
-    limits: dict[str, int] = {}
-    count = r"(?P<count>1|2|uma|um|duas|dois)"
-    unit = r"(?:vez|vezes|chamada|chamadas)"
-    for tool_name in tool_names:
-        escaped_name = re.escape(tool_name)
-        patterns = (
-            rf"\b{escaped_name}\b[^.;\n]{{0,48}}?\bexatamente\s+{count}\s+{unit}\b",
-            rf"\bexatamente\s+{count}\s+{unit}\b[^.;\n]{{0,48}}?\b{escaped_name}\b",
-        )
-        for pattern in patterns:
-            match = re.search(pattern, text, flags=re.IGNORECASE)
-            if match:
-                limits[tool_name] = _EXPLICIT_TOOL_COUNT_WORDS[
-                    match.group("count").lower()
-                ]
-                break
-    return limits
-
-
-def _explicit_hitl_questions(message: Optional[str]) -> tuple[str, ...]:
-    """Extract distinct quoted HITL questions explicitly requested by the user."""
-    text = message or ""
-    patterns = (
-        r'\bHITL\b[^.;\n]{0,80}?\b(?:para\s+)?pergunt(?:ar|e)\b'
-        r'(?:\s+exatamente)?\s*["“]([^"”]{1,200})["”]',
-        r'\bpergunt(?:ar|e)\b[^.;\n]{0,40}?\b(?:via|por)\s+HITL\b'
-        r'\s*["“]([^"”]{1,200})["”]',
-    )
-    questions: list[str] = []
-    for pattern in patterns:
-        for match in re.finditer(pattern, text, flags=re.IGNORECASE):
-            question = match.group(1).strip()
-            if question and question not in questions:
-                questions.append(question)
-    return tuple(questions)
-
-
-def _explicit_hitl_call_limits(
-    message: Optional[str], questions: tuple[str, ...]
-) -> dict[str, int]:
-    """Extract explicit replay cardinality for quoted HITL questions."""
-    limits = {question: 1 for question in questions}
-    text = message or ""
-    identical_replay = re.search(
-        r"\bsegunda\s+chamada\s+(?:a|à|de)\s+`?ask_question`?"
-        r"[^.;\n]{0,120}\bmesma\s+pergunta\b",
-        text,
-        flags=re.IGNORECASE,
-    )
-    if identical_replay and len(questions) == 1:
-        limits[questions[0]] = 2
-    return limits
-
-
-def _is_retryable_system_error_step(step: Any) -> bool:
+def _is_http0_system_error_step(step: Any) -> bool:
     status = getattr(step, "status", None)
     status_value = getattr(status, "value", status)
     source = getattr(step, "source", None)
@@ -310,7 +222,7 @@ def _is_retryable_hitl_validation_tool_error(exc: BaseException) -> bool:
 
 
 def _is_retryable_hitl_validation_system_error_step(step: Any) -> bool:
-    if not _is_retryable_system_error_step(step):
+    if not _is_http0_system_error_step(step):
         return False
     message = " ".join(
         str(getattr(step, field, ""))
@@ -319,8 +231,8 @@ def _is_retryable_hitl_validation_system_error_step(step: Any) -> bool:
     return _is_retryable_hitl_validation_message(message)
 
 
-def _is_retryable_empty_model_output_system_error_step(step: Any) -> bool:
-    if not _is_retryable_system_error_step(step):
+def _is_empty_model_output_system_error_step(step: Any) -> bool:
+    if not _is_http0_system_error_step(step):
         return False
     message = " ".join(
         str(getattr(step, field, ""))
@@ -431,7 +343,7 @@ def _proves_system_error_recovery(step: Any) -> bool:
 
 
 def _detach_stale_step_read(task: asyncio.Task, step_stream: Any) -> None:
-    """Cancel a timed-out SDK read without blocking the recovery path on it."""
+    """Cancel a timed-out SDK read without blocking turn termination on it."""
 
     def cleanup(done_task: asyncio.Task) -> None:
         with contextlib.suppress(asyncio.CancelledError, Exception):
@@ -453,82 +365,6 @@ def _detach_stale_step_read(task: asyncio.Task, step_stream: Any) -> None:
     task.cancel()
 
 
-class _LocalToolCompletionStrategy:
-    """Observe terminal local tool results without widening the public agent contract."""
-
-    def __init__(
-        self,
-        strategy: Any,
-        callback: Callable[[str, str, str], Awaitable[None]],
-    ) -> None:
-        self._strategy = strategy
-        self._callback = callback
-
-    async def __aenter__(self):
-        await self._strategy.__aenter__()
-        connection = self._strategy.connect()
-        processor = getattr(connection, "_processor", None)
-        send_tool_results = getattr(processor, "_send_tool_results", None)
-        if processor is None or send_tool_results is None:
-            return self
-
-        async def send_tool_results_with_completion(results):
-            await send_tool_results(results)
-            for result in results:
-                tool_name = getattr(
-                    getattr(result, "name", None),
-                    "value",
-                    getattr(result, "name", None),
-                )
-                call_id = getattr(result, "id", None)
-                if not isinstance(tool_name, str) or not tool_name:
-                    continue
-                if not isinstance(call_id, str) or not call_id:
-                    continue
-                status = (
-                    "error"
-                    if getattr(result, "error", None) is not None
-                    or getattr(result, "exception", None) is not None
-                    else "completed"
-                )
-                try:
-                    await self._callback(tool_name, call_id, status)
-                except Exception:
-                    logger.exception("Failed to capture local tool completion")
-
-        processor._send_tool_results = send_tool_results_with_completion
-        return self
-
-    async def __aexit__(self, exc_type, exc_val, exc_tb):
-        return await self._strategy.__aexit__(exc_type, exc_val, exc_tb)
-
-    def connect(self):
-        return self._strategy.connect()
-
-
-class PersistentLocalOpenAIAgentConfig(LocalOpenAIAgentConfig):
-    """Native AGY configuration with safe local tool-completion observation.
-
-    SDK 0.1.23 forwards continuation and compaction configuration itself.
-    Delegate strategy construction so new SDK fields are never silently lost.
-    """
-
-    local_tool_completion_callback: Optional[
-        Callable[[str, str, str], Awaitable[None]]
-    ] = None
-
-    def create_strategy(self, *, tool_runner, hook_runner):
-        strategy = super().create_strategy(
-            tool_runner=tool_runner, hook_runner=hook_runner,
-        )
-        if self.local_tool_completion_callback is None:
-            return strategy
-        return _LocalToolCompletionStrategy(
-            strategy,
-            self.local_tool_completion_callback,
-        )
-
-
 class InvalidSavedAgentConversationError(ValueError):
     """A persisted AGY conversation identifier cannot be resumed safely."""
 
@@ -543,81 +379,6 @@ def validate_saved_agent_conversation_id(conversation_id: Optional[str]) -> None
         raise InvalidSavedAgentConversationError(
             "A conversa salva do agente é inválida e não pode ser retomada."
         )
-
-
-class AgentStorageConfigurationError(ValueError):
-    """Production cannot safely resume AGY without shared persistent storage."""
-
-
-def _configured_sdk_storage_root() -> Path:
-    """Resolve the application-owned AGY storage root.
-
-    A PostgreSQL deployment must opt into a mounted volume explicitly.  The
-    local fallback is intentionally available only for SQLite/development,
-    where the process-local directory is an appropriate test default.
-    """
-    configured_root = settings.AGY_STORAGE_DIR
-    if configured_root:
-        root = Path(configured_root).expanduser()
-        if not root.is_absolute():
-            raise AgentStorageConfigurationError(
-                "AGY_STORAGE_DIR deve ser um caminho absoluto para garantir a retomada durável."
-            )
-        return root.resolve()
-
-    database_url = (settings.DATABASE_URL or "").lower()
-    if database_url.startswith(("postgresql://", "postgres://", "postgresql+")):
-        raise AgentStorageConfigurationError(
-            "AGY_STORAGE_DIR deve apontar para um volume persistente compartilhado em produção."
-        )
-    return (Path(__file__).resolve().parents[2] / "storage" / "agy").resolve()
-
-
-def default_sdk_storage_path(workspace_id: str) -> str:
-    """Returns the stable AGY trajectory directory for one workspace."""
-    return str((_configured_sdk_storage_root() / workspace_id).resolve())
-
-
-def default_agy_app_data_dir() -> str:
-    """Return a writable persistent home for the AGY local harness."""
-    return str((_configured_sdk_storage_root() / "_app_data").resolve())
-
-
-def validate_agy_storage_configuration() -> str:
-    """Validate and provision the AGY root before accepting application traffic.
-
-    The write probe is deliberately performed once during startup.  It catches
-    missing Railway volume mounts, file paths, and permission failures before a
-    user starts a conversation that could not be resumed after a restart.
-    """
-    root = _configured_sdk_storage_root()
-    try:
-        root.mkdir(parents=True, exist_ok=True)
-        if not root.is_dir():
-            raise NotADirectoryError(str(root))
-        with tempfile.NamedTemporaryFile(
-            prefix=".agy-storage-check-", dir=root, delete=True
-        ):
-            pass
-    except (OSError, ValueError) as exc:
-        raise AgentStorageConfigurationError(
-            "O armazenamento AGY não está disponível para gravação; "
-            "configure um volume persistente e gravável em AGY_STORAGE_DIR."
-        ) from exc
-    return str(root)
-
-
-def check_agy_storage_readiness() -> str:
-    """Check AGY storage without mutating it, for recurring health probes."""
-    root = _configured_sdk_storage_root()
-    try:
-        if not root.is_dir() or not os.access(root, os.W_OK):
-            raise OSError(str(root))
-    except (OSError, ValueError) as exc:
-        raise AgentStorageConfigurationError(
-            "O armazenamento AGY não está disponível para gravação."
-        ) from exc
-    return str(root)
 
 
 def default_agent_skills_path() -> str:
@@ -641,7 +402,6 @@ class WorkspaceAgentRuntime:
         trajectory_continuation_adapter: Optional[
             InvestigationTrajectoryContinuationAdapter
         ] = None,
-        investigation_execution_policy: Optional[InvestigationExecutionPolicy] = None,
     ):
         self.llm = llm
         self._bridge_factory = bridge_factory
@@ -649,9 +409,6 @@ class WorkspaceAgentRuntime:
         self._trajectory_continuation_adapter = (
             trajectory_continuation_adapter
             or AgyInvestigationTrajectoryContinuationAdapter()
-        )
-        self._investigation_execution_policy = (
-            investigation_execution_policy or InvestigationExecutionPolicy()
         )
 
     def can_resume_child_trajectory(self, provider_trajectory_ref: str) -> bool:
@@ -946,6 +703,8 @@ class WorkspaceAgentRuntime:
                          persistence: Optional[Any] = None,
                          turn_control: Optional[TurnControl] = None) -> AsyncGenerator[AgentEvent, None]:
         tools = context.tools
+        # A prior turn's checkpoint cannot satisfy this turn's write obligation.
+        context.metadata.pop("investigation_synthesis_record", None)
         trajectory_plan = context.metadata.get("investigation_trajectory_plan")
         if (
             trajectory_plan is not None
@@ -987,15 +746,6 @@ class WorkspaceAgentRuntime:
             for tool in tools
             if (name := getattr(tool, "__name__", None))
         }
-        explicit_tool_call_limits = _explicit_tool_call_limits(
-            context.user_message, local_tool_names
-        )
-        explicit_hitl_questions = _explicit_hitl_questions(context.user_message)
-        explicit_hitl_call_limits = _explicit_hitl_call_limits(
-            context.user_message, explicit_hitl_questions
-        )
-        allowed_local_tool_calls: dict[str, int] = {}
-        realized_local_tool_call_ids: dict[str, set[str]] = {}
         pending_local_tool_results: dict[str, AgentEvent] = {}
         local_tool_start_payloads: dict[str, dict[str, Any]] = {}
         emitted_local_tool_results: set[str] = set()
@@ -1011,48 +761,6 @@ class WorkspaceAgentRuntime:
         validate_saved_agent_conversation_id(saved_id)
         if turn_control is None:
             turn_control = turn_execution_registry.get(context.metadata.get("turn_id"))
-        steering_session_factory = context.metadata.get("steering_session_factory")
-
-        def steering_prompt(items: list[Any]) -> str:
-            ordered = "\n".join(
-                f"- {item.content}"
-                for item in sorted(items, key=lambda candidate: candidate.sequence)
-            )
-            return (
-                "Continue the same user turn and preserve all useful work already completed. "
-                "The user sent the following additional guidance while this turn was active. "
-                "Apply it before making the next decision or finalizing the answer, in the order "
-                "received. Do not start a new root task and do not repeat completed tool work.\n"
-                f"{ordered}"
-            )
-
-        def mark_steering_applied(items: list[Any]) -> None:
-            if not items or not callable(steering_session_factory):
-                return
-            from app.services.turn_activity import TurnActivityService
-            from app.services.turn_steering import TurnSteeringService
-
-            with steering_session_factory() as steering_db:
-                rows = TurnSteeringService(steering_db).mark_applied(
-                    [item.id for item in items]
-                )
-                activity = TurnActivityService(steering_db)
-                for row in rows:
-                    activity.record_steering(
-                        context.workspace_id,
-                        row.turn_id,
-                        row.id,
-                        status="applied",
-                        conversation_id=row.conversation_id,
-                    )
-
-        async def pending_steering_for_boundary(
-            *,
-            close_if_empty: bool = False,
-        ) -> list[Any]:
-            if turn_control is None or turn_control.cancel_requested:
-                return []
-            return await turn_control.drain_steering(close_if_empty=close_if_empty)
         response = None
         response_consumer = None
         main_trajectory_id: Optional[str] = None
@@ -1061,11 +769,10 @@ class WorkspaceAgentRuntime:
         next_subagent_launch_ordinal = 0
         child_trajectory_parents: dict[str, str] = {}
         subagent_launch_requested = False
-        subagent_launch_count = 0
         deep_analysis_enabled = context.metadata.get("deep_analysis_enabled", True) is not False
         # The parent keeps document tools so it can satisfy bounded questions
-        # directly. Child launches are bounded by the Investigation execution
-        # policy instead of being hard-coded to one trajectory.
+        # directly while the model remains free to choose when child research
+        # trajectories are useful.
         bridge = self._bridge_factory(router=self.llm, model="router-maestro")
         emitted_bridge_reasoning_calls: set[int] = set()
         live_bridge_reasoning_calls: set[str] = set()
@@ -1144,90 +851,104 @@ class WorkspaceAgentRuntime:
             while bridge_publish_tasks:
                 await asyncio.gather(*tuple(bridge_publish_tasks))
 
-        def record_realized_local_tool_call(tool_name: str, call_id: Any) -> None:
-            if (
-                tool_name not in local_tool_names
-                or not isinstance(call_id, str)
-                or not call_id
-            ):
-                return
-            realized_local_tool_call_ids.setdefault(tool_name, set()).add(call_id)
+        synthesis_available = "registrar_sintese_pesquisa_precos" in local_tool_names
 
-        def realized_local_tool_call_count(tool_name: str) -> int:
-            return len(realized_local_tool_call_ids.get(tool_name, set()))
-
-        def unmet_explicit_turn_obligations() -> list[str]:
-            unmet: list[str] = []
-            for tool_name, required_count in explicit_tool_call_limits.items():
-                realized_count = realized_local_tool_call_count(tool_name)
-                if realized_count < required_count:
-                    unmet.append(
-                        f"call {tool_name} {required_count - realized_count} more time(s)"
-                    )
-            if turn_control is not None:
-                answered_questions = set(turn_control.answered_interaction_questions())
-                for question, required_count in explicit_hitl_call_limits.items():
-                    if question not in answered_questions:
-                        unmet.append(f'ask the HITL question "{question}"')
-                    realized_count = turn_control.interaction_call_count(question)
-                    if realized_count < required_count:
-                        unmet.append(
-                            f'call ask_question for "{question}" '
-                            f'{required_count - realized_count} more time(s)'
-                        )
-            # A Price Research Investigation must close through its capability
-            # admission boundary even when this turn only reuses cached state
-            # or reconciles a wide analytical scope. ``achados=[]`` is the
-            # explicit no-finding terminal outcome.
-            if (
-                _investigation_capability(context)
-                is ResearchCapability.PRICE_RESEARCH
-                and context.metadata.get("investigation_id")
-                and "registrar_sintese_pesquisa_precos" in local_tool_names
-                and realized_local_tool_call_count("registrar_sintese_pesquisa_precos") < 1
-            ):
-                unmet.append(
-                    "call registrar_sintese_pesquisa_precos once before the terminal synthesis"
-                )
-            return unmet
-
-        def release_unrealized_local_tool_reservations() -> None:
-            """Allow a retry when AGY approved a call but never materialized it."""
-            for tool_name in explicit_tool_call_limits:
-                allowed_local_tool_calls[tool_name] = realized_local_tool_call_count(
-                    tool_name
-                )
-
-        def explicit_turn_continuation_prompt(unmet: list[str]) -> str:
-            accepted_state = ""
-            if turn_control is not None:
-                accepted = turn_control.latest_answered_interaction()
-                if accepted is not None:
-                    selected_indexes = accepted.get("selected_option_indexes") or []
-                    options = accepted.get("options") or []
-                    selected_labels = [
-                        options[index]
-                        for index in selected_indexes
-                        if isinstance(index, int) and 0 <= index < len(options)
-                    ]
-                    accepted_state = (
-                        " Latest accepted HITL state: "
-                        f"question={accepted.get('question')!r}; "
-                        f"selected={selected_labels!r}; "
-                        f"freeform={accepted.get('freeform_response', '')!r}."
-                    )
+        def synthesis_required() -> bool:
+            # Domain tools can acquire the Investigation during this very turn.
             return (
-                "Continue the same user turn. The previous model output ended the turn "
-                "before all explicitly requested steps were completed, so it must not be "
-                "treated as the final assistant answer. Preserve every already accepted HITL "
-                "answer and every tool call already completed. Remaining required steps: "
-                + "; ".join(unmet)
-                + ". Original user request: "
-                + (context.user_message or "")
-                + "."
-                + accepted_state
-                + " Continue the original request now. An ask_question result such as "
-                "A1:/A2: is internal interaction output, not the final assistant response."
+                synthesis_available
+                and bool(context.metadata.get("investigation_id"))
+                and _investigation_capability(context) is ResearchCapability.PRICE_RESEARCH
+            )
+
+        synthesis_continuations = 0
+        root_system_error = False
+        stop_failure = ""
+
+        def synthesis_pending() -> bool:
+            return synthesis_required() and not (
+                context.metadata.get("investigation_synthesis_record") or {}
+            ).get("checkpoint_id")
+
+        async def require_terminal_synthesis(args: agy_types.StopArgs):
+            nonlocal synthesis_continuations, stop_failure
+            if main_trajectory_id and normalize_sdk_trajectory_id(args.trajectory_id) != main_trajectory_id:
+                return agy_types.StopHookResult()
+            if args.error_message or args.stop_reason != agy_types.StopReason.UNSPECIFIED:
+                stop_failure = "erro do modelo" if args.error_message else args.stop_reason.value
+                return agy_types.StopHookResult()
+            if (
+                (turn_control is not None and turn_control.cancel_requested)
+                or root_system_error
+                or not synthesis_pending()
+                or synthesis_continuations >= SYNTHESIS_CONTINUATION_LIMIT
+                or args.continuation_count >= SYNTHESIS_CONTINUATION_LIMIT
+            ):
+                return agy_types.StopHookResult()
+            # Count across SDK instances: RESUME can reset continuation_count.
+            synthesis_continuations += 1
+            return agy_types.StopHookResult(
+                decision=agy_types.StopDecision.CONTINUE,
+                reason=(
+                    "The required price research synthesis has not been admitted. "
+                    "Complete the original request and register the supported findings "
+                    "with registrar_sintese_pesquisa_precos (achados=[] only if warranted). "
+                    "Preserve accepted decisions and completed work before answering."
+                ),
+            )
+
+        def validate_terminal_response(main_response_observed: bool) -> None:
+            if turn_control is not None and turn_control.cancel_requested:
+                raise asyncio.CancelledError
+            reason = getattr(response, "stop_reason", agy_types.StopReason.UNSPECIFIED)
+            if stop_failure or root_system_error or reason != agy_types.StopReason.UNSPECIFIED:
+                raise RuntimeError(
+                    "A execução do agente falhou: " + (
+                        stop_failure or ("erro do modelo" if root_system_error else str(reason))
+                    )
+                )
+            if synthesis_pending():
+                raise RuntimeError(
+                    "A execução do agente não conseguiu concluir o registro da síntese de preços."
+                )
+            if not main_response_observed:
+                raise RuntimeError(
+                    "A execução do agente encerrou sem resposta terminal concluída."
+                )
+
+        def is_root_step(step: Any) -> bool:
+            trajectory_id = normalize_sdk_trajectory_id(getattr(step, "trajectory_id", None))
+            return not (
+                getattr(step, "parent_trajectory_id", None)
+                or getattr(step, "parent_sdk_trajectory_id", None)
+                or getattr(step, "parent_id", None)
+                or normalize_trajectory_kind(
+                    getattr(step, "trajectory_kind", None)
+                    or getattr(step, "trajectory_role", None)
+                    or getattr(step, "trajectory_type", None)
+                ) == "child"
+                or trajectory_id in child_trajectory_parents
+                or (main_trajectory_id is not None and trajectory_id not in {None, main_trajectory_id})
+            )
+
+        def observe_root_step(step: Any) -> bool:
+            """Only root model output and root system errors affect terminality."""
+            nonlocal root_system_error
+            if not is_root_step(step):
+                return False
+            status = getattr(step, "status", None)
+            status = getattr(status, "value", status)
+            source = getattr(step, "source", None)
+            source = getattr(source, "value", source)
+            kind = getattr(step, "type", None)
+            kind = getattr(kind, "value", kind)
+            if status == "ERROR" and source == "SYSTEM":
+                root_system_error = True
+            elif root_system_error and _proves_system_error_recovery(step):
+                root_system_error = False
+            return status == "DONE" and (
+                kind == "FINISH"
+                or (kind == "TEXT_RESPONSE" and source in {None, "", "UNKNOWN", "MODEL"})
             )
 
         def remember_subagent_launch(tool_call: Any) -> tuple[int, str]:
@@ -1245,220 +966,27 @@ class WorkspaceAgentRuntime:
             return ordinal, key
 
         async def guard_turn_tool_calls(tool_call: agy_types.ToolCall):
-            nonlocal subagent_launch_requested, subagent_launch_count
+            nonlocal subagent_launch_requested
 
+            # This hook is intentionally limited to runtime/user-control invariants.
+            # Research ordering, breadth/depth decisions and subagent strategy belong
+            # to the Maestro/AGY loop, not to a second planner in application code.
             # The bridge listener is synchronous, so TurnControl publication is
             # scheduled on this loop.  Do not let AGY cross the tool decision
             # boundary until every already accepted THOUGHT is observable.
             await flush_bridge_reasoning_publications()
-
-            steering_items = await pending_steering_for_boundary()
-            if steering_items:
-                # A provider may already have proposed the next tool before the
-                # application receives new guidance. Reject only that stale
-                # decision and feed the durable steering back through AGY's
-                # normal hook result so the same root turn can reconsider it.
-                # No tool reservation or subagent launch is consumed here.
-                message = (
-                    f"{_STEERING_DECISION_BOUNDARY_PREFIX} "
-                    f"{steering_prompt(steering_items)}"
-                )
-                mark_steering_applied(steering_items)
-                return agy_types.HookResult(allow=False, message=message)
 
             tool_name = getattr(
                 getattr(tool_call, "name", None),
                 "value",
                 getattr(tool_call, "name", None),
             )
-            explicit_limit = explicit_tool_call_limits.get(tool_name)
-            if explicit_limit is not None:
-                already_allowed = allowed_local_tool_calls.get(tool_name, 0)
-                if already_allowed >= explicit_limit:
-                    return agy_types.HookResult(
-                        allow=False,
-                        message=(
-                            f"{_TOOL_CARDINALITY_DENIAL_PREFIX} The user explicitly requested "
-                            f"exactly {explicit_limit} call(s) "
-                            f"to {tool_name} in this turn, and that count is already satisfied. "
-                            "Do not call this tool again. Continue with the next requested step "
-                            "and produce the requested terminal response."
-                        ),
-                    )
-                allowed_local_tool_calls[tool_name] = already_allowed + 1
-                return agy_types.HookResult(allow=True)
             if tool_name != agy_types.BuiltinTools.INVOKE_SUBAGENT.value:
                 return agy_types.HookResult(allow=True)
-            wide_plan = context.metadata.get("investigation_wide_coverage_plan")
-            wide_record = context.metadata.get("investigation_wide_coverage_record")
-            if wide_plan is not None and wide_record is None:
-                return agy_types.HookResult(
-                    allow=False,
-                    message=(
-                        "Complete and record bounded batch/tool coverage before starting "
-                        "selective child trajectories for this wide Investigation."
-                    ),
-                )
-            wide_deepening_binding: Optional[dict[str, str]] = None
-            if wide_plan is not None:
-                plan_scope = getattr(wide_plan, "scope_snapshot", None)
-                plan_scope_id = getattr(plan_scope, "id", None)
-                if (
-                    not isinstance(wide_record, dict)
-                    or not plan_scope_id
-                    or wide_record.get("scope_snapshot_id") != plan_scope_id
-                ):
-                    return agy_types.HookResult(
-                        allow=False,
-                        message=(
-                            "Record batch/tool coverage for the current population snapshot "
-                            "before starting selective child trajectories."
-                        ),
-                    )
-                required_candidate_ids = {
-                    int(candidate_id)
-                    for candidate_id in getattr(wide_plan, "candidate_ids_to_evaluate", ())
-                }
-                evaluated_candidate_ids = {
-                    int(candidate_id)
-                    for candidate_id in (wide_record.get("evaluated_candidate_ids") or ())
-                }
-                missing_candidate_ids = required_candidate_ids - evaluated_candidate_ids
-                if missing_candidate_ids:
-                    return agy_types.HookResult(
-                        allow=False,
-                        message=(
-                            "Complete batch/tool coverage for every candidate scheduled in the "
-                            "current population snapshot before selective child trajectories. "
-                            f"Still missing {len(missing_candidate_ids)} candidate(s)."
-                        ),
-                    )
-                recorded_reasons = wide_record.get("deepening_reasons")
-                if not isinstance(recorded_reasons, dict):
-                    recorded_reasons = {}
-                accepted_deepening = context.metadata.setdefault(
-                    "investigation_wide_accepted_deepening", []
-                )
-                consumed_units = {
-                    str(item.get("unit"))
-                    for item in accepted_deepening
-                    if isinstance(item, dict) and item.get("unit")
-                }
-                def child_mentions_unit(unit: str) -> bool:
-                    arguments = getattr(tool_call, "args", {}) or {}
-                    if not isinstance(arguments, dict):
-                        return False
-                    normalized_unit = " ".join(str(unit).split()).casefold()
-                    candidate_prefix, separator, candidate_value = normalized_unit.partition(":")
-                    if separator and candidate_prefix in {"candidate", "candidato"}:
-                        try:
-                            expected_candidate_id = int(candidate_value.strip())
-                        except (TypeError, ValueError):
-                            return False
-
-                        def text_mentions_candidate(value: str) -> bool:
-                            tokens = (
-                                value.replace(":", " ")
-                                .replace(",", " ")
-                                .replace(";", " ")
-                                .split()
-                            )
-                            for index, token in enumerate(tokens[:-1]):
-                                if token.casefold() in {"candidate", "candidato"}:
-                                    try:
-                                        if int(tokens[index + 1]) == expected_candidate_id:
-                                            return True
-                                    except (TypeError, ValueError):
-                                        continue
-                            return False
-
-                        def contains_candidate_id(value: Any, key: str = "") -> bool:
-                            key_name = " ".join(str(key).replace("-", "_").split()).casefold()
-                            if isinstance(value, dict):
-                                return any(
-                                    contains_candidate_id(child, child_key)
-                                    for child_key, child in value.items()
-                                )
-                            if isinstance(value, (list, tuple)):
-                                return any(contains_candidate_id(child, key) for child in value)
-                            if key_name in {
-                                "candidate_id",
-                                "candidateid",
-                                "candidato_id",
-                                "candidatoid",
-                                "candidate",
-                                "candidato",
-                            }:
-                                try:
-                                    return int(value) == expected_candidate_id
-                                except (TypeError, ValueError):
-                                    return False
-                            if isinstance(value, str):
-                                return text_mentions_candidate(value)
-                            return False
-
-                        return contains_candidate_id(arguments)
-
-                    def contains_text(value: Any) -> bool:
-                        if isinstance(value, dict):
-                            return any(contains_text(child) for child in value.values())
-                        if isinstance(value, (list, tuple)):
-                            return any(contains_text(child) for child in value)
-                        return (
-                            isinstance(value, str)
-                            and normalized_unit in " ".join(value.split()).casefold()
-                        )
-
-                    return contains_text(arguments)
-
-                wide_deepening_binding = next(
-                    (
-                        {"unit": str(unit), "reason": str(reason)}
-                        for unit, reason in recorded_reasons.items()
-                        if str(unit).strip()
-                        and str(reason).strip()
-                        and str(unit) not in consumed_units
-                        and child_mentions_unit(str(unit))
-                    ),
-                    None,
-                )
-                if wide_deepening_binding is None:
-                    return agy_types.HookResult(
-                        allow=False,
-                        message=(
-                            "Every selective child must name the exact unconsumed deepening "
-                            "unit from reconciled batch coverage in its launch arguments so "
-                            "the recorded reason is bound to the child that will execute."
-                        ),
-                    )
-            child_limit = self._investigation_execution_policy.child_trajectory_limit(
-                wide_coverage_active=wide_plan is not None and wide_record is not None
-            )
-            if (
-                subagent_launch_count
-                >= child_limit
-            ):
-                denial_message = (
-                    "The Investigation child-trajectory budget is already satisfied "
-                    f"for this turn ({child_limit}). Use the completed results and finish "
-                    "the Maestro synthesis. Preserve all accumulated admitted evidence, "
-                    "capability-owned Findings and synthesis_claims; when Price Research "
-                    "has established conclusions, record them with "
-                    "registrar_sintese_pesquisa_precos before the terminal response."
-                )
-                return agy_types.HookResult(
-                    allow=False,
-                    message=denial_message,
-                )
-            if wide_deepening_binding is not None:
-                context.metadata["investigation_wide_accepted_deepening"].append(
-                    {
-                        "tool_call_id": str(getattr(tool_call, "id", "") or ""),
-                        **wide_deepening_binding,
-                    }
-                )
+            # Subagent use is a model-owned research decision. The hook only tracks
+            # accepted launches so lifecycle/attribution remains trustworthy even
+            # when AGY omits a launch from receive_steps().
             subagent_launch_requested = True
-            subagent_launch_count += 1
             # AGY 0.1.8 may omit the launch from receive_steps(). The public
             # decision hook still observes it before the child can execute.
             remember_subagent_launch(tool_call)
@@ -1468,7 +996,6 @@ class WorkspaceAgentRuntime:
             tool_name: str, call_id: str, status: str
         ) -> None:
             """Capture exact local custom-tool completion without private payloads."""
-            record_realized_local_tool_call(tool_name, call_id)
             if (
                 tool_name not in local_tool_names
                 or not call_id
@@ -1491,6 +1018,34 @@ class WorkspaceAgentRuntime:
                 )
                 return
             pending_local_tool_results[call_id] = result
+
+        async def capture_local_tool_result(result: agy_types.ToolResult) -> None:
+            """Project the SDK's public tool result without its private payload."""
+            tool_name = getattr(result.name, "value", result.name)
+            call_id = result.id
+            if not isinstance(tool_name, str) or not isinstance(call_id, str):
+                return
+            status = (
+                "error"
+                if result.error is not None or result.exception is not None
+                else "completed"
+            )
+            try:
+                await capture_local_tool_completion(tool_name, call_id, status)
+            except Exception:
+                logger.exception("Failed to capture local tool completion")
+
+        async def capture_local_tool_error(error: Exception) -> None:
+            """Observe failed tools while preserving AGY's default error message."""
+            tool_name = getattr(error, "tool_name", None)
+            tool_name = getattr(tool_name, "value", tool_name)
+            call_id = getattr(error, "call_id", None)
+            if not isinstance(tool_name, str) or not isinstance(call_id, str):
+                return
+            try:
+                await capture_local_tool_completion(tool_name, call_id, "error")
+            except Exception:
+                logger.exception("Failed to capture local tool completion")
 
         def attach_local_tool_start_attribution(
             result: AgentEvent, start_payload: dict[str, Any]
@@ -1525,22 +1080,11 @@ class WorkspaceAgentRuntime:
             step_index = getattr(step, "step_index", None)
             step_type = getattr(step, "type", None)
             step_type_value = getattr(step_type, "value", step_type)
-            if main_trajectory_id is None and trajectory_id is not None:
+            if main_trajectory_id is None and trajectory_id is not None and is_root_step(step):
                 main_trajectory_id = trajectory_id
 
             if trajectory_id == main_trajectory_id:
                 tool_calls = getattr(step, "tool_calls", None) or []
-                if step_type_value == "TOOL_CALL":
-                    for tool_call in tool_calls:
-                        tool_name = getattr(
-                            getattr(tool_call, "name", None),
-                            "value",
-                            getattr(tool_call, "name", None),
-                        )
-                        if tool_name not in local_tool_names:
-                            continue
-                        call_id = getattr(tool_call, "id", None)
-                        record_realized_local_tool_call(tool_name, call_id)
                 for tool_call in tool_calls:
                     if (
                         getattr(
@@ -1633,17 +1177,6 @@ class WorkspaceAgentRuntime:
                     events = [*bridge_events, *events]
             projected: list[AgentEvent] = []
             for event in events:
-                if (
-                    event.event_type is AgentEventType.MESSAGE
-                    and any(
-                        prefix in str(event.payload.get("text", ""))
-                        for prefix in (
-                            _TOOL_CARDINALITY_DENIAL_PREFIX,
-                            _STEERING_DECISION_BOUNDARY_PREFIX,
-                        )
-                    )
-                ):
-                    continue
                 if trajectory_id == main_trajectory_id:
                     event.payload.setdefault("trajectory_kind", "main")
                 elif trajectory_id in child_trajectory_parents:
@@ -1763,8 +1296,8 @@ class WorkspaceAgentRuntime:
                     conversation_id: Optional[str],
                     continuation_mode: agy_types.SessionContinuationMode,
                     save_dir: Optional[str] = storage_path,
-                ) -> PersistentLocalOpenAIAgentConfig:
-                    return PersistentLocalOpenAIAgentConfig(
+                ) -> LocalOpenAIAgentConfig:
+                    return LocalOpenAIAgentConfig(
                         model=bridge.model,
                         # AGY's Go harness appends /v1 to GemmaEndpoint URLs.
                         # Passing the conventional OpenAI URL here would produce
@@ -1793,7 +1326,6 @@ class WorkspaceAgentRuntime:
                         ),
                         compaction_config=agy_types.CompactionConfig(token_threshold=100000),
                         tools=tools,
-                        local_tool_completion_callback=capture_local_tool_completion,
                         subagents=(
                             [
                                 self._deep_analysis_subagent(
@@ -1814,6 +1346,9 @@ class WorkspaceAgentRuntime:
                         skills_paths=[default_agent_skills_path()],
                         hooks=[
                             agy_hooks.pre_tool_call_decide(guard_turn_tool_calls),
+                            agy_hooks.post_tool_call(capture_local_tool_result),
+                            agy_hooks.on_tool_error(capture_local_tool_error),
+                            *([agy_hooks.stop(require_terminal_synthesis)] if synthesis_available else []),
                             *(
                                 [agy_hooks.on_interaction(handle_turn_interaction)]
                                 if turn_control is not None
@@ -1846,23 +1381,16 @@ class WorkspaceAgentRuntime:
                     # versions allocate it when entering the context, while
                     # others expose it with the first trajectory step.
                     persist_active_identity()
-                    initial_steering_items = await pending_steering_for_boundary()
-                    initial_prompt = context.user_message
-                    if initial_steering_items:
-                        initial_prompt = (
-                            f"{context.user_message}\n\n"
-                            f"{steering_prompt(initial_steering_items)}"
-                        )
                     try:
                         if turn_control is None:
-                            response = await agent.chat(initial_prompt)
+                            response = await agent.chat(context.user_message)
                         else:
                             # ASK_QUESTION may invoke the interaction hook
                             # before chat() returns. Drain those application
                             # events concurrently so the browser can answer
                             # the question that chat() is waiting on.
                             chat_task = asyncio.create_task(
-                                agent.chat(initial_prompt)
+                                agent.chat(context.user_message)
                             )
                             while not chat_task.done():
                                 control_event_task = asyncio.create_task(
@@ -1888,8 +1416,6 @@ class WorkspaceAgentRuntime:
                                         await control_event_task
                             response = await chat_task
                             await turn_control.attach_response(response)
-                        if initial_steering_items:
-                            mark_steering_applied(initial_steering_items)
                     except BaseException:
                         persist_active_identity()
                         raise
@@ -1899,32 +1425,95 @@ class WorkspaceAgentRuntime:
                         receive_steps = getattr(conversation, "receive_steps", None)
                         if turn_control is None:
                             if callable(receive_steps):
-                                async for item_type, item in receive_steps_with_live_reasoning(
-                                    receive_steps
-                                ):
-                                    persist_active_identity()
-                                    if item_type == "reasoning":
-                                        yield item
-                                        continue
-                                    for event in events_for_stream_step(item):
+                                main_response_observed = False
+                                withheld = None
+                                withheld_text = ""
+                                try:
+                                    async for item_type, item in receive_steps_with_live_reasoning(
+                                        receive_steps
+                                    ):
+                                        persist_active_identity()
+                                        if item_type == "reasoning":
+                                            yield item
+                                            continue
+                                        projected = events_for_stream_step(item)
+                                        main_response_observed |= observe_root_step(item)
+                                        for event in projected:
+                                            if is_root_step(item) and event.payload.get("trajectory_kind") != "child":
+                                                if (
+                                                    event.event_type is AgentEventType.PIPELINE_STEP
+                                                    and event.payload.get("step") == "agent_run"
+                                                    and event.payload.get("status") == "completed"
+                                                ):
+                                                    continue
+                                                if event.event_type is AgentEventType.MESSAGE:
+                                                    if synthesis_pending():
+                                                        if (withheld is not None
+                                                                and withheld.payload.get("step_id") != event.payload.get("step_id")):
+                                                            withheld_text = ""
+                                                        withheld = event
+                                                        fragment = event.payload.get("text", "")
+                                                        withheld_text = (fragment if event.payload.get("delta") is False
+                                                                         else withheld_text + fragment)
+                                                        continue
+                                                    withheld = None
+                                                    withheld_text = ""
+                                            yield event
+                                    validate_terminal_response(main_response_observed)
+                                except Exception:
+                                    if withheld is not None and withheld_text.strip():
+                                        withheld.payload.update(text=withheld_text, delta=False)
+                                        yield withheld
+                                    for event in flush_pending_local_tool_results():
                                         yield event
+                                    raise
                                 for event in flush_pending_local_tool_results():
                                     yield event
                                 for event in events_for_omitted_child_trajectory():
                                     yield event
                             else:
+                                if synthesis_required():
+                                    raise RuntimeError("A conversa do agente perdeu o fluxo de eventos.")
                                 async for chunk in response.chunks:
                                     persist_active_identity()
                                     yield self._event_for(chunk)
+                                if synthesis_required():
+                                    raise RuntimeError("A conversa do agente perdeu o fluxo de eventos.")
                         else:
                             async def consume_response():
-                                nonlocal response, agent
+                                nonlocal response, agent, root_system_error, stop_failure
                                 recovery_agent_context = None
+                                withheld_main_text = ""
+                                withheld_main_step_id = None
+
+                                def remember_withheld_main_message(event: AgentEvent) -> None:
+                                    """Keep useful root text while a required durable write is pending."""
+                                    nonlocal withheld_main_text, withheld_main_step_id
+                                    fragment = event.payload.get("text")
+                                    if not isinstance(fragment, str) or not fragment:
+                                        return
+                                    step_id = event.payload.get("step_id")
+                                    if event.payload.get("delta") is False or step_id != withheld_main_step_id:
+                                        withheld_main_text = fragment
+                                    else:
+                                        withheld_main_text += fragment
+                                    withheld_main_step_id = step_id
+
+                                async def publish_withheld_main_message() -> None:
+                                    """Expose useful text if the turn cannot replace it with a final answer."""
+                                    nonlocal withheld_main_text
+                                    if not withheld_main_text.strip():
+                                        return
+                                    await turn_control.publish_event(
+                                        AgentEvent(
+                                            AgentEventType.MESSAGE,
+                                            {"text": withheld_main_text, "delta": False},
+                                        )
+                                    )
+                                    withheld_main_text = ""
                                 try:
                                     if callable(receive_steps):
-                                        recovery_attempts = 0
-                                        explicit_continuation_attempts = 0
-                                        last_explicit_unmet: tuple[str, ...] | None = None
+                                        hitl_recovery_attempts = 0
                                         hitl_recovery_prompt = None
                                         while True:
                                             active_conversation = getattr(agent, "conversation", None)
@@ -1937,26 +1526,20 @@ class WorkspaceAgentRuntime:
                                                 )
 
                                             step_stream = active_receive_steps().__aiter__()
-                                            pending_system_error = False
-                                            system_error_recovery_deadline = None
-                                            should_recover = False
+                                            system_error_deadline = None
                                             recovery_prompt = None
                                             requires_agent_resume = False
-                                            explicit_obligation_continuation = False
-                                            steering_continuation = False
-                                            steering_items: list[Any] = []
                                             stale_step_read = None
-                                            terminal_completion_observed = False
+                                            sdk_turn_exhausted = False
+                                            main_response_observed = False
                                             while True:
                                                 try:
-                                                    if pending_system_error:
-                                                        assert system_error_recovery_deadline is not None
+                                                    if system_error_deadline is not None:
                                                         remaining_recovery_time = (
-                                                            system_error_recovery_deadline
+                                                            system_error_deadline
                                                             - asyncio.get_running_loop().time()
                                                         )
                                                         if remaining_recovery_time <= 0:
-                                                            should_recover = True
                                                             break
                                                         step_read = asyncio.create_task(
                                                             anext(step_stream)
@@ -1976,39 +1559,23 @@ class WorkspaceAgentRuntime:
                                                             _detach_stale_step_read(
                                                                 step_read, step_stream
                                                             )
-                                                            should_recover = True
                                                             break
                                                         step = step_read.result()
                                                     else:
                                                         step = await anext(step_stream)
                                                 except StopAsyncIteration:
-                                                    should_recover = pending_system_error
-                                                    if not should_recover:
-                                                        steering_items = await pending_steering_for_boundary(
-                                                            close_if_empty=True
-                                                        )
-                                                        if steering_items:
-                                                            should_recover = True
-                                                            steering_continuation = True
-                                                            recovery_prompt = steering_prompt(steering_items)
-                                                        else:
-                                                            unmet = unmet_explicit_turn_obligations()
-                                                            if unmet:
-                                                                should_recover = True
-                                                                explicit_obligation_continuation = True
-                                                                recovery_prompt = (
-                                                                    explicit_turn_continuation_prompt(unmet)
-                                                                )
+                                                    # Only exhaustion of the SDK iterator establishes
+                                                    # that the execution turn is idle. Model text can
+                                                    # accompany tools and is not a send() boundary.
+                                                    sdk_turn_exhausted = True
                                                     break
                                                 except asyncio.TimeoutError:
-                                                    should_recover = pending_system_error
-                                                    if not should_recover:
+                                                    if system_error_deadline is None:
                                                         raise
                                                     break
                                                 except agy_types.AntigravityExecutionError as exc:
                                                     if not _is_retryable_hitl_validation_tool_error(exc):
                                                         raise
-                                                    should_recover = True
                                                     hitl_recovery_prompt = _empty_hitl_recovery_prompt(
                                                         turn_control
                                                     )
@@ -2017,93 +1584,52 @@ class WorkspaceAgentRuntime:
                                                     break
 
                                                 persist_active_identity()
-                                                if _is_retryable_system_error_step(step):
+                                                if is_root_step(step) and _is_http0_system_error_step(step):
+                                                    observe_root_step(step)
                                                     if _is_retryable_hitl_validation_system_error_step(step):
                                                         hitl_recovery_prompt = _empty_hitl_recovery_prompt(
                                                             turn_control
                                                         )
                                                         recovery_prompt = hitl_recovery_prompt
                                                         requires_agent_resume = True
-                                                        should_recover = True
                                                         break
-                                                    if _is_retryable_empty_model_output_system_error_step(step):
-                                                        should_recover = True
-                                                        break
-                                                    if turn_control.latest_answered_interaction() is not None:
+                                                    if _is_empty_model_output_system_error_step(step):
+                                                        # Only an active, explicit HITL repair has a
+                                                        # prompt to replay. Otherwise observe native
+                                                        # attempts under the existing error deadline.
+                                                        if hitl_recovery_prompt is not None:
+                                                            recovery_prompt = hitl_recovery_prompt
+                                                            break
+                                                    elif turn_control.latest_answered_interaction() is not None:
                                                         hitl_recovery_prompt = _empty_hitl_recovery_prompt(
                                                             turn_control
                                                         )
                                                         recovery_prompt = hitl_recovery_prompt
                                                         requires_agent_resume = True
-                                                        should_recover = True
                                                         break
-                                                    if not pending_system_error:
-                                                        pending_system_error = True
-                                                        system_error_recovery_deadline = (
+                                                    if system_error_deadline is None:
+                                                        system_error_deadline = (
                                                             asyncio.get_running_loop().time()
                                                             + SYSTEM_ERROR_LIVENESS_TIMEOUT_SECONDS
                                                         )
                                                     continue
 
-                                                if pending_system_error and _proves_system_error_recovery(step):
-                                                    pending_system_error = False
-                                                    system_error_recovery_deadline = None
-                                                step_type = getattr(step, "type", None)
-                                                step_type_value = getattr(step_type, "value", step_type)
-                                                step_status = getattr(step, "status", None)
-                                                step_status_value = getattr(step_status, "value", step_status)
-                                                step_source = getattr(step, "source", None)
-                                                step_source_value = getattr(
-                                                    step_source, "value", step_source
-                                                )
-                                                is_model_text_response = (
-                                                    step_type_value == "TEXT_RESPONSE"
-                                                    and (
-                                                        not hasattr(step, "source")
-                                                        or step_source_value == "MODEL"
-                                                    )
-                                                )
-                                                trajectory_id = normalize_sdk_trajectory_id(
-                                                    getattr(step, "trajectory_id", None)
-                                                )
-                                                is_main_terminal_candidate = (
-                                                    trajectory_id in {None, main_trajectory_id}
-                                                    and (
-                                                        step_type_value == "FINISH"
-                                                        or is_model_text_response
-                                                    )
-                                                )
-                                                safe_steering_boundary = (
-                                                    (
-                                                        step_type_value == "TOOL_CALL"
-                                                        and step_status_value in {"DONE", "ERROR", "CANCELED"}
-                                                    )
-                                                    or (
-                                                        trajectory_id is not None
-                                                        and main_trajectory_id is not None
-                                                        and trajectory_id != main_trajectory_id
-                                                        and step_status_value in {"DONE", "ERROR", "CANCELED"}
-                                                    )
-                                                    or is_main_terminal_candidate
-                                                )
-                                                if safe_steering_boundary:
-                                                    steering_items = await pending_steering_for_boundary(
-                                                        close_if_empty=is_main_terminal_candidate
-                                                    )
-
+                                                if (system_error_deadline is not None and is_root_step(step)
+                                                        and _proves_system_error_recovery(step)):
+                                                    system_error_deadline = None
+                                                    root_system_error = False
                                                 projected_events = events_for_stream_step(step)
-                                                if steering_items and is_main_terminal_candidate:
-                                                    # The generated terminal text predates steering.
-                                                    # Keep it out of the public final answer and continue
-                                                    # the same durable AGY conversation with the guidance.
-                                                    projected_events = [
-                                                        event
-                                                        for event in projected_events
-                                                        if event.event_type
-                                                        not in {AgentEventType.MESSAGE, AgentEventType.PIPELINE_STEP}
-                                                    ]
-
+                                                main_response_observed |= observe_root_step(step)
                                                 for event in projected_events:
+                                                    if (
+                                                        is_root_step(step)
+                                                        and event.event_type is AgentEventType.PIPELINE_STEP
+                                                        and event.payload.get("step") == "agent_run"
+                                                        and event.payload.get("status") == "completed"
+                                                    ):
+                                                        # Root completion is emitted after the whole
+                                                        # SDK stream and required writes have finished.
+                                                        continue
                                                     if event.event_type is AgentEventType.MESSAGE:
                                                         text = str(event.payload.get("text", ""))
                                                         public_text = _strip_internal_hitl_answer_prefix(
@@ -2113,79 +1639,39 @@ class WorkspaceAgentRuntime:
                                                         if not public_text:
                                                             continue
                                                         event.payload["text"] = public_text
-                                                        if unmet_explicit_turn_obligations():
+                                                        is_root_message = (
+                                                            is_root_step(step)
+                                                            and event.payload.get("trajectory_kind") != "child"
+                                                        )
+                                                        if (
+                                                            synthesis_pending()
+                                                            and is_root_message
+                                                        ):
+                                                            remember_withheld_main_message(event)
                                                             continue
+                                                        if is_root_message:
+                                                            withheld_main_text = ""
                                                     await turn_control.publish_event(event)
 
-                                                is_main_terminal_completed = (
-                                                    trajectory_id in {None, main_trajectory_id}
-                                                    and (
-                                                        step_type_value == "FINISH"
-                                                        or (
-                                                            is_model_text_response
-                                                            and step_status_value == "DONE"
-                                                        )
-                                                    )
-                                                )
-                                                if not steering_items and is_main_terminal_completed:
-                                                    unmet = unmet_explicit_turn_obligations()
-                                                    if unmet:
-                                                        should_recover = True
-                                                        explicit_obligation_continuation = True
-                                                        recovery_prompt = explicit_turn_continuation_prompt(
-                                                            unmet
-                                                        )
-                                                        break
-                                                    terminal_completion_observed = True
-
-                                                if steering_items:
-                                                    should_recover = True
-                                                    steering_continuation = True
-                                                    recovery_prompt = steering_prompt(steering_items)
-                                                    break
-
-                                            if not should_recover:
-                                                if not terminal_completion_observed:
+                                            if recovery_prompt is None and system_error_deadline is None:
+                                                if not sdk_turn_exhausted or not main_response_observed:
                                                     raise RuntimeError(
                                                         "A execução do agente encerrou sem resposta terminal concluída."
                                                     )
+                                                validate_terminal_response(main_response_observed)
+                                                await publish_withheld_main_message()
                                                 break
-                                            if recovery_prompt is None and hitl_recovery_prompt is not None:
-                                                recovery_prompt = hitl_recovery_prompt
-                                            if steering_continuation:
-                                                pass
-                                            elif explicit_obligation_continuation:
-                                                current_unmet = tuple(
-                                                    unmet_explicit_turn_obligations()
-                                                )
-                                                if current_unmet != last_explicit_unmet:
-                                                    explicit_continuation_attempts = 0
-                                                    last_explicit_unmet = current_unmet
-                                                if (
-                                                    explicit_continuation_attempts
-                                                    >= EXPLICIT_TURN_CONTINUATION_LIMIT
-                                                ):
-                                                    raise RuntimeError(
-                                                        "A execução do agente não conseguiu concluir "
-                                                        "as etapas explicitamente solicitadas."
-                                                    )
-                                                explicit_continuation_attempts += 1
-                                                logger.warning(
-                                                    "AGY explicit turn continuation requested (%s/%s)",
-                                                    explicit_continuation_attempts,
-                                                    EXPLICIT_TURN_CONTINUATION_LIMIT,
-                                                )
-                                            else:
-                                                if recovery_attempts >= SYSTEM_ERROR_RECOVERY_LIMIT:
+                                            if recovery_prompt is not None:
+                                                if hitl_recovery_attempts >= HITL_RECOVERY_LIMIT:
                                                     raise RuntimeError(
                                                         "A execução do agente não conseguiu se recuperar "
                                                         "de uma falha temporária."
                                                     )
-                                                recovery_attempts += 1
+                                                hitl_recovery_attempts += 1
                                                 logger.warning(
-                                                    "AGY system recovery requested (%s/%s)",
-                                                    recovery_attempts,
-                                                    SYSTEM_ERROR_RECOVERY_LIMIT,
+                                                    "AGY HITL recovery requested (%s/%s)",
+                                                    hitl_recovery_attempts,
+                                                    HITL_RECOVERY_LIMIT,
                                                 )
                                             if stale_step_read is None:
                                                 aclose = getattr(step_stream, "aclose", None)
@@ -2195,17 +1681,12 @@ class WorkspaceAgentRuntime:
                                                     ):
                                                         await aclose()
 
-                                            # Explicit obligation continuation is reached only
-                                            # after the current AGY step stream has already
-                                            # completed or exposed a terminal main-trajectory
-                                            # step.  We consume Conversation.receive_steps()
-                                            # directly, so ChatResponse._is_done is not updated;
-                                            # calling response.cancel() here would therefore send
-                                            # a real halt_request to an already completed turn and
-                                            # can race with the continuation submitted below.
+                                            # receive_steps() does not update ChatResponse._is_done.
+                                            # Never halt an already exhausted SDK turn.
                                             if (
                                                 response is not None
-                                                and not explicit_obligation_continuation
+                                                and not sdk_turn_exhausted
+                                                and not turn_control.cancel_requested
                                             ):
                                                 with contextlib.suppress(
                                                     asyncio.CancelledError, Exception
@@ -2215,17 +1696,15 @@ class WorkspaceAgentRuntime:
                                                         timeout=SYSTEM_ERROR_CANCEL_GRACE_SECONDS,
                                                     )
 
-                                            connection = getattr(
-                                                active_conversation, "_connection", None
-                                            )
-                                            is_idle = getattr(connection, "is_idle", None)
-                                            wait_until_idle = getattr(is_idle, "wait", None)
-                                            if callable(wait_until_idle):
-                                                with contextlib.suppress(asyncio.TimeoutError):
-                                                    await asyncio.wait_for(
-                                                        wait_until_idle(),
-                                                        timeout=SYSTEM_ERROR_CANCEL_GRACE_SECONDS,
-                                                    )
+                                            if recovery_prompt is None:
+                                                for event in flush_pending_local_tool_results():
+                                                    await turn_control.publish_event(event)
+                                                raise RuntimeError(
+                                                    "A execução do agente falhou após um erro do modelo."
+                                                )
+
+                                            if turn_control.cancel_requested:
+                                                raise asyncio.CancelledError
 
                                             if requires_agent_resume:
                                                 active_id = getattr(agent, "conversation_id", None)
@@ -2260,11 +1739,12 @@ class WorkspaceAgentRuntime:
                                                 agent = await recovery_agent_context.__aenter__()
                                                 persist_active_identity()
 
-                                            release_unrealized_local_tool_reservations()
+                                            if turn_control.cancel_requested:
+                                                raise asyncio.CancelledError
+                                            root_system_error = False
+                                            stop_failure = ""
                                             response = await agent.chat(recovery_prompt)
                                             await turn_control.attach_response(response)
-                                            if steering_continuation:
-                                                mark_steering_applied(steering_items)
                                             persist_active_identity()
 
                                         for event in flush_pending_local_tool_results():
@@ -2272,12 +1752,18 @@ class WorkspaceAgentRuntime:
                                         for event in events_for_omitted_child_trajectory():
                                             await turn_control.publish_event(event)
                                     else:
+                                        if synthesis_required():
+                                            raise RuntimeError("A conversa do agente perdeu o fluxo de eventos.")
                                         async for chunk in response.chunks:
                                             persist_active_identity()
                                             await turn_control.publish_event(self._event_for(chunk))
+                                        if synthesis_required():
+                                            raise RuntimeError("A conversa do agente perdeu o fluxo de eventos.")
                                 except asyncio.CancelledError as exc:
+                                    await publish_withheld_main_message()
                                     await turn_control.publish_error(exc)
                                 except Exception as exc:
+                                    await publish_withheld_main_message()
                                     await turn_control.publish_error(exc)
                                 finally:
                                     if recovery_agent_context is not None:
@@ -2343,8 +1829,6 @@ class WorkspaceAgentRuntime:
                     await asyncio.shield(response.cancel())
                 except BaseException:
                     logger.debug("Unable to cancel AGY response cleanly", exc_info=True)
-            raise
-        except HitlCheckpointInterrupt:
             raise
         except Exception as exc:
             logger.exception("Erro na execução do runtime AGY: %s", exc)
@@ -2624,12 +2108,22 @@ class MaestroAgentService:
             "do workspace."
         )
         system_parts.append(
+            "\n\n# COMUNICAÇÃO PÚBLICA DURANTE A EXECUÇÃO\n"
+            "Comentários públicos de progresso são opcionais. Não narre chamadas rotineiras "
+            "de ferramenta, a escolha do próximo item, a repetição do pedido do usuário nem "
+            "próximos passos óbvios. Comente apenas quando houver mudança material de estratégia, "
+            "limitação relevante, decisão operacional importante que precise de contexto ou "
+            "progresso que não esteja evidente pelas próprias ferramentas. Quando um comentário "
+            "for necessário, use no máximo 1–2 frases curtas. Não crie uma cadência artificial "
+            "comentário -> ferramenta -> comentário -> ferramenta. Depois da última ferramenta, "
+            "vá diretamente para a resposta final. Não emita transições terminais como 'agora vou "
+            "consolidar', 'vou preparar a resposta' ou equivalentes. O início da resposta final "
+            "deve trazer a própria resposta, resultado ou conclusão útil."
+        )
+        system_parts.append(
             "\n\n# REPLAY HITL NO MESMO TURNO\n"
-            "Quando a solicitação exigir repetir semanticamente a mesma chamada `ask_question` "
-            "no mesmo turno, faça a chamada novamente. Depois que a primeira resposta for "
-            "aceita, o runtime reutiliza automaticamente a resposta já aceita para uma repetição "
-            "semanticamente equivalente, sem exigir nova interação do usuário. Execute a chamada "
-            "repetida sem pedir confirmação nem substituir a chamada por uma explicação em texto. "
+            "O runtime reutiliza a resposta aceita quando uma chamada `ask_question` "
+            "semanticamente equivalente se repete no mesmo turno. "
             "Uma pergunta ou opções semanticamente diferentes representam uma nova interação e "
             "devem abrir um checkpoint distinto."
         )
@@ -2685,24 +2179,17 @@ class MaestroAgentService:
 
         system_parts.append(
             "\n\n# INVESTIGAÇÃO TRANSVERSAL E CRESCIMENTO DE ESCOPO\n"
-            "Quando a mesma pergunta focada atravessar muitos candidatos, use "
-            "preparar_cobertura_investigacao antes de aprofundar casos individuais. "
-            "Comece pela cobertura em batch e pelas ferramentas já disponíveis sobre o "
-            "Workspace Directory; não crie um filho por candidato. Aprofunde somente "
-            "candidatos, documentos, ambiguidades ou subproblemas que continuem exigindo "
-            "trabalho adicional, e registre no pedido ao filho o motivo concreto do "
-            "aprofundamento. Preserve explicitamente casos não resolvidos, excluídos e "
-            "contraditórios. Depois do batch e antes de iniciar qualquer filho, use "
-            "registrar_cobertura_investigacao para registrar as unidades avaliadas, esses "
-            "estados e um motivo para cada aprofundamento seletivo. Depois dos filhos, use "
-            "registrar_cobertura_investigacao novamente para reconciliar os resultados contra "
-            "o mesmo snapshot. Reconcilie batches, ferramentas e trajetórias em uma única síntese do "
-            "Maestro, declare cobertura incompleta e contradições, e identifique o snapshot "
-            "imutável da população realmente considerada. Depois de expansão "
-            "atribuída, avalie primeiro candidate_ids_to_evaluate retornados pelo plano; "
-            "não releia candidatos reutilizáveis salvo different_question, evidence_changed, "
-            "freshness ou uma nova Referential Revision. Uma query/paginação para a mesma "
-            "necessidade amplia descoberta sem criar por si só uma Referential Revision."
+            "Quando a pergunta atravessar muitos candidatos, preparar_cobertura_investigacao e "
+            "registrar_cobertura_investigacao ficam disponíveis para externalizar e reconciliar "
+            "um snapshot de cobertura. Essas projeções ajudam a preservar casos não resolvidos, "
+            "excluídos e contraditórios, mas não são pré-condição para leitura, expansão, "
+            "aprofundamento ou trajetória filha. O Maestro escolhe a estratégia mínima suficiente "
+            "a partir da pergunta, do Workspace Directory e da evidência atual; pode trabalhar em "
+            "batch, aprofundar seletivamente, delegar ou reformular a busca sem uma ordem imposta "
+            "pelo runtime. Não crie um filho por candidato como topologia fixa. Quando usar cobertura "
+            "ampla, identifique o snapshot realmente considerado e declare cobertura incompleta e "
+            "contradições em uma única síntese do Maestro. Uma query/paginação para a mesma necessidade amplia descoberta "
+            "sem criar por si só uma Referential Revision."
         )
         if _investigation_capability(context) is ResearchCapability.PRICE_RESEARCH:
             system_parts.append(
@@ -2715,7 +2202,10 @@ class MaestroAgentService:
                 "que realmente sustentam aquela frase. Conclusões dependentes de comparabilidade "
                 "devem informar `assessment_ids` da Referential Revision ativa; a capability "
                 "classifica deterministicamente se o claim é comparativo e não confia em flags do "
-                "modelo. Uma PriceObservation é um fato neutro à revisão: não a "
+                "modelo. Em respostas que consolidem vários itens/alvos, apresente-os livremente "
+                "ao usuário, mas registre cada conclusão comparativa ou estatística como um achado "
+                "separado, sustentado apenas pelos assessments do respectivo alvo. Uma "
+                "PriceObservation é um fato neutro à revisão: não a "
                 "descarte só porque foi descoberta sob revisão anterior. Se não houver conclusão "
                 "canônica suportada, registre `achados=[]` e declare a limitação na resposta. Não "
                 "use checkpoint, texto de conversa ou salvar_analise como ledger de Findings."
@@ -2754,10 +2244,9 @@ class MaestroAgentService:
 
         def publish_wide_plan(plan: InvestigationWideCoveragePlan) -> None:
             # The tool and runtime share this turn-local metadata projection so
-            # policy can react after the Maestro deliberately activates wide
-            # coverage. Canonical state remains in Investigation snapshots.
+            # later tools and the prompt can observe the Maestro's chosen coverage
+            # projection. Canonical state remains in Investigation snapshots.
             context.metadata.pop("investigation_wide_coverage_record", None)
-            context.metadata.pop("investigation_wide_accepted_deepening", None)
             context.metadata["investigation_wide_coverage_plan"] = plan
 
         def publish_wide_coverage(record: InvestigationWideCoverageRecord) -> None:
@@ -2848,16 +2337,11 @@ class MaestroAgentService:
             )
             system_prompt = self.build_system_prompt(context)
 
-            history = context.chat_history or []
-            if context.user_message:
-                history.append({"role": "user", "content": context.user_message})
-
             def stream_runtime_once() -> AsyncGenerator[AgentEvent, None]:
                 runtime_context = context
                 runtime_context.metadata = dict(context.metadata)
                 runtime_context.metadata["system_prompt"] = system_prompt
                 runtime_context.metadata["deep_analysis_enabled"] = settings.DEEP_ANALYSIS_ENABLED
-                runtime_context.metadata["steering_session_factory"] = session_factory
                 runtime_context.tools = domain_tools
                 return self.runtime.stream_run(
                     runtime_context,
@@ -2892,25 +2376,6 @@ class MaestroAgentService:
                     finally:
                         await runtime_stream.aclose()
 
-            except HitlCheckpointInterrupt as hitl:
-                # Trata a interrupção HITL: salva o HitlState no banco e emite o evento CHECKPOINT
-                hitl_state = HitlState(
-                    checkpoint_id=hitl.checkpoint_id,
-                    pergunta=hitl.pergunta,
-                    opcoes=hitl.opcoes,
-                    conversation_history=history,
-                    pending_tool_call_id=hitl.pending_tool_call_id
-                )
-                persistence.save_checkpoint(hitl_state.model_dump_json())
-
-                yield AgentEvent(
-                    event_type=AgentEventType.CHECKPOINT,
-                    payload={
-                        "checkpoint_id": hitl.checkpoint_id,
-                        "pergunta": hitl.pergunta,
-                        "opcoes": hitl.opcoes
-                    }
-                )
             finally:
                 investigation_plan = self._register_investigation_children(
                     session_factory,
@@ -2928,41 +2393,3 @@ class MaestroAgentService:
         finally:
             if db is not None and db.in_transaction():
                 db.rollback()
-
-    def build_resume_history(
-        self,
-        db: Session,
-        workspace_id: str,
-        user_answer: str,
-        execution_context: Optional[ExecutionContext] = None,
-    ) -> List[Dict[str, Any]]:
-        """
-        Carrega o HitlState salvo no banco e injeta a resposta do usuário como retorno de ferramenta (Tool Return).
-        """
-        session_factory = self._scoped_session_factory(db)
-        context = execution_context or ExecutionContext.system(
-            workspace_id,
-            subject="maestro-agent",
-            origin=ExecutionOrigin.SYSTEM,
-        )
-        persistence = ScopedAgentRuntimeBinding(
-            session_factory,
-            self._agent_turn_cases,
-            context,
-            workspace_id,
-        )
-        checkpoint_json = persistence.consume_checkpoint()
-        if not checkpoint_json:
-            raise ValueError(f"Nenhum estado de HITL pendente encontrado para o workspace {workspace_id}")
-
-        hitl_state = HitlState.model_validate_json(checkpoint_json)
-        history = list(hitl_state.conversation_history)
-
-        # Injeta a mensagem de retorno da ferramenta
-        history.append({
-            "role": "tool",
-            "tool_call_id": hitl_state.pending_tool_call_id,
-            "content": json.dumps({"resposta_usuario": user_answer}, ensure_ascii=False)
-        })
-
-        return history

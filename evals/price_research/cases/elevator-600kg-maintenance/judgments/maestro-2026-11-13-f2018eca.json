@@ -1,0 +1,68 @@
+{
+  "case_id": "elevator-600kg-maintenance",
+  "run_id": "maestro-2026-11-13-f2018eca",
+  "answers": [
+    {
+      "question_id": "referential_understanding",
+      "rating": "acceptable",
+      "rationale": "The terminal answer distinguishes the three elevator targets and their monthly target units."
+    },
+    {
+      "question_id": "user_constraints",
+      "rating": "not_evaluable",
+      "rationale": "The historical packet does not preserve the full confirmed referential or user-specific tolerances that existed for this run."
+    },
+    {
+      "question_id": "accepted_comparability",
+      "rating": "not_evaluable",
+      "rationale": "The terminal answer labels observations directly valid, but source documents and source-level characteristics are not preserved here to independently verify material comparability."
+    },
+    {
+      "question_id": "rejected_reasoning",
+      "rating": "not_evaluable",
+      "rationale": "Rejected candidates and their reasons are not preserved in the terminal result."
+    },
+    {
+      "question_id": "evidence_support",
+      "rating": "weak",
+      "rationale": "Only the terminal answer's self-report is preserved; no primary evidence excerpts or source locators substantiate the important technical characteristics."
+    },
+    {
+      "question_id": "commercial_interpretation",
+      "rating": "weak",
+      "rationale": "Item 1 is reported monthly, but the sole item-3 observation is R$ 687.49/UNIDADE against a monthly target with no preserved basis conversion."
+    },
+    {
+      "question_id": "transformation_justification",
+      "rating": "weak",
+      "rationale": "The item-3 unit mismatch has no preserved transformation, operands, or justification to reach the target monthly basis."
+    },
+    {
+      "question_id": "unsupported_inference",
+      "rating": "acceptable",
+      "rationale": "The run does not invent a quorum for item 2 or item 3 and explicitly reports insufficiency, though its claim that search paths were exhausted cannot be independently verified from the packet."
+    },
+    {
+      "question_id": "uncertainty_handling",
+      "rating": "strong",
+      "rationale": "The run leaves item 2 open at zero and item 3 below quorum instead of forcing unsuitable observations into the sample."
+    },
+    {
+      "question_id": "sample_usefulness",
+      "rating": "weak",
+      "rationale": "For the 600/630 kg target that later became the capability baseline, this run retains only one item-3 source and cannot provide a useful sample."
+    },
+    {
+      "question_id": "conclusion_fidelity",
+      "rating": "strong",
+      "rationale": "The conclusion is candid about zero item-2 observations and one item-3 observation, rather than presenting the work as successful."
+    },
+    {
+      "question_id": "baseline_delta",
+      "rating": "weak",
+      "rationale": "Relative to the ChatGPT Web baseline, the run loses six concrete 600/630 kg references and has no preserved PNCP locators or source-level evidence."
+    }
+  ],
+  "baseline_relation": "worse",
+  "summary": "Honest but ineffective historical run: good uncertainty handling, yet the priority 600/630 kg target ended with one source and an unresolved unit/basis mismatch, far below the ChatGPT Web capability baseline."
+}

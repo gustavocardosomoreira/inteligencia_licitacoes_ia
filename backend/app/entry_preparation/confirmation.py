@@ -15,6 +15,7 @@ from app.db.workspace_models import (
     EntryConfirmationReceipt,
     Workspace,
 )
+from app.entry_preparation.errors import EntryConfirmationError
 from app.entry_preparation.proposal import (
     EntryProposalValidationError,
     validate_entry_proposal,
@@ -29,21 +30,6 @@ SearchScope = Literal["ampla", "economicidade_atas"]
 from app.workspace_core.referential_sources import (
     ENTRY_REFERENCE_STORAGE_ROOT, EntryReferenceService,
 )
-
-
-class EntryConfirmationError(ValueError):
-    def __init__(
-        self,
-        code: str,
-        message: str,
-        *,
-        retryable: bool = False,
-        field_errors: list[dict[str, Any]] | None = None,
-    ) -> None:
-        super().__init__(message)
-        self.code = code
-        self.retryable = retryable
-        self.field_errors = field_errors or []
 
 
 @dataclass(frozen=True)

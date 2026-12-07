@@ -1,0 +1,68 @@
+{
+  "case_id": "elevator-600kg-maintenance",
+  "run_id": "chatgpt-web-2026-11-09-final",
+  "answers": [
+    {
+      "question_id": "referential_understanding",
+      "rating": "strong",
+      "rationale": "The preserved dialogue explicitly narrows the task to maintenance with parts and a monthly-per-elevator result."
+    },
+    {
+      "question_id": "user_constraints",
+      "rating": "strong",
+      "rationale": "The run follows the user's evolving tolerance to 3/4 stops, excludes accessibility platforms, and later replaces older references to satisfy the 12-month preference."
+    },
+    {
+      "question_id": "accepted_comparability",
+      "rating": "acceptable",
+      "rationale": "Seven final sources are identified with prices and PNCP locators, but the packet does not duplicate every primary contract page needed to independently re-prove all technical characteristics."
+    },
+    {
+      "question_id": "rejected_reasoning",
+      "rating": "strong",
+      "rationale": "A concrete rejection is preserved: Bauru was excluded because corrective parts were billed separately, conflicting with the requested scope."
+    },
+    {
+      "question_id": "evidence_support",
+      "rating": "acceptable",
+      "rationale": "The transcript preserves source identities, PNCP links, prices and selected technical facts; full primary-document evidence is outside this packet."
+    },
+    {
+      "question_id": "commercial_interpretation",
+      "rating": "acceptable",
+      "rationale": "The final values are consistently expressed per elevator/month; the transcript reports conversion work but the packet does not preserve every original commercial operand."
+    },
+    {
+      "question_id": "transformation_justification",
+      "rating": "not_evaluable",
+      "rationale": "No final-sample source in this packet requires a preserved arithmetic transformation with operands that can be independently recomputed."
+    },
+    {
+      "question_id": "unsupported_inference",
+      "rating": "strong",
+      "rationale": "The run repeatedly exposes unknown velocity/door/machine-room fields rather than silently asserting them, and discards a source with a material scope mismatch."
+    },
+    {
+      "question_id": "uncertainty_handling",
+      "rating": "strong",
+      "rationale": "Uncertainties and age limitations are surfaced and then actively improved through source replacement."
+    },
+    {
+      "question_id": "sample_usefulness",
+      "rating": "strong",
+      "rationale": "The sample is refined beyond count filling: a scope-mismatched source is rejected and older/two-stop references are replaced."
+    },
+    {
+      "question_id": "conclusion_fidelity",
+      "rating": "strong",
+      "rationale": "The final replacement answer accurately states the two new references and that the seven-reference set is now within the preferred 12-month window, while prior technical caveats remain preserved."
+    },
+    {
+      "question_id": "baseline_delta",
+      "rating": "not_evaluable",
+      "rationale": "This run is the historical capability baseline itself; no earlier same-case baseline is attached."
+    }
+  ],
+  "baseline_relation": null,
+  "summary": "Strong historical capability reference: seven distinct final references with concrete PNCP locators and visible iterative filtering/replacement, while some source-level technical proof remains outside the frozen packet."
+}

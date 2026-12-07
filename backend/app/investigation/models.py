@@ -7,18 +7,13 @@ from datetime import datetime
 from enum import Enum
 from typing import Any, Mapping, Optional
 
+from .contracts import InvestigationLifecycleStatus
+
 
 class InvestigationOrigin(str, Enum):
     USER_CHAT = "user_chat"
     CANDIDATE_ACTION = "candidate_action"
     MAESTRO_AUTONOMOUS = "maestro_autonomous"
-
-
-class InvestigationLifecycleStatus(str, Enum):
-    OPEN = "open"
-    COMPLETED = "completed"
-    CANCELLED = "cancelled"
-    SUPERSEDED = "superseded"
 
 
 @dataclass(frozen=True)
@@ -135,7 +130,6 @@ class InvestigationWideCoveragePlan:
     reusable_candidate_ids: tuple[int, ...]
     candidate_ids_to_evaluate: tuple[int, ...]
     revisit_reasons: Mapping[int, InvestigationReassessmentReason]
-    batch_before_selective_deepening: bool = True
     coverage_states: tuple[str, ...] = (
         "resolved",
         "unresolved",

@@ -17,6 +17,8 @@ export function WorkspaceResearchPanel({ workspace, browserQuery }) {
   const [attempt, setAttempt] = useState(0);
   const workspaceId = workspace.id;
   const revision = workspace.active_referential_revision;
+  const isBenchmark = workspace.modo_operacao === 'benchmarking';
+  const loadError = isBenchmark ? 'Não foi possível carregar a base do Benchmarking.' : 'Não foi possível carregar os itens da pesquisa.';
 
   useEffect(() => {
     const controller = new AbortController();
@@ -31,34 +33,45 @@ export function WorkspaceResearchPanel({ workspace, browserQuery }) {
           setResult({ status: 'legacy' });
           return;
         }
-        if (!response.ok) throw new Error('Não foi possível carregar os itens da pesquisa.');
+        if (!response.ok) throw new Error(loadError);
         const data = await response.json();
         if (!Array.isArray(data.entry_reference?.itens)
           || String(data.workspace_id) !== String(workspaceId)
           || (revision && data.referential_revision !== revision)) {
-          throw new Error('A base dos itens recebida não corresponde ao referencial ativo.');
+          throw new Error('A base recebida não corresponde ao referencial ativo.');
         }
         if (!controller.signal.aborted) setResult({ status: 'ready', data });
       } catch (error) {
         if (!controller.signal.aborted) setResult({ status: 'error', message: error instanceof TypeError
-          ? 'Não foi possível carregar os itens da pesquisa. Verifique a conexão e tente novamente.' : error.message });
+          ? `${loadError} Verifique a conexão e tente novamente.` : error.message });
       }
     };
     void read();
     return () => controller.abort();
-  }, [workspaceId, revision, attempt]);
+  }, [workspaceId, revision, attempt, loadError]);
 
   const items = result.data?.entry_reference.itens || [];
   const terms = result.status === 'legacy' ? legacyTerms(workspace) : result.data?.sinonimos_tecnicos || [];
   return (
-    <section className="workspace-research" aria-label="Itens da pesquisa">
-      {result.status === 'loading' && <p role="status">Carregando itens da pesquisa…</p>}
+    <section className="workspace-research" aria-label={isBenchmark ? 'Base do Benchmarking' : 'Itens da pesquisa'}>
+      {result.status === 'loading' && <p role="status">{isBenchmark ? 'Carregando base do Benchmarking…' : 'Carregando itens da pesquisa…'}</p>}
       {result.status === 'error' && <div role="alert">
         <p>{result.message}</p>
-        <button type="button" className="workspace-rail-action" onClick={() => setAttempt(value => value + 1)}>Tentar carregar itens novamente</button>
+        <button type="button" className="workspace-rail-action" onClick={() => setAttempt(value => value + 1)}>{isBenchmark ? 'Tentar carregar base novamente' : 'Tentar carregar itens novamente'}</button>
       </div>}
-      {result.status === 'legacy' && <p className="workspace-rail-empty">Este Workspace não possui uma base de entrada com itens estruturados.</p>}
-      {result.status === 'ready' && <>
+      {result.status === 'legacy' && <p className="workspace-rail-empty">{isBenchmark ? 'Este Workspace não possui uma base de entrada confirmada disponível.' : 'Este Workspace não possui uma base de entrada com itens estruturados.'}</p>}
+      {result.status === 'ready' && isBenchmark && <>
+        <div className="workspace-research-heading">
+          <strong>Objeto do Benchmarking</strong>
+          <small>Referencial {result.data.referential_revision}</small>
+        </div>
+        <p>{result.data.objeto}</p>
+        <div className="workspace-research-heading">
+          <strong>Pergunta ou objetivo inicial</strong>
+        </div>
+        <p>{result.data.entry_reference.intencao_inicial || 'Nenhuma pergunta ou objetivo foi definido na Início.'}</p>
+      </>}
+      {result.status === 'ready' && !isBenchmark && <>
         <div className="workspace-research-heading">
           <strong>Itens da pesquisa <span>{items.length}</span></strong>
           <small>Referencial {result.data.referential_revision}</small>

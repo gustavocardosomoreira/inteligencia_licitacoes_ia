@@ -295,7 +295,7 @@ def test_current_projection_requires_target_and_ignores_free_policy_inputs(refer
 
     unscoped = target_client.get(f"{root}/report", params={
         "referential_revision": "rev-1",
-        "homologated_search_exhausted": True,
+        "estimated_supplement_authorized": True,
         "research_quantity": 999,
     })
     assert unscoped.status_code == 422
@@ -303,13 +303,13 @@ def test_current_projection_requires_target_and_ignores_free_policy_inputs(refer
     scoped = target_client.get(f"{root}/report", params={
         "referential_revision": "rev-1",
         "reference_target_key": "rev-1:item:1",
-        "homologated_search_exhausted": True,
+        "estimated_supplement_authorized": True,
         "research_quantity": 999,
     })
     assert scoped.status_code == 200, scoped.text
     assert scoped.json()["research_quantity"] is None
     assert scoped.json()["estimated_total"] is None
-    assert scoped.json()["collection"]["homologated_search_exhausted"] is False
+    assert scoped.json()["collection"]["estimated_supplement_authorized"] is False
 
 
 def test_http_filters_assessment_and_transformation_lists_by_exact_target(reference_case, target_client):
@@ -388,7 +388,13 @@ def test_estimated_fallback_and_basis_statistics_stay_inside_target_population(r
             assess(service, db, workspace, observation, target=key)
         before = service.report_projection(db, workspace.id, referential_revision="rev-1", reference_target_key=key)
         assert before["primary_values"] == [float(homologated)]
-        after = service.report_projection(db, workspace.id, referential_revision="rev-1", reference_target_key=key, homologated_search_exhausted=True)
+        after = service.report_projection(
+            db,
+            workspace.id,
+            referential_revision="rev-1",
+            reference_target_key=key,
+            estimated_supplement_authorized=True,
+        )
         assert after["primary_values"] == [float(homologated), float(estimated)]
         assert after["primary_values_by_basis"] == {"homologated": [float(homologated)], "estimated": [float(estimated)]}
         assert after["collection"]["direct_observations"] == 2

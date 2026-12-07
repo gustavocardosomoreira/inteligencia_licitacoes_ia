@@ -36,33 +36,27 @@ def upgrade():
 
     # Preserve one active materialization for each real work identity. Any
     # pre-existing cross-scope duplicate remains audit-visible as failed.
-    connection = op.get_bind()
-    duplicate_ids = connection.execute(sa.text("""
-        SELECT id
-        FROM (
-            SELECT id,
-                   ROW_NUMBER() OVER (
-                       PARTITION BY workspace_id, candidate_signature
-                       ORDER BY created_at ASC, id ASC
-                   ) AS duplicate_rank
-            FROM workspace_document_exports
-            WHERE status IN ('queued', 'running')
-        ) ranked
-        WHERE duplicate_rank > 1
-    """)).scalars().all()
-    if duplicate_ids:
-        connection.execute(
-            sa.text("""
-                UPDATE workspace_document_exports
-                SET status = 'failed',
-                    error = 'Exportação ativa duplicada reconciliada durante migração.',
-                    completed_at = CURRENT_TIMESTAMP,
-                    run_token = NULL,
-                    lease_expires_at = NULL
-                WHERE id IN :ids
-            """).bindparams(sa.bindparam("ids", expanding=True)),
-            {"ids": list(duplicate_ids)},
+    op.execute(sa.text("""
+        UPDATE workspace_document_exports
+        SET status = 'failed',
+            error = 'Exportação ativa duplicada reconciliada durante migração.',
+            completed_at = CURRENT_TIMESTAMP,
+            run_token = NULL,
+            lease_expires_at = NULL
+        WHERE id IN (
+            SELECT id
+            FROM (
+                SELECT id,
+                       ROW_NUMBER() OVER (
+                           PARTITION BY workspace_id, candidate_signature
+                           ORDER BY created_at ASC, id ASC
+                       ) AS duplicate_rank
+                FROM workspace_document_exports
+                WHERE status IN ('queued', 'running')
+            ) ranked
+            WHERE duplicate_rank > 1
         )
+    """))
 
     op.drop_index(
         "uq_workspace_document_export_active_signature",

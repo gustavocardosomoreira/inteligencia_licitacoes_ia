@@ -47,3 +47,15 @@
 - Use this authority order: the user's current instruction and current tracker; `CONTEXT.md` for terminology; accepted ADRs for hard-to-reverse decisions; active canonical specs in `docs/architecture/` for behavior; the handoff for current status/order; the product notebook for dated working knowledge. If two authoritative sources disagree, stop and reconcile or explicitly supersede one instead of silently choosing.
 - Treat `docs/architecture/historical/`, `docs/historical/`, `docs/roadmap/planned_features.md`, files explicitly marked `HISTORICAL`/`SUPERSEDED`, and dated research notes as context or evidence only. They never override an accepted ADR, active spec, current tracker, or the sole current handoff.
 - When a decision or implementation makes an active document stale, update its status, add a supersession pointer, or move it to historical scope in the same documentation change. Do not leave two documents presenting conflicting plans as current.
+
+## Price Research evaluation workflow
+
+- Treat `docs/architecture/price_research_evaluation_contract.md` as the authoritative eval contract.
+- Use `python -m evals.price_research.cli validate <packet>` for packet/schema validation and `python -m evals.price_research.cli replay <packet>` for deterministic replay.
+- Use `python -m evals.price_research.cli semantic-case <packet> [--baseline <packet>]` to prepare the fixed semantic judge input; the evaluator itself does not choose or call an LLM.
+- Before a live run is retained as evaluation evidence, capture it once with `python -m evals.price_research.cli capture ...`; after capture, evaluate only the immutable packet rather than the live Workspace.
+- Ordinary application changes follow the existing TDD/unit/integration workflow.
+- When deterministic Price Research behavior changes, run relevant frozen replay cases when they provide meaningful real-case regression coverage; replay is additive to TDD, not a replacement for it.
+- When a change can alter Maestro reasoning, prompts, tool use, research strategy, or semantic decisions, execute a new focused agent eval for the affected behavior. Deterministic replay cannot establish the impact of an agent-behavior change.
+- Reserve full live Price Research for meaningful behavioral milestones or environment/integration validation. Use Railway DEV only when the real deployed environment materially matters; never use production.
+- The evaluator/oracle must remain independent of live app persistence and must not reuse application ORM/services as its correctness logic. Existing immutable eval packets must remain evaluable after app Workspace/data deletion.

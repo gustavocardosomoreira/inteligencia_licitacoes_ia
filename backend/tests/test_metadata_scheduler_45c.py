@@ -169,7 +169,6 @@ class TestGetCandidatesNeedingEnrichment:
 
         result = scheduler._get_candidates_needing_enrichment(db_session, None)
         assert len(result) == 2
-        # new workspace should be first since updated_at is more recent
         assert result[0].workspace_id == "ws-new"
 
 

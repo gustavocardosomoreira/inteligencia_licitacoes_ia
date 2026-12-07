@@ -17,6 +17,7 @@ from litellm.exceptions import Timeout as ProviderTimeout
 
 from app.llm.circuit_breaker import circuit_breaker
 from app.llm.reasoning import displayable_reasoning_parts
+from app.llm.rate_limits import get_rate_limit_config
 
 logger = logging.getLogger(__name__)
 
@@ -108,22 +109,6 @@ def extract_reasoning_deltas(delta: Any) -> List[str]:
     return displayable_reasoning_parts(delta)
 
 
-def get_rate_limit_config(model_name: str) -> Dict[str, int]:
-    """
-    Retorna a configuração de rate limit (RPM/RPD) para um dado modelo.
-    Realiza match por substring (case-insensitive) contra as chaves definidas em settings.LLM_RATE_LIMITS.
-    Faz fallback para a entrada 'default' se nenhuma chave corresponder.
-    """
-    from app.core.config import settings
-    model_lower = model_name.lower()
-    for key, limits in settings.LLM_RATE_LIMITS.items():
-        if key == "default":
-            continue
-        if key.lower() in model_lower or model_lower in key.lower():
-            return limits
-    return settings.LLM_RATE_LIMITS.get("default", {"RPM": 60, "RPD": 10000})
-
-
 def check_model_rate_limit(model_name: str) -> Tuple[bool, Optional[str], Optional[float]]:
     """
     Verifica se o modelo está em cooldown por rate limiting.
@@ -202,7 +187,7 @@ def check_model_rate_limit(model_name: str) -> Tuple[bool, Optional[str], Option
             db.close()
     except Exception as e:
         logger.warning(f"Não foi possível verificar rate limit para {model_name}: {e}")
-        return False, None, None
+        raise
 
 
 def provider_to_router_config(provider: Any) -> Dict[str, Any]:
@@ -357,6 +342,13 @@ class RouterLLM(BaseChatModel):
                 db.close()
         except Exception as e:
             logger.error(f"Error loading LLM providers from database: {e}")
+            # Provider rows are the runtime routing/rate-limit authority.  Falling
+            # back to constructor/.env models after a database failure can bypass
+            # a disabled provider, a changed priority, or persisted limits and can
+            # therefore create an unintended paid call while PostgreSQL is waking.
+            # An empty provider table is still handled below as the explicit local
+            # fallback seam; an actual database error must stop inference.
+            raise
 
         if self.forced_model:
             filtered = [c for c in self.models_config if self.forced_model.lower() in c.get("model", "").lower() or c.get("model", "").lower() in self.forced_model.lower()]

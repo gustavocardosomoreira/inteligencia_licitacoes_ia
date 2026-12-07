@@ -26,7 +26,7 @@ class EmptyPNCP:
         return {"items": []}
 
 
-def test_explicit_target_requires_a_real_expansion_before_including_estimates(tmp_path):
+def test_explicit_target_requires_maestro_estimated_route_before_including_estimates(tmp_path):
     engine = create_engine(f"sqlite:///{(tmp_path / 'search-state.db').as_posix()}")
     Base.metadata.create_all(engine)
     sessions = sessionmaker(bind=engine)
@@ -58,16 +58,29 @@ def test_explicit_target_requires_a_real_expansion_before_including_estimates(tm
 
         before = cases.report_projection(
             db, context, "search-state", referential_revision="rev-1",
-            reference_target_key="rev-1:scope", homologated_search_exhausted=True,
+            reference_target_key="rev-1:scope",
         )
         assert before["primary_statistics"]["quantidade_amostras"] == 0
 
-        expanded = cases.expand_evidence(
+        homologated = cases.expand_evidence(
             db, context, "search-state", query="papel A4",
             referential_revision="rev-1", reference_target_key="rev-1:scope",
         )
-        assert expanded["homologated_search_exhausted"] is True
-        assert expanded["search_receipt_id"]
+        assert homologated["phase"] == "homologated"
+        assert homologated["search_receipt_id"]
+        still_before = cases.report_projection(
+            db, context, "search-state", referential_revision="rev-1",
+            reference_target_key="rev-1:scope",
+        )
+        assert still_before["primary_statistics"]["quantidade_amostras"] == 0
+
+        estimated = cases.expand_evidence(
+            db, context, "search-state", query="papel A4",
+            referential_revision="rev-1", reference_target_key="rev-1:scope",
+            price_basis="estimated",
+        )
+        assert estimated["phase"] == "estimated"
+        assert estimated["search_receipt_id"]
 
     with sessions() as db:
         after = cases.report_projection(
@@ -76,4 +89,5 @@ def test_explicit_target_requires_a_real_expansion_before_including_estimates(tm
         )
         assert after["primary_statistics"]["quantidade_amostras"] == 1
         assert after["primary_statistics"]["mediana"] == 20
+        assert after["collection"]["estimated_supplement_authorized"] is True
     engine.dispose()

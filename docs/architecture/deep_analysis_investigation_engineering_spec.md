@@ -456,15 +456,16 @@ map when complexity warrants it. These are optional provider-neutral work projec
 not mandatory records for every Investigation and not admitted case truth.
 
 The current `_DeepAnalysisInference` behavior that forces `START_SUBAGENT` on the
-first decision must be removed. The current guard that hard-limits the parent to one
-child launch per turn becomes a configurable Investigation execution policy. Nested
-child creation remains disabled initially; children may recommend another trajectory
-and the Maestro decides.
+first decision must be removed. As refined by #184/#187, the runtime pre-tool hook
+must not impose a research-order or fixed child-call budget either: breadth, depth,
+batching and selective delegation remain Maestro decisions. Nested child creation
+remains disabled initially; children may recommend another trajectory and the Maestro
+decides.
 
-Budget/concurrency values are operational policy, not domain state. Centralize them
-in an `InvestigationExecutionPolicy` (parallel trajectory limit, fan-out batch size,
-tool/model/time/cost ceilings and retry policy) so evals can change defaults without
-a schema migration. The UI does not expose these knobs to ordinary users.
+Operational resource controls may still exist at infrastructure/provider boundaries,
+but they are not normal research policy and must not become a second planner in the
+Maestro hook. Steering, authorization/integrity, lifecycle, HITL, explicit user tool
+cardinality and real capability-owned closing obligations remain enforceable.
 
 Initial child coordination is hub-and-spoke through the Maestro and capability-owned
 admitted state. A child may request another perspective or return exploratory context;
@@ -966,10 +967,10 @@ superseded `app/api/analysis_stream.py` router and frontend `/deep_analysis/*`
 EventSource path are removed. Candidate and Workspace "Deep Analysis" actions now
 queue an explicit adaptive Maestro intent and enter through the ordinary conversation
 transport; HITL input and cancellation use the normal turn-control endpoints. The
-fixed one-child assumption is removed from the runtime contract: focused work may
-still default to a budget of one child through `InvestigationExecutionPolicy`, while
-wide/independent-review work may admit more when policy allows it. Nested children
-remain disallowed.
+fixed one-child assumption is removed from the runtime contract. #184/#187 later
+removed the remaining pre-tool child budget so the Maestro may launch another focused,
+wide or independent trajectory when the evidence justifies it. Nested children remain
+disallowed.
 
 The packaged AGY `0.1.8` provider boundary has one important limitation: an accepted
 `START_SUBAGENT` launch can be visible to the public tool hook but omitted from the

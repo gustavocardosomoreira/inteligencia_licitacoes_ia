@@ -162,17 +162,12 @@ doc = TipoDocumentoId(11)  # Ata de Registro de Preço
 > _Avoid_: direct workspace-chat orchestration by `RouterLLM`, separate deep-mode orchestrator.
 
 > **`domain:turnActivity`** — The normalized, safe, ordered timeline associated
-> with one assistant turn. It may contain displayable reasoning summaries, tool
-> status, progress, subagent attribution, timestamps, and errors, but never raw
-> tool payloads, secrets, provider metadata, or reconstructed hidden reasoning.
-> _Avoid_: raw Chain-of-Thought, provider event dump, global thoughts list.
-
-> **`domain:reasoningVisibilityPreference`** — Explicit user opt-in controlling
-> whether provider-supplied `THOUGHT` text is displayed while the model generates a
-> response, when available. It is separate from the safe `turnActivity` projection;
-> the app does not synthesize a summary of the model's reasoning.
-> _Avoid_: model effort setting, app-generated reasoning summary, unfiltered provider payloads.
-
+> with one assistant turn. It may contain public comments, tool status, progress,
+> subagent attribution, timestamps, and errors, but never raw tool payloads, secrets,
+> provider metadata, private reasoning, or reconstructed hidden reasoning. Public
+> comments are optional and material rather than a required phase between tools.
+> _Avoid_: raw Chain-of-Thought, reasoning summaries, provider event dump, global thoughts list.
+>
 > **`domain:agentConversation`** — The canonical AGY SDK orchestration session,
 > identified by `conversation_id`. Its compactable step/message history supplies
 > future model context. It is distinct from `domain:turnActivity`, which is a
@@ -429,7 +424,9 @@ doc = TipoDocumentoId(11)  # Ata de Registro de Preço
 
 > **`domain:priceEvidencePolicy`** — Organizational or workspace policy governing evidence
 > preference and supplementation. The default extends the search for homologated evidence
-> before using clearly separated and disclosed published estimated observations.
+> before using clearly separated and disclosed published estimated observations. After one
+> real homologated expansion, Maestro chooses whether to keep that route or explicitly search
+> estimated prices; application state records execution facts rather than declaring market exhaustion.
 
 > **`domain:homologatedSearchReceipt`** — Durable record of an actual bounded homologated
 > search outcome for one Reference Target and revision. It establishes what expansion was
@@ -437,7 +434,7 @@ doc = TipoDocumentoId(11)  # Ata de Registro de Preço
 
 > **`domain:collectionTarget`** — Ideal acquisition target of five directly valid Price
 > Observations from distinct sources for one Reference Target, providing room for justified
-> later exclusions.
+> later exclusions. It is a progress goal, never a technical search cutoff.
 > _Avoid_: legal quorum, guaranteed final sample size.
 
 > **`domain:minimumUsableSample`** — Three directly valid Price Observations for one Reference Target. Research may

@@ -154,7 +154,8 @@ class PriceSearchReceipt(Base):
     reference_target_key = Column(String, nullable=False)
     query_text = Column(Text, nullable=False)
     result_status = Column(String, nullable=False)
-    homologated_search_exhausted = Column(Boolean, nullable=False, default=False)
+    homologated_search_performed = Column(Boolean, nullable=False, default=False)
+    estimated_search_performed = Column(Boolean, nullable=False, default=False)
     recorded_by = Column(String, nullable=False)
     created_at = Column(DateTime(timezone=True), nullable=False, default=_utcnow)
 

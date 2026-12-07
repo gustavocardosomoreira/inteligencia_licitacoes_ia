@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import { API_BASE } from '../config/api';
 import { readJson, responseErrorMessage } from '../services/httpResponse';
+import { runAsResourcePollingLeader } from '../services/crossTabPolling';
 import './ConfigPage.css';
 
 const PERIODS = [
@@ -240,8 +241,6 @@ function AGYProbeResult({ state }) {
 }
 
 export function ConfigPage() {
-  const showThinking = useWorkspaceStore((state) => state.showThinking);
-  const setShowThinking = useWorkspaceStore((state) => state.setShowThinking);
   const defaultChatLayout = useWorkspaceStore((state) => state.defaultChatLayout);
   const setDefaultChatLayout = useWorkspaceStore((state) => state.setDefaultChatLayout);
   const workspaceBrowserAppearance = useWorkspaceStore((state) => state.workspaceBrowserAppearance);
@@ -338,8 +337,20 @@ export function ConfigPage() {
 
   useEffect(() => {
     fetchData();
-    const interval = setInterval(() => fetchData({ background: true }), 15000);
-    return () => clearInterval(interval);
+    const refreshOnReturn = () => {
+      if (document.hidden) return;
+      void runAsResourcePollingLeader(
+        'router-config-status',
+        () => fetchData({ background: true }),
+        { minIntervalMs: 5000 },
+      );
+    };
+    window.addEventListener('focus', refreshOnReturn);
+    document.addEventListener('visibilitychange', refreshOnReturn);
+    return () => {
+      window.removeEventListener('focus', refreshOnReturn);
+      document.removeEventListener('visibilitychange', refreshOnReturn);
+    };
   }, []);
 
   useEffect(() => {
@@ -806,23 +817,6 @@ export function ConfigPage() {
               <p>Comportamento do assistente durante a conversa.</p>
             </div>
             <div className="config-settings-list">
-              <div className="config-setting-row">
-                <div className="config-setting-main">
-                  <div className="config-setting-label">
-                    <strong>Exibir raciocínio</strong>
-                    <span>Quando ativado, mostra o raciocínio enviado pelo modelo enquanto ele gera a resposta.</span>
-                  </div>
-                </div>
-                <div className="config-setting-control">
-                  <span className="config-value-text">{showThinking ? 'Ativo' : 'Desativado'}</span>
-                  <ToggleSwitch
-                    checked={showThinking}
-                    label={`${showThinking ? 'Desativar' : 'Ativar'} exibição de raciocínio`}
-                    onClick={() => setShowThinking(!showThinking)}
-                  />
-                </div>
-              </div>
-
               <div className="config-setting-row">
                 <div className="config-setting-main">
                   <div className="config-setting-label">

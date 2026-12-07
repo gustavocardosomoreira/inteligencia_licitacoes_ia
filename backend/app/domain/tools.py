@@ -102,7 +102,10 @@ from app.procurement import (
 )
 from app.candidate_dossier import CandidateDossierCases, CandidateDossierNotFound
 from app.price_research import PriceResearchCases
-from app.price_research.source_observations import PriceObservationProposal
+from app.price_research.source_observations import (
+    PriceObservationProposal,
+    PriceResearchFindingProposal,
+)
 from app.services.price_evidence_service import PriceEvidenceService
 from app.workspace_core.referential_sources import ReferentialSourceCases, ReferentialSourceError
 from app.services.candidate_decision_service import CandidateDecisionService
@@ -141,12 +144,13 @@ def create_domain_tools(
     procurement_documents = ProcurementDocumentService()
     price_evidence_svc = PriceEvidenceService()
     decision_svc = CandidateDecisionService()
-    from app.services.scheduler import wake_after_candidate_commit
+    from app.hydration_gateway import record_candidate_commit_wake, wake_after_candidate_commit
 
     workspace_core_svc = WorkspaceCoreService(
         ingestion_service=ingestion_svc,
         decision_service=decision_svc,
         candidate_commit_notifier=wake_after_candidate_commit,
+        candidate_commit_recorder=record_candidate_commit_wake,
     )
     policy = authorization_policy or PermitAllAuthorizationPolicy()
     referentials = ReferentialRevisionService(decision_svc)
@@ -197,6 +201,51 @@ def create_domain_tools(
         return document_source_store
     investigation_context = investigation_context or InvestigationToolContext()
     current_investigation_id = str(investigation_context.investigation_id or "").strip() or None
+    requested_direct_observations_by_target: Dict[str, int] = {}
+
+    def _ensure_price_research_investigation() -> Optional[str]:
+        """Bind a real Price Research turn to its capability-owned Investigation."""
+        nonlocal current_investigation_id
+        if current_investigation_id is not None:
+            return current_investigation_id
+
+        question = " ".join(str(investigation_context.question or "").split())
+        if not question:
+            return None
+        workspace = workspace_cases.get(db, tool_context, workspace_id)
+        if workspace is None or not is_price_research(workspace.modo_operacao):
+            return None
+
+        from app.investigation import (
+            InvestigationCases,
+            InvestigationOrigin,
+            InvestigationStartRequest,
+        )
+
+        investigation = InvestigationCases(policy).start(
+            db,
+            tool_context,
+            InvestigationStartRequest(
+                workspace_id=workspace_id,
+                mission=question,
+                origin=InvestigationOrigin.USER_CHAT,
+                primary_capability=workspace.modo_operacao,
+                summary_line=question[:240],
+                idempotency_key=(
+                    f"{investigation_context.trigger_ref}:price-research-investigation"
+                    if str(investigation_context.trigger_ref or "").strip()
+                    else None
+                ),
+            ),
+        )
+        current_investigation_id = investigation.id
+        if investigation_context.investigation_id_callback is not None:
+            investigation_context.investigation_id_callback(investigation.id)
+        if investigation_context.investigation_capability_callback is not None:
+            investigation_context.investigation_capability_callback(
+                investigation.primary_capability
+            )
+        return investigation.id
 
     def _prepare_wide_investigation_plan(
         question: str,
@@ -303,12 +352,13 @@ def create_domain_tools(
         pergunta: str,
         reavaliacoes: Optional[Dict[str, str]] = None,
     ) -> Dict[str, Any]:
-        """Bind cross-candidate work to one immutable scope before broad analysis.
+        """Project cross-candidate work onto one immutable coverage snapshot.
 
         ``reavaliacoes`` maps an already-covered candidate id to one explicit
         reason: ``different_question``, ``evidence_changed``, ``freshness`` or
-        ``referential_revision``. New candidates need no revisit reason and are
-        always evaluated before justified old-candidate revisits.
+        ``referential_revision``. New candidates need no revisit reason. The
+        returned projection does not prescribe research order or require the
+        caller to exhaust coverage before reading, deepening, or delegating.
         """
         plan = _prepare_wide_investigation_plan(pergunta, reavaliacoes)
         return {
@@ -325,7 +375,6 @@ def create_domain_tools(
                 str(candidate_id): reason.value
                 for candidate_id, reason in plan.revisit_reasons.items()
             },
-            "batch_before_selective_deepening": plan.batch_before_selective_deepening,
             "coverage_states": list(plan.coverage_states),
         }
 
@@ -402,7 +451,7 @@ def create_domain_tools(
         }
 
     def registrar_sintese_pesquisa_precos(
-        achados: List[Dict[str, Any]],
+        achados: List[PriceResearchFindingProposal],
         scope_snapshot_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Admit terminal Price Research findings and project them into continuity.
@@ -466,9 +515,15 @@ def create_domain_tools(
         if not isinstance(achados, list):
             raise ValueError("achados deve ser uma lista")
         admitted: list[dict[str, Any]] = []
-        for item in achados:
-            if not isinstance(item, dict):
-                raise ValueError("Cada achado deve ser um objeto")
+        for raw_item in achados:
+            try:
+                item = (
+                    raw_item.model_dump()
+                    if isinstance(raw_item, PriceResearchFindingProposal)
+                    else PriceResearchFindingProposal.model_validate(raw_item).model_dump()
+                )
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"Achado inválido: {exc}") from exc
             text = " ".join(str(item.get("texto") or "").split())
             if not text:
                 raise ValueError("Cada achado exige texto final exato")
@@ -1333,6 +1388,19 @@ def create_domain_tools(
             return None, {"status": "needs_target", "targets": targets}
         return selected, state
 
+    def compact_price_research_state(
+        revision: Optional[str] = None,
+        focus_target_key: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        return _json_safe(price_research_cases.compact_research_state(
+            db,
+            tool_context,
+            workspace_id,
+            referential_revision=revision or default_referential_revision,
+            focus_target_key=focus_target_key,
+            target_direct_observations_by_key=requested_direct_observations_by_target,
+        ))
+
     def gerar_relatorio_art23(
         referential_revision: Optional[str] = None,
         objective: str = "neutral",
@@ -1380,6 +1448,31 @@ def create_domain_tools(
             "limitation_required": False,
             "below_minimum": True,
         }
+        runtime_state = compact_price_research_state(revision, target["key"])
+        runtime_target = runtime_state.get("focused_target") or {}
+        if runtime_target:
+            collection = dict(collection)
+            collection.update({
+                "target_direct_observations": runtime_target.get(
+                    "target_direct_observations",
+                    collection.get("target_direct_observations"),
+                ),
+                "target_goal_source": runtime_target.get("target_goal_source", "policy_default"),
+                "target_met": bool(runtime_target.get("target_met", False)),
+                "minimum_met": bool(runtime_target.get("minimum_met", False)),
+                "limitation_required": runtime_target.get("limitation_state") == "usable_below_target",
+                "below_minimum": runtime_target.get("limitation_state") == "below_minimum",
+            })
+        limitation = (projection or {}).get("limitation")
+        if (
+            runtime_target.get("target_goal_source") == "user_request"
+            and runtime_target.get("limitation_state") == "usable_below_target"
+        ):
+            limitation = (
+                f"A amostra contém {runtime_target.get('direct_valid_observations', 0)} "
+                "observações diretamente válidas de fontes distintas, abaixo da meta "
+                f"solicitada de {runtime_target.get('target_direct_observations')}."
+            )
         rows = [{
             "observation_id": row["id"],
             "assessment_id": row["assessment"]["id"],
@@ -1400,6 +1493,8 @@ def create_domain_tools(
                 "recommended_estimate", "estimator", "limitation", "reference_target_key",
             )
         }
+        compact_projection["collection"] = collection
+        compact_projection["limitation"] = limitation
         compact_projection["observations"] = rows
         # Candidate membership belongs to Workspace Core. Keep this agent adapter
         # on the owner interface instead of reaching through to Workspace ORM.
@@ -1427,7 +1522,7 @@ def create_domain_tools(
             "quorum_alcançado": bool(collection.get("minimum_met", False)),
             "meta_alcancada": bool(collection.get("target_met", False)),
             "collection": collection,
-            "limitation": projection["limitation"],
+            "limitation": limitation,
             "observations": rows,
             "price_evidence": compact_projection,
         }
@@ -1583,18 +1678,20 @@ def create_domain_tools(
         objective: str = "neutral",
         search_limit: int = 20,
         reference_target_key: Optional[str] = None,
+        price_basis: str = "homologated",
     ) -> Dict[str, Any]:
-        """Expand price research in an auditable homologated-first order.
+        """Search one price basis chosen by Maestro and persist the route fact.
 
-        The tool computes fallback eligibility from the bounded homologated
-        search itself.  Callers cannot skip that phase by passing an
-        ``homologated_search_exhausted`` flag.  Search results are candidates
-        for document extraction only; they are never PriceObservations.
+        price_basis is homologated by default or estimated when Maestro
+        explicitly chooses supplementation. Estimated search requires a prior
+        persisted homologated expansion for the same target/revision. The tool
+        never infers that the market is globally exhausted. Search results are
+        candidates for document extraction only; they are never PriceObservations.
         """
         target, state = price_research_target(referential_revision, reference_target_key)
         if target is None:
             return state
-        return price_research_cases.expand_evidence(
+        result = price_research_cases.expand_evidence(
             db,
             tool_context,
             workspace_id,
@@ -1605,7 +1702,12 @@ def create_domain_tools(
             reference_target_key=target["key"],
             objective=objective,
             search_limit=search_limit,
+            price_basis=price_basis,
         )
+        result["research_state"] = compact_price_research_state(
+            state["referential_revision"], target["key"]
+        )
+        return result
 
 
 
@@ -1619,26 +1721,92 @@ def create_domain_tools(
         quantity, unit or price stays null; a pending field requests further
         reading without discarding other recorded observations. No LLM runs here.
         """
-        return price_research_cases.admit_source_observation(
+        result = price_research_cases.admit_source_observation(
             db, tool_context, workspace_id,
             source_ref=source_ref,
             proposal=observacao,
             referential_revision=default_referential_revision,
             document_sources=document_sources(),
         )
+        result["research_state"] = compact_price_research_state()
+        return result
 
     def consultar_pesquisa_precos(
         reference_target_key: Optional[str] = None,
         candidate_id: Optional[int] = None,
         observation_id: Optional[str] = None,
         cursor: Optional[str] = None,
+        include_observations: bool = False,
+        requested_direct_observations: Optional[int] = None,
     ) -> Dict[str, Any]:
-        """Read confirmed targets, recorded observation IDs and sample gaps.
+        """Read compact canonical progress; request observation detail explicitly.
 
-        Reuse persisted evidence across conversations. Detail is paginated;
-        collections are evaluated separately for each confirmed research target.
+        The default overview is intentionally small so it remains usable in long
+        research trajectories. Set include_observations=true to read the
+        paginated observation ledger. Supplying candidate_id, observation_id or
+        cursor also requests that detailed view. Collections are evaluated
+        separately for each confirmed research target. When the user explicitly
+        requests a number of comparable references, pass that number in
+        requested_direct_observations. It replaces the normal target for this
+        turn without changing the minimum usable sample or constraining search
+        strategy. With multiple targets and no reference_target_key, the same
+        requested goal applies to every included target.
         """
-        return _json_safe(price_research_cases.research_state(
+        _ensure_price_research_investigation()
+        if requested_direct_observations is not None:
+            if isinstance(requested_direct_observations, bool):
+                raise ValueError("requested_direct_observations deve ser um inteiro positivo")
+            requested_goal = int(requested_direct_observations)
+            if requested_goal < 1:
+                raise ValueError("requested_direct_observations deve ser um inteiro positivo")
+            target_state = price_research_cases.research_targets(
+                db,
+                tool_context,
+                workspace_id,
+                referential_revision=default_referential_revision,
+            )
+            included_targets = [
+                target
+                for target in target_state.get("targets", [])
+                if target.get("included", True)
+            ]
+            if reference_target_key is not None:
+                selected = next(
+                    (
+                        target for target in included_targets
+                        if target.get("key") == reference_target_key
+                    ),
+                    None,
+                )
+                if selected is None:
+                    return {
+                        "status": "rejected",
+                        "code": "invalid_reference_target",
+                        "targets": included_targets,
+                    }
+                goal_targets = [selected]
+            else:
+                goal_targets = included_targets
+            for target in goal_targets:
+                requested_direct_observations_by_target[target["key"]] = requested_goal
+        compact_state = compact_price_research_state(
+            default_referential_revision, reference_target_key
+        )
+        detail_requested = bool(
+            include_observations
+            or candidate_id is not None
+            or observation_id is not None
+            or cursor is not None
+        )
+        if not detail_requested:
+            return {
+                "status": compact_state.get("status"),
+                "view": "summary",
+                "referential_revision": compact_state.get("referential_revision"),
+                "research_state": compact_state,
+            }
+
+        state = _json_safe(price_research_cases.research_state(
             db, tool_context, workspace_id,
             referential_revision=default_referential_revision,
             reference_target_key=reference_target_key,
@@ -1646,6 +1814,9 @@ def create_domain_tools(
             observation_id=observation_id,
             cursor=cursor,
         ))
+        state["view"] = "observations"
+        state["research_state"] = compact_state
+        return state
 
     def registrar_comparabilidade_preco(
         observation_id: str,
@@ -1696,7 +1867,13 @@ def create_domain_tools(
                 "erro": str(exc),
                 "observation_id": observation_id,
             }
-        return {"status": "sucesso", "assessment": assessment}
+        return {
+            "status": "sucesso",
+            "assessment": assessment,
+            "research_state": compact_price_research_state(
+                revision, reference_target_key
+            ),
+        }
 
     def transformar_base_preco(
         observation_id: str,
@@ -1732,7 +1909,11 @@ def create_domain_tools(
                 "observation_id": observation_id,
                 "assessment_id": assessment_id,
             }
-        return {"status": "sucesso", "transformation": transformation}
+        return {
+            "status": "sucesso",
+            "transformation": transformation,
+            "research_state": compact_price_research_state(),
+        }
 
 
     canonical_synthesis_available = False

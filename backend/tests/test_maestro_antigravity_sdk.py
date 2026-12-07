@@ -1,25 +1,30 @@
-import pytest
+from pathlib import Path
 import asyncio
+import json
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from app.db.models import Base
 from app.db.workspace_models import Workspace, WorkspaceCandidate
 from app.domain.agent_contract import AgentEvent, AgentInputContext, AgentEventType
-from app.domain.hitl import HitlCheckpointInterrupt, HitlState
+from app.price_research import PriceResearchCases
+from app.services.candidate_decision_service import CandidateDecisionService
 from app.services.maestro_agent import (
     AgentStorageConfigurationError,
     InvalidSavedAgentConversationError,
     MaestroAgentService,
     WorkspaceAgentRuntime,
-    PersistentLocalOpenAIAgentConfig,
     default_agy_app_data_dir,
     default_sdk_storage_path,
     validate_saved_agent_conversation_id,
 )
+from app.services.price_evidence_service import PriceEvidenceService
 from app.services.agent_runtime_binding import ScopedAgentRuntimeBinding
 from app.services.turn_control import TurnControl
 from app.workspace_core import (
@@ -27,9 +32,12 @@ from app.workspace_core import (
     ExecutionContext,
     ExecutionOrigin,
     PermitAllAuthorizationPolicy,
+    ReferentialRevisionService,
     WorkspaceCoreService,
 )
+from google.antigravity import LocalOpenAIAgentConfig
 from google.antigravity import types as agy_types
+from tests.maestro_hook_support import dispatch_native_tool_completion
 
 
 @pytest.fixture
@@ -51,11 +59,12 @@ def _runtime_persistence(db_session, workspace_id: str) -> ScopedAgentRuntimeBin
         subject="runtime-test",
         origin=ExecutionOrigin.SYSTEM,
     )
-    return ScopedAgentRuntimeBinding(scoped_session, cases, context, workspace_id)
+    conversation = core.list_conversations(db_session, workspace_id)[0]
+    return ScopedAgentRuntimeBinding(scoped_session, cases, context, workspace_id, conversation.id)
 
 
-def test_persistent_config_preserves_native_continuation_and_compaction(tmp_path):
-    config = PersistentLocalOpenAIAgentConfig(
+def test_local_config_preserves_native_continuation_and_compaction(tmp_path):
+    config = LocalOpenAIAgentConfig(
         model="router-maestro",
         base_url="http://127.0.0.1:1234",
         conversation_id="c" * 32,
@@ -65,104 +74,9 @@ def test_persistent_config_preserves_native_continuation_and_compaction(tmp_path
         compaction_config=agy_types.CompactionConfig(token_threshold=50000),
     )
 
-    strategy = config.create_strategy(tool_runner=None, hook_runner=None)
-    assert strategy._session_continuation_mode is agy_types.SessionContinuationMode.RESUME
-    assert strategy._compaction_config.token_threshold == 50000
-    assert strategy._app_data_dir == str(tmp_path / "app-data")
-
-
-@pytest.mark.asyncio
-async def test_persistent_config_captures_real_local_tool_completion_by_exact_call_id(
-    monkeypatch, tmp_path
-):
-    from google.antigravity.connections.local import event_processor
-    try:
-        from google.antigravity.connections.local import local_openai_connection
-    except ImportError:
-        from google.antigravity.connections.local import litert_connection as local_openai_connection
-    from google.antigravity.tools.tool_runner import ToolRunner
-
-    sent_input_events = []
-    captured_completions = []
-
-    async def send_input_event(event):
-        sent_input_events.append(event)
-
-    class FakeConnection:
-        def __init__(self, *, tool_runner, hook_runner):
-            self._processor = event_processor.LocalHarnessEventProcessor(
-                send_input_event_fn=send_input_event,
-                hook_runner=hook_runner,
-                tool_runner=tool_runner,
-            )
-
-    class FakeStrategy:
-        def __init__(self, *, tool_runner, hook_runner, **kwargs):
-            self.kwargs = kwargs
-            self._connection = FakeConnection(
-                tool_runner=tool_runner,
-                hook_runner=hook_runner,
-            )
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *_):
-            return None
-
-        def connect(self):
-            return self._connection
-
-    monkeypatch.setattr(
-        local_openai_connection,
-        "LocalOpenAIConnectionStrategy",
-        FakeStrategy,
-    )
-
-    executions = []
-
-    def listar_candidatos(private=None):
-        executions.append(private)
-        return {"private": f"result-{private}"}
-
-    async def capture_completion(tool_name, call_id, status):
-        captured_completions.append((tool_name, call_id, status))
-
-    config = PersistentLocalOpenAIAgentConfig(
-        model="router-maestro",
-        base_url="http://127.0.0.1:1234",
-        save_dir=str(tmp_path / "agy"),
-        local_tool_completion_callback=capture_completion,
-    )
-    strategy = config.create_strategy(
-        tool_runner=ToolRunner(tools=[listar_candidatos]),
-        hook_runner=None,
-    )
-
-    async with strategy:
-        processor = strategy.connect()._processor
-        await processor.handle_tool_call(
-            event_processor.localharness_pb2.ToolCall(
-                id="call-a",
-                name="listar_candidatos",
-                arguments_json='{"private":"secret-a"}',
-            )
-        )
-        await processor.handle_tool_call(
-            event_processor.localharness_pb2.ToolCall(
-                id="call-b",
-                name="listar_candidatos",
-                arguments_json='{"private":"secret-b"}',
-            )
-        )
-
-    assert executions == ["secret-a", "secret-b"]
-    assert len(sent_input_events) == 2
-    assert captured_completions == [
-        ("listar_candidatos", "call-a", "completed"),
-        ("listar_candidatos", "call-b", "completed"),
-    ]
-    assert all("secret" not in repr(completion) for completion in captured_completions)
+    assert config.session_continuation_mode is agy_types.SessionContinuationMode.RESUME
+    assert config.compaction_config.token_threshold == 50000
+    assert config.app_data_dir == str(tmp_path / "app-data")
 
 
 def test_tool_step_without_concrete_calls_does_not_emit_generic_tool_activity():
@@ -257,7 +171,7 @@ def test_benchmarking_investigation_does_not_require_price_synthesis_in_price_wo
 
 
 @pytest.mark.asyncio
-async def test_workspace_runtime_completes_repeated_local_tools_from_completion_callback_when_terminal_steps_are_suppressed():
+async def test_workspace_runtime_completes_local_tools_from_native_hooks_when_terminal_steps_are_suppressed():
     class Bridge:
         model = "router-maestro"
         base_url = "http://127.0.0.1:1234/v1"
@@ -340,11 +254,12 @@ async def test_workspace_runtime_completes_repeated_local_tools_from_completion_
             pass
 
         async def chat(self, _prompt):
-            await self.config.local_tool_completion_callback(
+            await dispatch_native_tool_completion(
+                self.config,
                 "listar_candidatos", "call-a", "completed"
             )
-            await self.config.local_tool_completion_callback(
-                "listar_candidatos", "call-b", "completed"
+            await dispatch_native_tool_completion(
+                self.config, "listar_candidatos", "call-b", "error"
             )
             return Response()
 
@@ -378,8 +293,12 @@ async def test_workspace_runtime_completes_repeated_local_tools_from_completion_
         "call-a", "call-a", "call-b", "call-b",
     ]
     assert [event.payload.get("status") for event in tool_events] == [
-        None, "completed", None, "completed",
+        None, "completed", None, "error",
     ]
+    assert tool_events[1].payload["trajectory_id"] == tool_events[0].payload["trajectory_id"]
+    assert tool_events[1].payload["step_id"] == tool_events[0].payload["step_id"]
+    assert tool_events[3].payload["trajectory_id"] == tool_events[2].payload["trajectory_id"]
+    assert tool_events[3].payload["step_id"] == tool_events[2].payload["step_id"]
     assert all("args" not in event.payload for event in tool_events)
     assert all("result" not in event.payload for event in tool_events)
 
@@ -402,46 +321,42 @@ async def test_price_research_terminal_attempt_requires_canonical_synthesis_afte
         return {"observations": []}
 
     def registrar_sintese_pesquisa_precos():
+        context.metadata["investigation_synthesis_record"] = {
+            "checkpoint_id": "saved-checkpoint", "finding_ids": [],
+        }
         return {"canonical_finding_ids": []}
+
+    receivers = []
+    decisions = []
 
     class Conversation:
         def __init__(self, owner):
             self.owner = owner
 
         async def receive_steps(self):
-            tool_name = (
-                "buscar_evidencias_preco"
-                if self.owner.chat_count == 1
-                else "registrar_sintese_pesquisa_precos"
-            )
-            yield type(
-                "ToolStep",
-                (),
-                {
-                    "type": agy_types.StepType.TOOL_CALL,
-                    "status": agy_types.StepStatus.DONE,
-                    "trajectory_id": "main",
-                    "step_index": 1,
-                    "tool_calls": [
-                        agy_types.ToolCall(
-                            name=tool_name,
-                            id=f"{tool_name}-{self.owner.chat_count}",
-                            args={},
-                        )
-                    ],
-                },
-            )()
-            yield type(
-                "FinishStep",
-                (),
-                {
-                    "type": agy_types.StepType.FINISH,
-                    "status": agy_types.StepStatus.DONE,
-                    "trajectory_id": "main",
-                    "step_index": 1,
-                    "tool_calls": [],
-                },
-            )()
+            from google.antigravity.hooks.hooks import StopHook
+
+            receivers.append(self)
+            tools = {tool.__name__: tool for tool in self.owner.config.tools}
+            stop_hook = next(hook for hook in self.owner.config.hooks if isinstance(hook, StopHook))
+            for index, tool_name in enumerate([
+                "buscar_evidencias_preco", "registrar_sintese_pesquisa_precos",
+            ]):
+                tools[tool_name]()
+                yield SimpleNamespace(
+                    type=agy_types.StepType.TOOL_CALL, status=agy_types.StepStatus.DONE,
+                    trajectory_id="main", step_index=index,
+                    tool_calls=[agy_types.ToolCall(name=tool_name, id=tool_name, args={})],
+                )
+                yield SimpleNamespace(
+                    type=agy_types.StepType.FINISH, status=agy_types.StepStatus.DONE,
+                    trajectory_id="main", step_index=index, tool_calls=[],
+                )
+                result = await stop_hook.run(
+                    context=None,
+                    data=agy_types.StopArgs(trajectory_id="main", continuation_count=index),
+                )
+                decisions.append(result.decision)
 
     class Response:
         async def cancel(self):
@@ -493,9 +408,16 @@ async def test_price_research_terminal_attempt_requires_canonical_synthesis_afte
         async for event in runtime.stream_run(context, turn_control=control)
     ]
 
-    assert len(prompts) == 2
-    assert "registrar_sintese_pesquisa_precos" in prompts[1]
-    assert "before the terminal synthesis" in prompts[1]
+    assert len(prompts) == len(receivers) == 1
+    assert decisions == [agy_types.StopDecision.CONTINUE, agy_types.StopDecision.ALLOW_STOP]
+    assert context.metadata["investigation_synthesis_record"]["checkpoint_id"] == "saved-checkpoint"
+    assert not any(event.event_type is AgentEventType.ERROR for event in _events)
+    assert sum(
+        event.event_type is AgentEventType.PIPELINE_STEP
+        and event.payload.get("step") == "agent_run"
+        and event.payload.get("status") == "completed"
+        for event in _events
+    ) == 1
 
 
 def test_domain_tool_invocations_use_independent_database_sessions(monkeypatch):
@@ -626,6 +548,11 @@ def test_system_prompt_keeps_trivial_chat_off_domain_tools():
 
     assert "# CHAT DIRETO" in prompt
     assert "Não chame ferramentas de domínio nem peça HITL nesses casos" in prompt
+    assert "# COMUNICAÇÃO PÚBLICA DURANTE A EXECUÇÃO" in prompt
+    assert "Comentários públicos de progresso são opcionais" in prompt
+    assert "no máximo 1–2 frases curtas" in prompt
+    assert "Depois da última ferramenta" in prompt
+    assert "agora vou consolidar" in prompt
 
 
 def test_build_system_prompt(db_session):
@@ -644,7 +571,8 @@ def test_build_system_prompt(db_session):
         descricao_necessidade=ws.descricao_necessidade,
         criterios={"objeto": "estufa"},
         maestro_instructions=ws.maestro_instructions,
-        user_message="Iniciar pesquisa completa"
+        user_message="Iniciar pesquisa completa",
+        metadata={"investigation_primary_capability": "pesquisa_precos"},
     )
 
     service = MaestroAgentService()
@@ -653,6 +581,9 @@ def test_build_system_prompt(db_session):
     assert "Estufas Agrícolas" in prompt
     assert "Instrução do usuário: ignorar marca X" in prompt
     assert "Art. 23" in prompt or "Maestro" in prompt
+    assert "apresente-os livremente ao usuário" in prompt
+    assert "um achado separado" in prompt
+    assert "assessments do respectivo alvo" in prompt
 
 
 def test_build_system_prompt_explains_same_turn_hitl_replay_contract():
@@ -668,9 +599,8 @@ def test_build_system_prompt_explains_same_turn_hitl_replay_contract():
     prompt = MaestroAgentService(MagicMock()).build_system_prompt(context)
 
     assert "# REPLAY HITL NO MESMO TURNO" in prompt
-    assert "repetir semanticamente a mesma chamada `ask_question`" in prompt
-    assert "reutiliza automaticamente a resposta já aceita" in prompt
-    assert "Execute a chamada repetida sem pedir confirmação" in prompt
+    assert "O runtime reutiliza a resposta aceita" in prompt
+    assert "semanticamente equivalente se repete no mesmo turno" in prompt
     assert "pergunta ou opções semanticamente diferentes" in prompt
     assert "checkpoint distinto" in prompt
     assert "# CONTINUIDADE E CONTAGEM NO MESMO TURNO" in prompt
@@ -714,55 +644,6 @@ def test_saved_agent_conversation_id_rejects_ids_outside_the_sdk_contract(conver
 
 
 @pytest.mark.asyncio
-async def test_stream_run_catches_hitl_interrupt(db_session):
-    ws = Workspace(
-        id="ws-hitl-stream",
-        descricao_necessidade="Licitação servidor",
-        criterios_json='{"objeto": "servidor"}'
-    )
-    db_session.add(ws)
-    db_session.commit()
-
-    context = AgentInputContext(
-        workspace_id=ws.id,
-        workspace_type="pesquisa_precos",
-        descricao_necessidade=ws.descricao_necessidade,
-        criterios={"objeto": "servidor"},
-        maestro_instructions="",
-        user_message="Executar pesquisa"
-    )
-
-    service = MaestroAgentService()
-
-    class InterruptingRuntime:
-        async def stream_run(self, *_args, **_kwargs):
-            raise HitlCheckpointInterrupt(
-                pergunta="Aprovar contratação parcial?",
-                opcoes=["sim", "não"],
-                checkpoint_id="cp_test_99",
-                conversation_history=[{"role": "user", "content": "Executar pesquisa"}],
-                pending_tool_call_id="call_tool_1"
-            )
-            yield  # make it an async generator
-
-    service.runtime = InterruptingRuntime()
-
-    events = []
-    async for event in service.stream_run(context, db=db_session):
-        events.append(event)
-
-    assert len(events) == 1
-    assert events[0].event_type == AgentEventType.CHECKPOINT
-    assert events[0].payload["checkpoint_id"] == "cp_test_99"
-
-    # Confirma que o estado foi persistido na tabela Workspaces
-    db_ws = db_session.query(Workspace).filter_by(id=ws.id).first()
-    assert db_ws.hitl_state_json is not None
-    restored_state = HitlState.model_validate_json(db_ws.hitl_state_json)
-    assert restored_state.pergunta == "Aprovar contratação parcial?"
-
-
-@pytest.mark.asyncio
 async def test_maestro_stream_close_closes_workspace_runtime(db_session):
     ws = Workspace(
         id="ws-runtime-close",
@@ -795,6 +676,7 @@ async def test_maestro_stream_close_closes_workspace_runtime(db_session):
                 runtime_closed.set()
 
     service = MaestroAgentService(runtime=Runtime())
+    context.metadata["conversation_id"] = WorkspaceCoreService().list_conversations(db_session, context.workspace_id)[0].id
     stream = service.stream_run(context, db=db_session)
 
     first = await anext(stream)
@@ -838,6 +720,7 @@ async def test_stream_run_returns_deep_analysis_placeholder_when_feature_is_disa
 
     service.runtime = UnexpectedRuntime()
 
+    context.metadata["conversation_id"] = WorkspaceCoreService().list_conversations(db_session, context.workspace_id)[0].id
     events = [event async for event in service.stream_run(context, db=db_session)]
 
     assert runtime_called is False
@@ -847,36 +730,6 @@ async def test_stream_run_returns_deep_analysis_placeholder_when_feature_is_disa
     ]
     assert "temporariamente indisponível" in events[0].payload["text"].lower()
     assert events[1].payload == {"step": "agent_run", "status": "completed"}
-
-
-def test_build_resume_history(db_session):
-    hitl_state = HitlState(
-        checkpoint_id="cp_test_99",
-        pergunta="Aprovar?",
-        opcoes=["sim", "não"],
-        conversation_history=[{"role": "user", "content": "Executar"}],
-        pending_tool_call_id="call_tool_1"
-    )
-    ws = Workspace(
-        id="ws-resume-1",
-        descricao_necessidade="Servidor",
-        criterios_json="{}",
-        hitl_state_json=hitl_state.model_dump_json()
-    )
-    db_session.add(ws)
-    db_session.commit()
-
-    service = MaestroAgentService()
-    resumed_history = service.build_resume_history(db_session, ws.id, "sim")
-
-    assert len(resumed_history) == 2
-    assert resumed_history[1]["role"] == "tool"
-    assert resumed_history[1]["tool_call_id"] == "call_tool_1"
-    assert "sim" in resumed_history[1]["content"]
-
-    # Confirma que o hitl_state_json no banco foi limpo
-    db_ws = db_session.query(Workspace).filter_by(id=ws.id).first()
-    assert db_ws.hitl_state_json is None
 
 
 @pytest.mark.asyncio
@@ -1171,7 +1024,7 @@ async def test_workspace_runtime_reuses_persisted_sdk_identity_after_restart(
 
     _ = [event async for event in runtime.stream_run(context, persistence=persistence)]
 
-    assert first_path == default_sdk_storage_path(ws.id)
+    assert first_path == str(Path(default_sdk_storage_path(ws.id)) / persistence.load().conversation_record_id)
     assert configs[0].save_dir == first_path
     assert configs[1].save_dir == first_path
     assert configs[1].conversation_id == "e" * 32
@@ -1445,3 +1298,439 @@ async def test_workspace_runtime_persists_identity_when_stream_is_cancelled(db_s
         await anext(runtime.stream_run(context, persistence=persistence))
 
     assert persistence.load().sdk_conversation_id == "f" * 32
+
+
+
+@pytest.mark.asyncio
+async def test_satisfied_price_target_can_finish_without_app_forcing_more_search():
+    prompts = []
+    executed_tools = []
+
+    class Bridge:
+        model = "router-maestro"
+        base_url = "http://127.0.0.1:1234/v1"
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return None
+
+    def registrar_comparabilidade_preco():
+        executed_tools.append("registrar_comparabilidade_preco")
+        return {
+            "status": "sucesso",
+            "research_state": {
+                "focused_target": {
+                    "terminal_state": "satisfied",
+                    "material_gaps": [],
+                },
+                "remaining_target_keys": [],
+            },
+        }
+
+    def buscar_evidencias_preco():
+        executed_tools.append("buscar_evidencias_preco")
+        raise AssertionError("runtime must not force additional price expansion")
+
+    class Conversation:
+        def __init__(self, owner):
+            self.owner = owner
+
+        async def receive_steps(self):
+            yield type(
+                "ToolStep",
+                (),
+                {
+                    "type": agy_types.StepType.TOOL_CALL,
+                    "status": agy_types.StepStatus.ACTIVE,
+                    "trajectory_id": "main",
+                    "step_index": 1,
+                    "tool_calls": [
+                        agy_types.ToolCall(
+                            name="registrar_comparabilidade_preco",
+                            id="comparison-satisfies-target",
+                            args={},
+                        )
+                    ],
+                },
+            )()
+
+            result = registrar_comparabilidade_preco()
+            await dispatch_native_tool_completion(
+                self.owner.config,
+                "registrar_comparabilidade_preco",
+                "comparison-satisfies-target",
+                "completed",
+            )
+            focused_target = result["research_state"]["focused_target"]
+            if (
+                focused_target["terminal_state"] != "satisfied"
+                or focused_target["material_gaps"]
+            ):
+                buscar_evidencias_preco()
+
+            yield type(
+                "FinishStep",
+                (),
+                {
+                    "type": agy_types.StepType.FINISH,
+                    "status": agy_types.StepStatus.DONE,
+                    "trajectory_id": "main",
+                    "step_index": 2,
+                    "tool_calls": [],
+                },
+            )()
+
+    class Response:
+        async def cancel(self):
+            return None
+
+    class FakeAgent:
+        conversation_id = "t" * 32
+
+        def __init__(self, config):
+            self.config = config
+            self.conversation = Conversation(self)
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_):
+            return None
+
+        async def chat(self, prompt):
+            prompts.append(prompt)
+            return Response()
+
+    context = AgentInputContext(
+        workspace_id="runtime-satisfied-target-185",
+        workspace_type="pesquisa_precos",
+        descricao_necessidade="Aquisição de notebooks",
+        criterios={},
+        maestro_instructions="",
+        user_message="O alvo atingiu a meta sem lacunas materiais. Conclua a pesquisa.",
+        metadata={"system_prompt": "prompt", "deep_analysis_enabled": False},
+        tools=[registrar_comparabilidade_preco, buscar_evidencias_preco],
+    )
+    runtime = WorkspaceAgentRuntime(
+        MagicMock(),
+        bridge_factory=lambda **_: Bridge(),
+        agent_factory=FakeAgent,
+    )
+
+    events = [event async for event in runtime.stream_run(context)]
+
+    assert len(prompts) == 1
+    assert executed_tools == ["registrar_comparabilidade_preco"]
+    tool_calls = [
+        event.payload["tool_name"]
+        for event in events
+        if event.event_type is AgentEventType.TOOL_CALL
+    ]
+    assert tool_calls == ["registrar_comparabilidade_preco"]
+    tool_results = [
+        event.payload
+        for event in events
+        if event.event_type is AgentEventType.TOOL_RESULT
+    ]
+    assert tool_results == [
+        {
+            "tool_name": "registrar_comparabilidade_preco",
+            "call_id": "comparison-satisfies-target",
+            "status": "completed",
+            "trajectory_id": "main",
+            "trajectory_kind": "main",
+            "step_id": "agy:main:1",
+        }
+    ]
+
+
+@pytest.mark.asyncio
+async def test_satisfied_price_target_shifts_to_pending_target_before_finishing_turn(
+    db_session, monkeypatch
+):
+    workspace = Workspace(
+        id="runtime-target-focus-186",
+        descricao_necessidade="Aquisição de notebook e monitor",
+        criterios_json=json.dumps({
+            "entry_reference": {
+                "itens": [
+                    {"descricao": "Notebook 16 GB", "unidade": "UN", "quantidade": 5},
+                    {"descricao": "Monitor 24 polegadas", "unidade": "UN", "quantidade": 5},
+                ]
+            }
+        }),
+        modo_operacao="pesquisa_precos",
+    )
+    db_session.add(workspace)
+    db_session.commit()
+
+    decisions = CandidateDecisionService()
+    evidence = PriceEvidenceService()
+    referentials = ReferentialRevisionService(decisions)
+    cases = PriceResearchCases(
+        evidence,
+        PermitAllAuthorizationPolicy(),
+        referentials,
+    )
+    seed_context = ExecutionContext.http(workspace.id)
+    referentials.confirm_revision(
+        db_session,
+        workspace.id,
+        "rev-186",
+        actor=seed_context.audit_actor(),
+    )
+    targets = [
+        target
+        for target in cases.research_targets(
+            db_session,
+            seed_context,
+            workspace.id,
+            referential_revision="rev-186",
+        )["targets"]
+        if target.get("included", True)
+    ]
+    assert len(targets) == 2
+    satisfied_target, pending_target = targets
+
+    for index in range(5):
+        candidate = WorkspaceCandidate(
+            id=1860 + index,
+            workspace_id=workspace.id,
+            numero_controle_pncp=f"pncp-runtime-186-{index}",
+            title=f"Candidato {index}",
+        )
+        db_session.add(candidate)
+        db_session.commit()
+        observation = cases.create_observation(
+            db_session,
+            seed_context,
+            workspace.id,
+            candidate_id=candidate.id,
+            source_identity=f"pncp:runtime-186-a-{index}",
+            item_key="1",
+            description="Notebook 16 GB",
+            unit="UN",
+            unit_price=4500 + index,
+            evidence_quote=f"Notebook 16 GB - R$ {4500 + index}",
+            verification_state="verified",
+            discovery_referential_revision="rev-186",
+        )
+        cases.assess_observation(
+            db_session,
+            seed_context,
+            workspace.id,
+            observation["id"],
+            referential_revision="rev-186",
+            reference_target_key=satisfied_target["key"],
+            score=95,
+            rationale="Mesmo objeto, unidade e especificação.",
+        )
+
+    pending_candidate = WorkspaceCandidate(
+        id=1865,
+        workspace_id=workspace.id,
+        numero_controle_pncp="pncp-runtime-186-pending",
+        title="Candidato pendente",
+    )
+    db_session.add(pending_candidate)
+    db_session.commit()
+    pending_observation = cases.create_observation(
+        db_session,
+        seed_context,
+        workspace.id,
+        candidate_id=pending_candidate.id,
+        source_identity="pncp:runtime-186-b-0",
+        item_key="2",
+        description="Monitor 24 polegadas",
+        unit="UN",
+        unit_price=900,
+        evidence_quote="Monitor 24 polegadas - R$ 900,00",
+        verification_state="verified",
+        discovery_referential_revision="rev-186",
+    )
+
+    observed = {"calls": []}
+
+    # The repository currently pins an AGY build whose installed test-runtime
+    # surface predates these config fields. Keep this regression on the real
+    # WorkspaceAgentRuntime while adapting only the SDK config object used by
+    # the fake provider when that older surface is present.
+    if not hasattr(agy_types, "AgentBehavior"):
+        monkeypatch.setattr(
+            agy_types,
+            "AgentBehavior",
+            SimpleNamespace(INTERACTIVE="interactive", AUTONOMOUS="autonomous"),
+            raising=False,
+        )
+        monkeypatch.setattr(
+            agy_types,
+            "CompactionConfig",
+            lambda **kwargs: SimpleNamespace(**kwargs),
+            raising=False,
+        )
+        monkeypatch.setattr(
+            "app.services.maestro_agent.CapabilitiesConfig",
+            lambda **kwargs: SimpleNamespace(**kwargs),
+        )
+        monkeypatch.setattr(
+            "app.services.maestro_agent.LocalOpenAIAgentConfig",
+            lambda **kwargs: SimpleNamespace(**kwargs),
+        )
+        monkeypatch.setattr(
+            agy_types.BuiltinTools,
+            "INVOKE_SUBAGENT",
+            agy_types.BuiltinTools.START_SUBAGENT,
+            raising=False,
+        )
+
+    class Bridge:
+        model = "router-maestro"
+        base_url = "http://127.0.0.1:1234/v1"
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return None
+
+    class Conversation:
+        def __init__(self, owner):
+            self.owner = owner
+
+        async def receive_steps(self):
+            for index, tool_call in enumerate(self.owner.tool_calls, start=1):
+                yield SimpleNamespace(
+                    type=agy_types.StepType.TOOL_CALL,
+                    status=agy_types.StepStatus.ACTIVE,
+                    trajectory_id="main",
+                    step_index=index,
+                    tool_calls=[tool_call],
+                )
+            yield SimpleNamespace(
+                type=agy_types.StepType.FINISH,
+                status=agy_types.StepStatus.DONE,
+                trajectory_id="main",
+                step_index=len(self.owner.tool_calls) + 1,
+                tool_calls=[],
+            )
+
+    class Response:
+        async def cancel(self):
+            return None
+
+    class FakeAgent:
+        conversation_id = "u" * 32
+
+        def __init__(self, config):
+            self.config = config
+            self.tool_calls = []
+            self.conversation = Conversation(self)
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_):
+            return None
+
+        async def chat(self, prompt):
+            observed["user_prompt"] = prompt
+            system_prompt = self.config.system_instructions
+            observed["system_prompt"] = system_prompt
+            assert "O sucesso de um alvo não encerra os demais." in system_prompt
+            assert "satisfied_target_keys" in system_prompt
+            assert "pending_target_keys" in system_prompt
+            assert "Não reabra um alvo presente em `satisfied_target_keys`" in system_prompt
+
+            tools = {tool.__name__: tool for tool in self.config.tools}
+            state_call = agy_types.ToolCall(
+                name="consultar_pesquisa_precos",
+                id="read-canonical-target-state",
+                args={},
+            )
+            self.tool_calls.append(state_call)
+            initial = tools[state_call.name](**state_call.args)
+            observed["calls"].append((state_call.name, None))
+            await dispatch_native_tool_completion(
+                self.config,
+                state_call.name, state_call.id, "completed"
+            )
+
+            research_state = initial["research_state"]
+            assert research_state["satisfied_target_keys"] == [satisfied_target["key"]]
+            assert research_state["pending_target_keys"] == [pending_target["key"]]
+
+            next_target_key = research_state["pending_target_keys"][0]
+            observed["selected_target_key"] = next_target_key
+            comparison_call = agy_types.ToolCall(
+                name="registrar_comparabilidade_preco",
+                id="continue-pending-target",
+                args={
+                    "observation_id": pending_observation["id"],
+                    "reference_target_key": next_target_key,
+                    "score_percent": 95,
+                    "rationale": "Mesmo objeto, unidade e especificação.",
+                    "price_basis_relation": "same_basis",
+                    "unit_understood": True,
+                    "referential_revision": "rev-186",
+                },
+            )
+            self.tool_calls.append(comparison_call)
+            comparison = tools[comparison_call.name](**comparison_call.args)
+            observed["calls"].append((comparison_call.name, next_target_key))
+            observed["post_comparison_state"] = comparison["research_state"]
+            await dispatch_native_tool_completion(
+                self.config,
+                comparison_call.name, comparison_call.id, "completed"
+            )
+            return Response()
+
+    context = AgentInputContext(
+        workspace_id=workspace.id,
+        workspace_type="pesquisa_precos",
+        descricao_necessidade=workspace.descricao_necessidade,
+        criterios=json.loads(workspace.criterios_json),
+        maestro_instructions="",
+        user_message="Pesquise todos os alvos confirmados.",
+        metadata={"referential_revision": "rev-186"},
+    )
+    runtime = WorkspaceAgentRuntime(
+        MagicMock(),
+        bridge_factory=lambda **_: Bridge(),
+        agent_factory=FakeAgent,
+    )
+    service = MaestroAgentService(MagicMock(), runtime=runtime)
+
+    context.metadata["conversation_id"] = WorkspaceCoreService().list_conversations(db_session, context.workspace_id)[0].id
+    events = [event async for event in service.stream_run(context, db=db_session)]
+
+    assert observed["user_prompt"] == context.user_message
+    assert observed["selected_target_key"] == pending_target["key"]
+    assert observed["selected_target_key"] != satisfied_target["key"]
+    assert observed["calls"] == [
+        ("consultar_pesquisa_precos", None),
+        ("registrar_comparabilidade_preco", pending_target["key"]),
+    ]
+    assert observed["post_comparison_state"]["satisfied_target_keys"] == [
+        satisfied_target["key"]
+    ]
+    assert observed["post_comparison_state"]["pending_target_keys"] == [
+        pending_target["key"]
+    ]
+    assert [
+        event.payload["tool_name"]
+        for event in events
+        if event.event_type is AgentEventType.TOOL_CALL
+    ] == [
+        "consultar_pesquisa_precos",
+        "registrar_comparabilidade_preco",
+    ]
+    assert [
+        event.payload["tool_name"]
+        for event in events
+        if event.event_type is AgentEventType.TOOL_RESULT
+    ] == [
+        "consultar_pesquisa_precos",
+        "registrar_comparabilidade_preco",
+    ]
