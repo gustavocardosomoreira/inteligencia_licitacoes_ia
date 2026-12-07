@@ -315,7 +315,7 @@ def test_price_research_rejects_cross_workspace_child_and_denying_policy_before_
 
 
 @pytest.mark.asyncio
-async def test_report_releases_transaction_and_rejects_revision_superseded_during_inference(database):
+async def test_report_releases_transaction_and_rejects_revision_superseded_during_generation(database):
     _, factory = database
     db = factory()
     try:
@@ -352,7 +352,10 @@ async def test_report_releases_transaction_and_rejects_revision_superseded_durin
             rationale="Mesmo objeto, unidade e especificação",
         )
 
-        async def supersede_during_inference(**kwargs):
+        original_report = report_service.obter_dados_relatorio_consolidado
+
+        async def supersede_during_generation(*args, **kwargs):
+            report = await original_report(*args, **kwargs)
             assert db.in_transaction() is False
             concurrent = factory()
             try:
@@ -366,13 +369,9 @@ async def test_report_releases_transaction_and_rejects_revision_superseded_durin
                 )
             finally:
                 concurrent.close()
-            return {
-                "sintese_executiva": "stale",
-                "parecer_tecnico_auditavel": "stale",
-                "boas_praticas_alertas": [],
-            }
+            return report
 
-        report_service.gerar_sintese_maestro = supersede_during_inference
+        report_service.obter_dados_relatorio_consolidado = supersede_during_generation
 
         with pytest.raises(ValueError, match="não é a revisão ativa rev-2"):
             await cases.consolidated_report(

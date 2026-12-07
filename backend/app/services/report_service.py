@@ -1,9 +1,7 @@
 import os
 import io
-import json
-import logging
 from datetime import datetime
-from typing import List, Dict, Any, Optional, TYPE_CHECKING
+from typing import List, Dict, Any, Optional
 from xml.sax.saxutils import escape
 
 from sqlalchemy.orm import Session
@@ -27,29 +25,14 @@ from app.services.price_evidence_service import (
 from app.workspace_core.referential import ReferentialRevisionService
 from app.price_research.search_state import PriceSearchState
 
-logger = logging.getLogger(__name__)
-
-if TYPE_CHECKING:
-    from app.services.maestro_agent import MaestroAgentService
-
-
 class ReportService:
     def __init__(
         self,
-        maestro_service: Optional["MaestroAgentService"] = None,
         decision_service: Optional[CandidateDecisionService] = None,
         price_evidence_service: Optional[PriceEvidenceService] = None,
     ):
-        self.maestro_service = maestro_service
         self.decision_service = decision_service or CandidateDecisionService()
         self.price_evidence_service = price_evidence_service or PriceEvidenceService()
-
-    def _get_maestro_service(self):
-        if self.maestro_service is None:
-            from app.services.maestro_agent import MaestroAgentService
-
-            self.maestro_service = MaestroAgentService()
-        return self.maestro_service
 
     def compilar_dados_candidatos(
         self,
@@ -319,148 +302,6 @@ class ReportService:
             "price_evidence": projection,
         }
 
-    async def gerar_sintese_maestro(
-        self,
-        descricao_necessidade: str,
-        estatisticas: Dict[str, Any],
-        itens_tabela: List[Dict[str, Any]],
-        evidencias: List[Dict[str, Any]],
-        observacoes_usuario: Optional[str] = None,
-        objective: str = "neutral",
-        objective_threshold: Optional[float] = None,
-        sensitivity_analysis: Optional[Dict[str, Any]] = None,
-        limitation: Optional[str] = None,
-        research_quantity: Optional[float] = None,
-        estimated_total: Optional[float] = None,
-    ) -> Dict[str, Any]:
-        """
-        Executa o Maestro LLM para produzir a síntese executiva e o parecer técnico auditável.
-        """
-        factual = self._factual_narrative(descricao_necessidade, estatisticas, limitation)
-        # A limited working sample has a factual outcome, never an automatic
-        # approval from prose. Its table is useful even without remote synthesis.
-        if limitation:
-            return factual
-        from app.services.maestro_agent import _load_skill_prompt
-
-        prompt_skill = _load_skill_prompt("gerar_relatorio")
-        if not prompt_skill:
-            prompt_skill = "Você é o Orquestrador de Pesquisa de Mercado (Art. 23, Lei 14.133/2021)."
-
-        resumo_amostras = []
-        for it in itens_tabela[:10]:
-            relation = it.get("price_basis_relation") or "same_basis"
-            collected_value = it.get("preco_coletado")
-            comparable_value = it.get("preco_comparavel")
-            collected_fmt = (
-                f"R$ {collected_value:,.2f}" if collected_value is not None else "n/a"
-            )
-            comparable_fmt = (
-                f"R$ {comparable_value:,.2f}" if comparable_value is not None else "n/a"
-            )
-            source_unit = it.get("unidade_coletada") or "n/a"
-            comparable_unit = it.get("unidade_comparavel") or "n/a"
-            comparability = it.get("comparability_score")
-            score_fmt = (
-                f"Comparabilidade: {comparability:.1f}"
-                if comparability is not None
-                else "Comparabilidade: n/a"
-            )
-            resumo_amostras.append(
-                f"- Órgão: {it['orgao_nome']} ({it['uf']}) | PNCP: {it.get('numero_controle_pncp') or 'n/a'} | "
-                f"Item: {it.get('numero_item_original') or 'n/a'} | Descrição: {it.get('descricao_item') or 'n/a'} | "
-                f"Fonte: {it.get('source_identity') or 'n/a'} | Relação de base: {relation} | "
-                f"Preço coletado: {collected_fmt} / {source_unit} | "
-                f"Preço comparável: {comparable_fmt} / {comparable_unit} | {score_fmt}"
-            )
-
-        evidence_rows = list(itens_tabela)
-        homologated_rows = [
-            item for item in evidence_rows if item.get("price_basis") == "homologated"
-        ]
-        estimated_rows = [
-            item for item in evidence_rows if item.get("price_basis") == "estimated"
-        ]
-
-        contexto_prompt = f"""
-{prompt_skill}
-
-# NECESSIDADE / OBJETO DA PESQUISA
-{descricao_necessidade}
-
-# QUADRO ESTATÍSTICO APURADO (ART. 23)
-- Medida estatística: preço unitário na base de comparação.
-- Amostras Válidas: {estatisticas.get('quantidade_amostras')}
-- Média Aritmética: R$ {estatisticas.get('media'):,.2f}
-- Mediana (P50): R$ {estatisticas.get('mediana'):,.2f}
-- Percentil 25 (P25): R$ {estatisticas.get('percentil_25'):,.2f}
-- Percentil 75 (P75): R$ {estatisticas.get('percentil_75'):,.2f}
-- Desvio Padrão: R$ {estatisticas.get('desvio_padrao'):,.2f}
-- Métrica Escolhida pelo Usuário: {estatisticas.get('metrica_referencia', 'mediana').upper()}
-- Valor de Referência Adotado: R$ {estatisticas.get('referencia_recomendada'):,.2f}
-- Quantidade requerida da pesquisa: {research_quantity if research_quantity is not None else 'não informada'}
-- Valor total estimado da pesquisa: {f'R$ {estimated_total:,.2f}' if estimated_total is not None else 'não calculado'}
-
-# POLÍTICA DE EVIDÊNCIA AUDITÁVEL
-- Linhas de observações revisionadas: {len(evidence_rows)} (homologadas: {len(homologated_rows)}, estimadas publicadas: {len(estimated_rows)}).
-- Observações parciais permanecem visíveis, mas não integram a amostra primária sem promoção explícita.
-- Valores globais só entram nas estatísticas após transformação auditável para preço unitário; valores convertidos só entram quando admitidos conforme a revisão do referencial.
-- Preserve no texto a diferença entre "Preço coletado" (fonte) e "Preço comparável" (base unitária normalizada); não resuma ambos em um único campo "Valor".
-- Objetivo de pesquisa: {objective}; métrica enfatizada: {estatisticas.get('metrica_referencia', 'mediana')}.
-- Limitação da amostra: {limitation or 'nenhuma'}.
-- Sensibilidade: {json.dumps(sensitivity_analysis or {}, ensure_ascii=False, default=str)}.
-
-# AMOSTRA DOS CANDIDATOS SELECIONADOS
-{chr(10).join(resumo_amostras)}
-
-# OBSERVAÇÕES ADICIONAIS DO USUÁRIO
-{observacoes_usuario or "Nenhuma observação adicional fornecida."}
-
-# TAREFA
-Responda ESTRITAMENTE em formato JSON com as chaves:
-1. "sintese_executiva": texto resumido (2-3 parágrafos) apresentando a pesquisa e a amplitude da amostragem.
-2. "parecer_tecnico_auditavel": descrição factual do cálculo e de suas limitações. Não aprove a pesquisa, ateste exequibilidade ou ofereça garantias jurídicas/orçamentárias. A validação técnica depende de revisão humana.
-3. "boas_praticas_alertas": lista de strings contendo 3 a 5 recomendações práticas ou alertas de risco (ex: variação de preços entre UFs, regimes de execução).
-"""
-
-        try:
-            raw_res = await self._get_maestro_service().llm.ainvoke(contexto_prompt)
-            if hasattr(raw_res, "content"):
-                res_str = str(raw_res.content)
-            else:
-                res_str = str(raw_res)
-
-            clean_str = res_str.strip()
-            if clean_str.startswith("```"):
-                lines = clean_str.splitlines()
-                if lines[0].startswith("```"):
-                    lines = lines[1:]
-                if lines and lines[-1].startswith("```"):
-                    lines = lines[:-1]
-                clean_str = "\n".join(lines).strip()
-
-            parsed = json.loads(clean_str)
-            if not isinstance(parsed, dict):
-                raise ValueError("síntese auxiliar deve ser um objeto JSON")
-
-            executive_summary = parsed.get("sintese_executiva")
-            if not isinstance(executive_summary, str) or not executive_summary.strip():
-                executive_summary = factual["sintese_executiva"]
-
-            alerts = parsed.get("boas_praticas_alertas")
-            if not isinstance(alerts, list) or not all(
-                isinstance(item, str) and item.strip() for item in alerts
-            ):
-                alerts = factual["boas_praticas_alertas"]
-            return {
-                "sintese_executiva": executive_summary,
-                "parecer_tecnico_auditavel": factual["parecer_tecnico_auditavel"],
-                "boas_praticas_alertas": alerts,
-            }
-        except Exception as e:
-            logger.warning(f"Erro ao chamar LLM para parecer do relatório: {e}. Usando texto determinístico fallback.")
-            return factual
-
     @staticmethod
     def _factual_narrative(
         description: str, statistics: Dict[str, Any], limitation: Optional[str],
@@ -469,13 +310,17 @@ Responda ESTRITAMENTE em formato JSON com as chaves:
         value = float(statistics.get("referencia_recomendada") or 0)
         metric = statistics.get("metrica_referencia", "mediana")
         status = limitation or "A meta de coleta é avaliada no quadro de acompanhamento da amostra."
+        calculation = (
+            f"O cálculo unitário da amostra resulta em R$ {value:,.2f} ({metric})."
+            if count else "A amostra ainda não possui observações para cálculo de referência."
+        )
         return {
             "sintese_executiva": (
                 f"Relatório de trabalho para '{description}', com {count} observações na "
                 f"estatística primária. {status}"
             ),
             "parecer_tecnico_auditavel": (
-                f"O cálculo unitário da amostra resulta em R$ {value:,.2f} ({metric}). "
+                f"{calculation} "
                 f"{status} O valor calculado é uma referência de trabalho sujeita à revisão "
                 "técnica das fontes, bases comerciais e limitações registradas. "
                 "A validação da pesquisa e da adequação ao caso cabe ao responsável."
@@ -503,7 +348,7 @@ Responda ESTRITAMENTE em formato JSON com as chaves:
         reference_target_key: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
-        Compila todos os dados, realiza os cálculos determinísticos e obtém a análise do Maestro LLM.
+        Compila os dados e gera a síntese técnica determinística.
         """
         ws = db.query(Workspace).filter_by(id=workspace_id).first()
         if not ws:
@@ -537,30 +382,9 @@ Responda ESTRITAMENTE em formato JSON com as chaves:
                 "Relatório de preços exige uma projeção estatística revisionada e tipada"
             )
 
-        # Everything needed by the remote synthesis is now an in-memory
-        # snapshot. Do not hold an ORM transaction across inference.
+        # The report uses a compiled snapshot; release the read transaction.
         if db.in_transaction():
             db.rollback()
-
-        try:
-            sintese_llm = await self.gerar_sintese_maestro(
-                descricao_necessidade=descricao_necessidade,
-                estatisticas=estatisticas,
-                itens_tabela=dados_compilados["itens_tabela"],
-                evidencias=dados_compilados["evidencias_citacoes"],
-                observacoes_usuario=observacoes_usuario,
-                objective=price_projection.get("objective", objective),
-                objective_threshold=price_projection.get("objective_threshold", objective_threshold),
-                sensitivity_analysis=price_projection.get("sensitivity_analysis"),
-                limitation=price_projection.get("limitation"),
-                research_quantity=price_projection.get("research_quantity"),
-                estimated_total=price_projection.get("estimated_total"),
-            )
-        except Exception as exc:
-            logger.warning("Síntese auxiliar indisponível: %s", exc)
-            sintese_llm = self._factual_narrative(
-                descricao_necessidade, estatisticas, price_projection.get("limitation")
-            )
 
         collection = price_projection.get("collection") or {}
         research_result = (
@@ -569,11 +393,9 @@ Responda ESTRITAMENTE em formato JSON com as chaves:
             else "target_met" if collection.get("target_met")
             else "in_progress"
         )
-        # A caller-supplied auxiliary narrative cannot change the canonical
-        # collection outcome, even when a different synthesis adapter is used.
-        factual = self._factual_narrative(descricao_necessidade, estatisticas, price_projection.get("limitation"))
-        if research_result in {"insufficient_sample", "minimum_with_limitation"}:
-            sintese_llm = factual
+        factual = self._factual_narrative(
+            descricao_necessidade, estatisticas, price_projection.get("limitation")
+        )
 
         relatorio_payload = {
             "workspace_id": workspace_id,
@@ -587,9 +409,9 @@ Responda ESTRITAMENTE em formato JSON com as chaves:
             "research_result": research_result,
             "research_quantity": price_projection.get("research_quantity"),
             "estimated_total": price_projection.get("estimated_total"),
-            "sintese_executiva": sintese_llm["sintese_executiva"],
+            "sintese_executiva": factual["sintese_executiva"],
             "parecer_tecnico_auditavel": factual["parecer_tecnico_auditavel"],
-            "boas_praticas_alertas": sintese_llm["boas_praticas_alertas"],
+            "boas_praticas_alertas": factual["boas_praticas_alertas"],
             "itens_tabela": dados_compilados["itens_tabela"],
             "evidencias_citacoes": dados_compilados["evidencias_citacoes"],
             "observacoes_usuario": observacoes_usuario or "",
@@ -743,7 +565,7 @@ Responda ESTRITAMENTE em formato JSON com as chaves:
 
         # Síntese Executiva & Parecer
         row_idx += 1
-        ws1.cell(row=row_idx, column=1, value="SÍNTESE EXECUTIVA DO MAESTRO LLM").fill = fill_header
+        ws1.cell(row=row_idx, column=1, value="SÍNTESE EXECUTIVA").fill = fill_header
         ws1.cell(row=row_idx, column=1).font = font_header
         ws1.merge_cells(start_row=row_idx, start_column=1, end_row=row_idx, end_column=7)
         row_idx += 1
