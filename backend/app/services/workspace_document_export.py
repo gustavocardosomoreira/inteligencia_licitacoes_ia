@@ -11,6 +11,7 @@ from typing import Any, Literal
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.core.config import DEFAULT_DOWNLOAD_EXPORT_ARTIFACT_TTL_SECONDS
 from app.db.base import _utcnow, as_utc
 from app.db.candidate_decision_models import CandidateDecisionState
 from app.db.workspace_document_export_models import WorkspaceDocumentExport
@@ -27,6 +28,66 @@ TERMINAL_EXPORT_STATUSES = frozenset({
     "failed",
     "expired",
 })
+
+
+def dispatch_pending_export(
+    db: Session,
+    job_id: str,
+    *,
+    enqueue: Callable[[str], Any],
+    claim_seconds: int,
+) -> bool:
+    """Deliver one pending queued job without holding a DB transaction during enqueue."""
+    now = _utcnow()
+    claim_expires_at = now + timedelta(seconds=claim_seconds)
+    claimed = (
+        db.query(WorkspaceDocumentExport)
+        .filter(
+            WorkspaceDocumentExport.id == job_id,
+            WorkspaceDocumentExport.status == "queued",
+            WorkspaceDocumentExport.last_enqueued_at.is_(None),
+            (WorkspaceDocumentExport.lease_expires_at.is_(None))
+            | (WorkspaceDocumentExport.lease_expires_at <= now),
+        )
+        .update(
+            {WorkspaceDocumentExport.lease_expires_at: claim_expires_at},
+            synchronize_session=False,
+        )
+    )
+    db.commit()
+    if claimed != 1:
+        return False
+
+    try:
+        enqueue(job_id)
+    except Exception:
+        db.query(WorkspaceDocumentExport).filter(
+            WorkspaceDocumentExport.id == job_id,
+            WorkspaceDocumentExport.status == "queued",
+            WorkspaceDocumentExport.last_enqueued_at.is_(None),
+            WorkspaceDocumentExport.lease_expires_at == claim_expires_at,
+        ).update(
+            {WorkspaceDocumentExport.lease_expires_at: None},
+            synchronize_session=False,
+        )
+        db.commit()
+        raise
+
+    delivered_at = _utcnow()
+    db.query(WorkspaceDocumentExport).filter(
+        WorkspaceDocumentExport.id == job_id,
+        WorkspaceDocumentExport.status == "queued",
+        WorkspaceDocumentExport.last_enqueued_at.is_(None),
+        WorkspaceDocumentExport.lease_expires_at == claim_expires_at,
+    ).update(
+        {
+            WorkspaceDocumentExport.last_enqueued_at: delivered_at,
+            WorkspaceDocumentExport.lease_expires_at: None,
+        },
+        synchronize_session=False,
+    )
+    db.commit()
+    return True
 
 
 class DocumentExportError(RuntimeError):
@@ -51,17 +112,19 @@ class DocumentExportQueueUnavailable(DocumentExportError):
 
 class WorkspaceDocumentExportService:
     DEFAULT_MAX_CANDIDATES = 50
-    DEFAULT_ARTIFACT_TTL_SECONDS = 15 * 60
+    DEFAULT_ARTIFACT_TTL_SECONDS = DEFAULT_DOWNLOAD_EXPORT_ARTIFACT_TTL_SECONDS
 
     def __init__(
         self,
         *,
         max_candidates: int = DEFAULT_MAX_CANDIDATES,
         artifact_ttl_seconds: int = DEFAULT_ARTIFACT_TTL_SECONDS,
+        dispatch_claim_seconds: int = 3 * 60,
         enqueue: Callable[[str], Any] | None = None,
     ) -> None:
         self._max_candidates = max_candidates
         self._artifact_ttl_seconds = artifact_ttl_seconds
+        self._dispatch_claim_seconds = dispatch_claim_seconds
         self._enqueue = enqueue
 
     @staticmethod
@@ -165,7 +228,6 @@ class WorkspaceDocumentExportService:
             db.query(WorkspaceDocumentExport)
             .filter(
                 WorkspaceDocumentExport.workspace_id == workspace_id,
-                WorkspaceDocumentExport.scope == scope,
                 WorkspaceDocumentExport.candidate_signature == signature,
                 WorkspaceDocumentExport.status.in_(ACTIVE_EXPORT_STATUSES),
             )
@@ -187,6 +249,7 @@ class WorkspaceDocumentExportService:
             file_completed=0,
             bytes_processed=0,
             omitted_count=0,
+            recovery_count=0,
         )
         db.add(job)
         try:
@@ -197,7 +260,6 @@ class WorkspaceDocumentExportService:
                 db.query(WorkspaceDocumentExport)
                 .filter(
                     WorkspaceDocumentExport.workspace_id == workspace_id,
-                    WorkspaceDocumentExport.scope == scope,
                     WorkspaceDocumentExport.candidate_signature == signature,
                     WorkspaceDocumentExport.status.in_(ACTIVE_EXPORT_STATUSES),
                 )
@@ -210,29 +272,28 @@ class WorkspaceDocumentExportService:
         db.refresh(job)
 
         try:
-            self._enqueue_job(job.id)
+            dispatch_pending_export(
+                db,
+                job.id,
+                enqueue=self._enqueue_job,
+                claim_seconds=self._dispatch_claim_seconds,
+            )
         except Exception as exc:
-            failed = db.get(WorkspaceDocumentExport, job.id)
-            if failed is not None:
-                failed.status = "failed"
-                failed.error = "Não foi possível enviar a exportação para o worker."
-                failed.completed_at = _utcnow()
-                db.commit()
             raise DocumentExportQueueUnavailable(
                 "O serviço de exportação está temporariamente indisponível."
             ) from exc
         return job, True
 
     @staticmethod
-    def _expire_if_needed(db: Session, job: WorkspaceDocumentExport) -> None:
-        if (
-            job.status in READY_EXPORT_STATUSES
-            and job.expires_at is not None
-            and as_utc(job.expires_at) <= _utcnow()
-        ):
+    def expire_if_needed(db: Session, job: WorkspaceDocumentExport) -> bool:
+        if job.expires_at is None or as_utc(job.expires_at) > _utcnow():
+            return False
+        if job.status in READY_EXPORT_STATUSES:
             job.status = "expired"
             db.commit()
             db.refresh(job)
+            return True
+        return job.status == "expired"
 
     def get_export(
         self,
@@ -249,7 +310,7 @@ class WorkspaceDocumentExportService:
             .first()
         )
         if job is not None:
-            self._expire_if_needed(db, job)
+            self.expire_if_needed(db, job)
         return job
 
     def mark_ready(

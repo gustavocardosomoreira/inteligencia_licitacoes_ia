@@ -153,7 +153,29 @@ Preservar como ponto de partida os limites já introduzidos por `aadfe88` para e
 
 Esses valores são política operacional configurável, não definição semântica do botão. Se “Baixar analisados” encontrar mais candidatos do que o limite, informar isso explicitamente; não selecionar apenas os primeiros 50.
 
-O TTL atual de 15 minutos pode continuar como default inicial, desde que a UI mostre claramente quando o pacote expirou e permita gerar outro.
+O TTL padrão é de sete dias (604800 segundos), contados a partir da conclusão do pacote. A UI deve mostrar claramente quando o pacote expirou e permitir gerar outro. A manutenção periódica também remove, após o mesmo prazo de carência, resíduos de staging e arquivos ZIP não publicados, preservando a tentativa em execução e os artefatos referenciados pelo job.
+
+## Configuração operacional
+
+Backend web e `download-worker` são processos separados; portanto, os overrides abaixo devem ser configurados no serviço que efetivamente os consome.
+
+No backend web:
+
+- `DOWNLOAD_WORKER_URL`: URL privada do `download-worker` usada para servir o artefato pronto;
+- `DOWNLOAD_WORKER_TOKEN`: token compartilhado para autenticar essa chamada privada;
+- `DOWNLOAD_EXPORT_MAX_CANDIDATES`: limite explícito de candidatos aceitos por exportação.
+
+No `download-worker`:
+
+- `DOWNLOAD_WORKER_TOKEN`: mesmo token esperado pelo endpoint privado de artefatos;
+- `DOWNLOAD_EXPORT_STORAGE_DIR`: diretório/volume próprio para staging e artefatos;
+- `DOWNLOAD_EXPORT_WORKERS`: quantidade de consumers Huey;
+- `DOWNLOAD_EXPORT_MAX_DOCUMENT_BYTES` e `DOWNLOAD_EXPORT_MAX_PACKAGE_BYTES`: limites de bytes efetivos do processamento;
+- `DOWNLOAD_EXPORT_ARTIFACT_TTL_SECONDS`: TTL aplicado quando o job é marcado como pronto;
+- `DOWNLOAD_EXPORT_LEASE_SECONDS`: duração da lease por tentativa, usada pelo fencing e pela recuperação de jobs interrompidos;
+- `DOWNLOAD_EXPORT_CLEANUP_INTERVAL_SECONDS`: intervalo da manutenção periódica que reconcilia jobs e remove artefatos expirados.
+
+O scheduler do Huey deve permanecer habilitado para executar a manutenção periódica; a inicialização do consumer não deve usar `-n`.
 
 ## Contrato HTTP
 
