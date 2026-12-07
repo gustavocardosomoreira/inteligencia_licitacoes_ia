@@ -26,7 +26,7 @@ logger = logging.getLogger(__name__)
 
 
 class WorkspaceDocumentDownloadService:
-    """Materialize candidate documents and package them without owning research policy."""
+    """Materialize one candidate's documents without owning research policy."""
 
     def __init__(
         self,
@@ -150,55 +150,6 @@ class WorkspaceDocumentDownloadService:
                 indent=2,
             ),
         )
-
-    def download_all_files_zip(
-        self,
-        db: Session,
-        workspace_id: str,
-        *,
-        max_candidates: int = 50,
-    ) -> Optional[tuple[bytes, str]]:
-        if self._workspace_core.get_workspace(db, workspace_id) is None:
-            return None
-        candidates = self._workspace_core.get_candidates(
-            db, workspace_id, limit=max_candidates
-        )
-        if not candidates:
-            return None
-
-        buffer = io.BytesIO()
-        downloaded = 0
-        omissions: list[dict] = []
-        with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
-            for index, candidate in enumerate(candidates, start=1):
-                candidate_ncp = candidate.numero_controle_pncp
-                arquivos = self._candidate_files(db, candidate)
-                if not arquivos:
-                    continue
-                safe_pncp = self._safe_name(
-                    candidate_ncp, fallback=str(candidate.id)
-                )
-                added, candidate_omissions = self._add_files(
-                    db,
-                    archive,
-                    numero_controle_pncp=candidate_ncp,
-                    arquivos=arquivos,
-                    folder=f"cand_{index}_{safe_pncp}",
-                )
-                downloaded += added
-                omissions.extend(
-                    {
-                        **item,
-                        "candidate_id": candidate.id,
-                        "numero_controle_pncp": candidate_ncp,
-                    }
-                    for item in candidate_omissions
-                )
-            self._write_omissions(archive, omissions)
-        if downloaded == 0 and not omissions:
-            return None
-        buffer.seek(0)
-        return buffer.getvalue(), f"workspace_{workspace_id[:8]}_arquivos.zip"
 
     def download_candidate_files_zip(
         self,

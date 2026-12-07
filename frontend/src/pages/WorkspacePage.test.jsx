@@ -9,9 +9,12 @@ import { useWorkspaceStore } from '../store/workspaceStore';
 vi.mock('../components/CriteriaPanel', () => ({ CriteriaPanel: () => null }));
 vi.mock('../components/BatchControls', () => ({ BatchControls: () => null }));
 vi.mock('../components/CandidateQueue', () => ({
-  CandidateQueue: ({ toolbarActions, onVisibleCandidateIdsChange }) => (
+  CandidateQueue: ({ toolbarActions, filtersOpen, onToggleFilters, onVisibleCandidateIdsChange }) => (
     <div data-testid="candidate-queue-mock">
       {toolbarActions}Fila
+      <button type="button" aria-label="Abrir filtros" aria-expanded={filtersOpen} onClick={onToggleFilters}>
+        Filtros
+      </button>
       <button
         type="button"
         data-testid="candidate-queue-visible-two"
@@ -61,6 +64,10 @@ describe('Workspace chat layout preference', () => {
     useWorkspaceStore.setState({
       currentWorkspace: { id: 'ws-1', descricao_necessidade: 'Pesquisa', total_candidates: 0 },
       browserView: 'editais', browserRows: [], isLoadingBrowser: false,
+      candidateDecisionStates: { 999: { analysis_lifecycle: 'completed', is_canonical: true } },
+      candidateDecisionStatesStatus: 'ready',
+      candidateDecisionStatesError: null,
+      candidateDecisionStatesWorkspaceId: 'ws-1',
       defaultChatLayout: 'floating',
       threads: [], activeThreadId: 'default', analysisStatus: 'idle',
       analysisProgress: { atual: 0, total: 0 }, checkpointData: null,
@@ -108,9 +115,9 @@ describe('Workspace chat layout preference', () => {
     trigger.focus();
     openWorkspaceActions();
 
-    const first = screen.getByRole('menuitem', { name: 'Mostrar filtros' });
-    const second = screen.getByRole('menuitem', { name: 'Atualizar fila' });
-    const last = screen.getByRole('menuitem', { name: 'Baixar Anexos ZIP' });
+    const first = screen.getByRole('menuitem', { name: 'Recarregar dados do workspace' });
+    const second = screen.getByRole('menuitem', { name: 'Análise profunda' });
+    const last = screen.getByRole('menuitem', { name: 'Baixar analisados (ZIP)' });
     expect(document.activeElement).toBe(first);
 
     fireEvent.keyDown(first, { key: 'ArrowDown' });
@@ -131,8 +138,7 @@ describe('Workspace chat layout preference', () => {
   it('opens and dismisses filters without adding another toolbar row', () => {
     render(<WorkspacePage />);
     const queue = screen.getByTestId('candidate-queue-mock');
-    openWorkspaceActions();
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Mostrar filtros' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Abrir filtros' }));
     const filters = screen.getByRole('region', { name: 'Filtros do Workspace' });
     expect(filters.classList.contains('workspace-filter-popover')).toBe(true);
     expect(screen.getByTestId('candidate-queue-mock')).toBe(queue);
@@ -208,14 +214,85 @@ describe('Workspace chat layout preference', () => {
     expect(screen.queryByRole('button', { name: 'Overlay Drawer' })).toBeNull();
     openWorkspaceActions();
 
-    expect(screen.getByRole('menuitem', { name: 'Mostrar filtros' })).toBeDefined();
-    expect(screen.getByRole('menuitem', { name: 'Atualizar fila' })).toBeDefined();
+    expect(screen.getByRole('menuitem', { name: 'Recarregar dados do workspace' })).toBeDefined();
     expect(screen.getByRole('menuitem', { name: 'Análise profunda' })).toBeDefined();
-    expect(screen.getByRole('menuitem', { name: 'Relatório Art. 23' })).toBeDefined();
+    expect(screen.queryByRole('menuitem', { name: 'Mostrar filtros' })).toBeNull();
+    expect(screen.queryByRole('menuitem', { name: 'Relatório Art. 23' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Abrir filtros' })).toBeDefined();
+    expect(screen.getByRole('button', { name: 'Relatório Art. 23' })).toBeDefined();
     expect(screen.queryByRole('menuitemradio')).toBeNull();
 
     fireEvent.keyDown(document, { key: 'Escape' });
     expect(screen.queryByRole('menu')).toBeNull();
+  });
+
+  it('disables analyzed export with a visible reason when the global decision projection is confirmed empty', () => {
+    useWorkspaceStore.setState({
+      candidateDecisionStates: {},
+      candidateDecisionStatesStatus: 'ready',
+      candidateDecisionStatesWorkspaceId: 'ws-1',
+    });
+    render(<WorkspacePage />);
+    openWorkspaceActions();
+
+    expect(screen.getByRole('menuitem', { name: 'Baixar analisados (ZIP)' }).disabled).toBe(true);
+    expect(screen.getByText('Nenhuma análise concluída.')).toBeDefined();
+  });
+
+  it('uses the global decision projection even when the completed candidate is outside the visible page', () => {
+    useWorkspaceStore.setState({
+      browserRows: [{ candidate_id: 1 }],
+      candidateDecisionStates: {
+        1: { analysis_lifecycle: 'running', is_canonical: true },
+        200: { analysis_lifecycle: 'completed', is_canonical: true },
+      },
+      candidateDecisionStatesStatus: 'ready',
+      candidateDecisionStatesWorkspaceId: 'ws-1',
+    });
+    render(<WorkspacePage />);
+    openWorkspaceActions();
+
+    expect(screen.getByRole('menuitem', { name: 'Baixar analisados (ZIP)' }).disabled).toBe(false);
+  });
+
+  it('keeps a ready selected ZIP accessible without any current visual selection', () => {
+    useWorkspaceStore.setState({
+      documentExportProgress: {
+        analyzed: null,
+        selected: {
+          id: 'job-selected-ready',
+          scope: 'selected',
+          requestedScope: 'selected',
+          status: 'completed',
+          filename: 'selecionados.zip',
+        },
+      },
+      selectedCandidateIds: [],
+    });
+    render(<WorkspacePage />);
+    openWorkspaceActions();
+
+    expect(screen.getByRole('menuitem', { name: 'Baixar novamente ZIP selecionado' })).toBeDefined();
+  });
+
+  it('distinguishes loading and decision-load errors from a confirmed empty projection', () => {
+    useWorkspaceStore.setState({
+      candidateDecisionStates: {},
+      candidateDecisionStatesStatus: 'loading',
+      candidateDecisionStatesWorkspaceId: 'ws-1',
+    });
+    const view = render(<WorkspacePage />);
+    openWorkspaceActions();
+    expect(screen.getByText('Verificando análises concluídas…')).toBeDefined();
+
+    fireEvent.keyDown(document, { key: 'Escape' });
+    act(() => useWorkspaceStore.setState({
+      candidateDecisionStatesStatus: 'error',
+      candidateDecisionStatesError: 'Falha ao carregar decisões.',
+    }));
+    view.rerender(<WorkspacePage />);
+    openWorkspaceActions();
+    expect(screen.getByText('Falha ao carregar decisões.')).toBeDefined();
   });
 });
 

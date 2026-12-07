@@ -200,8 +200,27 @@
   cursor: not-allowed;
 }
 
+.workspace-selection-actions button:not(:disabled) {
+  border-color: #0f766e;
+  background: #0f766e;
+  color: #ffffff;
+  cursor: pointer;
+}
+
+.workspace-selection-actions button:not(:disabled):hover,
+.workspace-selection-actions button:not(:disabled):focus-visible {
+  background: #115e59;
+}
+
 .workspace-selection-unavailable {
   margin-bottom: 0;
+}
+
+.workspace-selection-download-error {
+  margin: 8px 0 0;
+  color: #b91c1c;
+  font-size: 11px;
+  line-height: 1.4;
 }
 
 @media (max-width: 720px) {

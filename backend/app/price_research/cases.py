@@ -1673,7 +1673,7 @@ class PriceResearchCases:
             workspace_id=workspace_id,
             **kwargs,
         )
-        # External inference may have overlapped a different request that
+        # Report generation may have overlapped a different request that
         # superseded the workspace Referential. Never revalidate from an ORM
         # identity-map snapshot captured before that wait.
         if db.in_transaction():
