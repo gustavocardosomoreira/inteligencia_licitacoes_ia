@@ -419,7 +419,7 @@ export function ReportModal() {
             <div className="space-y-3">
               <div>
                 <h4 className="text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">
-                  📝 Síntese Executiva Gerada pelo Maestro LLM
+                  📝 Síntese Executiva
                 </h4>
                 <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-700 leading-relaxed max-h-32 overflow-y-auto">
                   {previewData.sintese_executiva}

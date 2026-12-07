@@ -1,0 +1,27 @@
+FROM python:3.12-slim
+
+ENV OPENBLAS_NUM_THREADS=1 \
+    OMP_NUM_THREADS=1 \
+    NUMEXPR_NUM_THREADS=1 \
+    PYTHONUNBUFFERED=1
+
+# Build from the repository root, like the hydrator, to avoid inheriting
+# the web service's backend/railway.toml and its migration command.
+RUN apt-get update && apt-get install -y --no-install-recommends gosu \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+COPY backend/requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt \
+    && addgroup --system app \
+    && adduser --system --ingroup app app \
+    && mkdir -p /app/storage/downloads /app/data \
+    && chown -R app:app /app/storage /app/data
+
+COPY --chown=app:app backend/app ./app
+COPY backend/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
+RUN chmod 755 /usr/local/bin/docker-entrypoint.sh
+
+EXPOSE 8080
+ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]
+CMD ["python", "-m", "app.workers.document_export_entrypoint"]
