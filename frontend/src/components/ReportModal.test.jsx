@@ -103,6 +103,24 @@ describe('ReportModal confirmed research targets', () => {
     expect(requests.some(request => request.body.candidate_ids?.length === 0)).toBe(false);
   });
 
+  it('preserves manual sample exclusions when the workspace refreshes its candidate list', async () => {
+    useWorkspaceStore.setState({ candidates: Array.from({ length: 5 }, (_, i) => ({
+      id: i + 1, title: `Fonte ${i + 1}`, user_disposition: 'neutral',
+    })) });
+    const view = render(<ReportModal />);
+    await waitFor(() => expect(view.getByRole('button', { name: /PDF/ }).disabled).toBe(false));
+    fireEvent.click(view.getAllByRole('checkbox')[4]);
+    await waitFor(() => expect(requests.at(-1).body.candidate_ids).toEqual([1, 2, 3, 4]));
+    await act(async () => useWorkspaceStore.setState({
+      candidates: useWorkspaceStore.getState().candidates.map(candidate => ({ ...candidate })),
+    }));
+    expect(view.getAllByRole('checkbox')[4].checked).toBe(false);
+    await waitFor(() => expect(view.getByRole('button', { name: /PDF/ }).disabled).toBe(false));
+    fireEvent.click(view.getByRole('button', { name: /PDF/ }));
+    await waitFor(() => expect(requests.at(-1).url).toMatch(/relatorio\/export$/));
+    expect(requests.at(-1).body.candidate_ids).toEqual([1, 2, 3, 4]);
+  });
+
   it('shows an unavailable state instead of zero-valued statistics when there is no admitted price evidence', async () => {
     respondPreview = async body => jsonResponse({
       ...preview(targets[0], 0),
@@ -127,6 +145,9 @@ describe('ReportModal confirmed research targets', () => {
     await view.findByText('Relatório Art. 23 indisponível');
     expect(view.queryByText('Amostras Válidas')).toBeNull();
     expect(view.queryByText('Síntese: Manutenção dos elevadores')).toBeNull();
+    expect(view.queryByText('Amostra insuficiente')).toBeNull();
+    expect(view.queryByText('Preço de Referência Escolhido:')).toBeNull();
+    expect(view.queryByText(/Observações \/ Notas Adicionais/)).toBeNull();
     expect(view.getByRole('button', { name: /JSON/ }).disabled).toBe(true);
     expect(view.getByRole('button', { name: /PDF/ }).disabled).toBe(true);
     expect(view.getByRole('button', { name: /Baixar Excel/ }).disabled).toBe(true);
