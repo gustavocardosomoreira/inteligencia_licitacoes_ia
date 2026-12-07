@@ -16,7 +16,7 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
 
-from google.antigravity import Agent, CapabilitiesConfig
+from google.antigravity import Agent, CapabilitiesConfig, LocalOpenAIAgentConfig
 from google.antigravity import types as agy_types
 from google.antigravity.hooks import hooks as agy_hooks
 
@@ -29,7 +29,7 @@ from app.llm.router import (
     provider_to_router_config,
 )
 from app.llm.router_bridge import RouterLLMBridge
-from app.services.maestro_agent import PersistentLocalOpenAIAgentConfig
+from app.services.agy_provider_probe_dependency import get_agy_provider_probe_service
 
 
 logger = logging.getLogger(__name__)
@@ -483,7 +483,7 @@ class AGYProviderProbeHarness:
                     harness_base_url = getattr(bridge, "harness_base_url", None)
                     if not harness_base_url:
                         harness_base_url = bridge.base_url.removesuffix("/v1")
-                    config = PersistentLocalOpenAIAgentConfig(
+                    config = LocalOpenAIAgentConfig(
                         model=bridge.model,
                         base_url=harness_base_url,
                         system_instructions=system_prompt,
@@ -626,7 +626,3 @@ class AGYProviderProbeService:
             "tokens": token_totals or None,
             "rounds": results,
         }
-
-
-def get_agy_provider_probe_service() -> AGYProviderProbeService:
-    return AGYProviderProbeService()

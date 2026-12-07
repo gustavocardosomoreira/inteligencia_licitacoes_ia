@@ -21,7 +21,7 @@ from sqlalchemy import create_engine, event, text
 from sqlalchemy.orm import sessionmaker
 
 from app.db.models import Base
-from app.db.workspace_models import Workspace
+from app.db.workspace_models import Workspace, WorkspaceConversation
 from app.domain.agent_contract import AgentEvent, AgentEventType, AgentInputContext
 from app.llm.router_bridge import RouterLLMBridge
 from app.services import maestro_agent as maestro_agent_module
@@ -38,6 +38,7 @@ from app.services.turn_activity import project_agent_event, public_agent_event_p
 from app.services.turn_control import TurnControl
 from google.antigravity import types as agy_types
 from google.antigravity.conversation.conversation import Conversation as AgyConversation
+from tests.maestro_hook_support import dispatch_native_tool_completion
 
 
 def test_startup_storage_validation_requires_a_writable_absolute_root(tmp_path, monkeypatch):
@@ -187,7 +188,10 @@ class _SystemErrorThenHangConversation:
                 trajectory_id="main",
                 step_index=1,
             )
-            await asyncio.Event().wait()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                self.agent.receiver_closed.set()
             return
 
         yield SimpleNamespace(
@@ -210,6 +214,7 @@ class _SystemErrorThenHangAgent:
         self.conversation_id = config.conversation_id or "h" * 32
         self.conversation = _SystemErrorThenHangConversation(self)
         self.responses = []
+        self.receiver_closed = asyncio.Event()
         self.instances.append(self)
 
     async def __aenter__(self):
@@ -220,6 +225,8 @@ class _SystemErrorThenHangAgent:
 
     async def chat(self, _prompt):
         self.chat_calls += 1
+        if not isinstance(_prompt, str) or not _prompt.strip():
+            raise ValueError("chat requires a nonempty prompt")
         response = _HarnessResponse()
         self.responses.append(response)
         return response
@@ -248,9 +255,11 @@ class _SystemErrorThenCancellationResistantConversation:
                 await asyncio.Event().wait()
             except asyncio.CancelledError:
                 # asyncio.wait_for waits for this cancellation path to settle,
-                # which can postpone recovery well past the liveness deadline.
-                await asyncio.sleep(0.25)
+                # which can postpone terminal failure past the liveness deadline.
+                await self.agent.allow_receiver_close.wait()
                 return
+            finally:
+                self.agent.receiver_closed.set()
 
         yield SimpleNamespace(
             type="TEXT_RESPONSE",
@@ -270,13 +279,7 @@ class _SystemErrorThenCancellationResistantAgent(_SystemErrorThenHangAgent):
         super().__init__(config)
         self.conversation = _SystemErrorThenCancellationResistantConversation(self)
         self.system_error_at = None
-        self.recovery_chat_at = None
-
-    async def chat(self, prompt):
-        response = await super().chat(prompt)
-        if self.chat_calls == 2:
-            self.recovery_chat_at = asyncio.get_running_loop().time()
-        return response
+        self.allow_receiver_close = asyncio.Event()
 
 
 class _EmptyHitlSystemErrorConversation:
@@ -339,6 +342,8 @@ class _EmptyHitlSystemErrorAgent:
         return None
 
     async def chat(self, _prompt):
+        if not isinstance(_prompt, str) or not _prompt.strip():
+            raise ValueError("chat requires a nonempty prompt")
         self.chat_calls += 1
         self.chat_at = asyncio.get_running_loop().time()
         response = _HarnessResponse()
@@ -482,6 +487,8 @@ class _RepeatedSystemErrorAgent:
 
     async def chat(self, _prompt):
         self.chat_calls += 1
+        if not isinstance(_prompt, str) or not _prompt.strip():
+            raise ValueError("chat requires a nonempty prompt")
         response = _HarnessResponse()
         self.responses.append(response)
         return response
@@ -512,6 +519,8 @@ class _PostHitlGenericSystemErrorConversation:
     async def receive_steps(self):
         if not self.agent.is_resumed:
             self.agent.system_error_at = asyncio.get_running_loop().time()
+            if self.agent.cancel_before_error is not None:
+                await self.agent.cancel_before_error()
             yield SimpleNamespace(
                 type="SYSTEM_MESSAGE",
                 status="ERROR",
@@ -550,6 +559,7 @@ class _PostHitlGenericSystemErrorAgent:
         self.system_error_at = None
         self.chat_at = None
         self.chat_prompt = None
+        self.cancel_before_error = None
         self.instances.append(self)
 
     async def __aenter__(self):
@@ -559,6 +569,8 @@ class _PostHitlGenericSystemErrorAgent:
         return None
 
     async def chat(self, prompt):
+        if not isinstance(prompt, str) or not prompt.strip():
+            raise ValueError("chat requires a nonempty prompt")
         self.chat_at = asyncio.get_running_loop().time()
         self.chat_prompt = prompt
         response = _HarnessResponse()
@@ -709,7 +721,7 @@ async def test_packaged_harness_contract_inference_continuation_compaction_child
 
 
 @pytest.mark.asyncio
-async def test_runtime_recovers_when_system_http0_error_never_reaches_terminal_idle(
+async def test_runtime_fails_when_system_http0_error_never_reaches_terminal_idle(
     tmp_path, monkeypatch
 ):
     monkeypatch.setattr(
@@ -741,17 +753,20 @@ async def test_runtime_recovers_when_system_http0_error_never_reaches_terminal_i
         _collect(runtime.stream_run(context, turn_control=control)), timeout=1
     )
 
+    assert len(_SystemErrorThenHangAgent.instances) == 1
     agent = _SystemErrorThenHangAgent.instances[-1]
-    assert agent.chat_calls == 2
+    assert agent.chat_calls == 1
     assert agent.responses[0].cancel.await_count == 1
+    await asyncio.wait_for(agent.receiver_closed.wait(), timeout=0.2)
     assert any(
-        event.event_type is AgentEventType.MESSAGE
-        and event.payload.get("text") == "REPLAY OK"
+        event.event_type is AgentEventType.ERROR
+        and "falhou após um erro do modelo" in event.payload.get("mensagem", "")
         for event in events
     )
     assert not any(
-        event.event_type is AgentEventType.ERROR
-        and "invalid output" in event.payload.get("mensagem", "").lower()
+        event.event_type is AgentEventType.PIPELINE_STEP
+        and event.payload.get("step") == "agent_run"
+        and event.payload.get("status") == "completed"
         for event in events
     )
 
@@ -785,20 +800,104 @@ async def test_runtime_http0_watchdog_does_not_wait_for_cancellation_resistant_s
         metadata={"system_prompt": "Finalize com REPLAY OK."},
     )
 
-    events = await asyncio.wait_for(
-        _collect(runtime.stream_run(context, turn_control=control)), timeout=1
+    try:
+        events = await asyncio.wait_for(
+            _collect(runtime.stream_run(context, turn_control=control)), timeout=1
+        )
+        agent = _SystemErrorThenCancellationResistantAgent.instances[-1]
+        assert agent.chat_calls == 1
+        assert agent.responses[0].cancel.await_count == 1
+        assert not agent.receiver_closed.is_set()
+        assert any(event.event_type is AgentEventType.ERROR for event in events)
+        assert not any(
+            event.event_type is AgentEventType.PIPELINE_STEP
+            and event.payload.get("step") == "agent_run"
+            and event.payload.get("status") == "completed"
+            for event in events
+        )
+    finally:
+        agent = _SystemErrorThenCancellationResistantAgent.instances[-1]
+        agent.allow_receiver_close.set()
+        await asyncio.wait_for(agent.receiver_closed.wait(), timeout=0.5)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error_text,recovered", [
+    ("Model produced invalid output. (transient transport error)", True),
+    ("Model output error: model output must contain either output text or tool calls, these cannot both be empty", True),
+    ("Model produced invalid output.", False),
+    ("AuthenticationError: invalid credential", False),
+    ("Model output error: model output must contain either output text or tool calls, these cannot both be empty", False),
+])
+async def test_runtime_observes_native_http0_recovery_or_terminal_failure(
+    tmp_path, monkeypatch, error_text, recovered
+):
+    monkeypatch.setattr(
+        "app.services.maestro_agent.settings.AGY_STORAGE_DIR", str(tmp_path / "agy")
+    )
+    monkeypatch.setattr("app.services.maestro_agent.settings.DATABASE_URL", "sqlite://")
+    monkeypatch.setattr(
+        "app.services.maestro_agent.SYSTEM_ERROR_LIVENESS_TIMEOUT_SECONDS", 0.2
     )
 
-    agent = _SystemErrorThenCancellationResistantAgent.instances[-1]
-    assert agent.chat_calls == 2
-    assert agent.system_error_at is not None
-    assert agent.recovery_chat_at is not None
-    assert agent.recovery_chat_at - agent.system_error_at < 0.2
-    assert any(
-        event.event_type is AgentEventType.MESSAGE
-        and event.payload.get("text") == "REPLAY OK"
-        for event in events
+    class Conversation:
+        async def receive_steps(self):
+            # A completed earlier message must not hide a later residual error.
+            yield SimpleNamespace(
+                type="TEXT_RESPONSE", status="DONE", source="MODEL",
+                target="TARGET_USER", trajectory_id="main", step_index=0,
+                content_delta="Trabalho anterior.",
+            )
+            yield SimpleNamespace(
+                type="SYSTEM_MESSAGE", status="ERROR", source="SYSTEM",
+                http_code=0, error=error_text, trajectory_id="main", step_index=1,
+            )
+            if recovered:
+                yield SimpleNamespace(
+                    type="TEXT_RESPONSE", status="DONE", source="MODEL",
+                    target="TARGET_USER", trajectory_id="main", step_index=2,
+                    content_delta="Resposta recuperada.",
+                )
+
+    class Agent(_SystemErrorThenHangAgent):
+        instances = []
+
+        def __init__(self, config):
+            super().__init__(config)
+            self.conversation = Conversation()
+
+    control = TurnControl("harness-native-recovery", "turn-native-recovery")
+    context = AgentInputContext(
+        workspace_id="harness-native-recovery",
+        workspace_type="pesquisa_precos",
+        descricao_necessidade="objeto",
+        criterios={},
+        maestro_instructions="",
+        user_message="Responda.",
+        metadata={"system_prompt": "Responda."},
     )
+    events = await asyncio.wait_for(
+        _collect(WorkspaceAgentRuntime(_ContractRouter(), agent_factory=Agent).stream_run(
+            context, turn_control=control
+        )), timeout=1
+    )
+    assert len(Agent.instances) == 1
+    agent = Agent.instances[0]
+    assert agent.chat_calls == 1
+    assert agent.responses[0].cancel.await_count == 0
+    messages = [
+        event.payload.get("text") for event in events
+        if event.event_type is AgentEventType.MESSAGE
+    ]
+    assert "Trabalho anterior." in messages
+    assert ("Resposta recuperada." in messages) is recovered
+    assert any(event.event_type is AgentEventType.ERROR for event in events) is not recovered
+    assert any(
+        event.event_type is AgentEventType.PIPELINE_STEP
+        and event.payload.get("step") == "agent_run"
+        and event.payload.get("status") == "completed"
+        for event in events
+    ) is recovered
 
 
 @pytest.mark.asyncio
@@ -892,7 +991,7 @@ async def test_invalid_hitl_signature_system_error_recovers_immediately_without_
 
 
 @pytest.mark.asyncio
-async def test_runtime_recovers_when_system_http0_errors_repeat_without_progress(
+async def test_runtime_fails_when_system_http0_errors_repeat_without_progress(
     tmp_path, monkeypatch
 ):
     monkeypatch.setattr(
@@ -924,18 +1023,21 @@ async def test_runtime_recovers_when_system_http0_errors_repeat_without_progress
         _collect(runtime.stream_run(context, turn_control=control)), timeout=0.5
     )
 
+    assert len(_RepeatedSystemErrorAgent.instances) == 1
     agent = _RepeatedSystemErrorAgent.instances[-1]
-    assert agent.chat_calls == 2
+    assert agent.chat_calls == 1
     assert agent.responses[0].cancel.await_count == 1
-    assert any(
-        event.event_type is AgentEventType.MESSAGE
-        and event.payload.get("text") == "REPLAY OK"
+    assert any(event.event_type is AgentEventType.ERROR for event in events)
+    assert not any(
+        event.event_type is AgentEventType.PIPELINE_STEP
+        and event.payload.get("step") == "agent_run"
+        and event.payload.get("status") == "completed"
         for event in events
     )
 
 
 @pytest.mark.asyncio
-async def test_empty_model_output_system_error_recovers_immediately_without_generic_watchdog(
+async def test_empty_model_output_system_error_fails_without_resending(
     tmp_path, monkeypatch
 ):
     monkeypatch.setattr(
@@ -944,7 +1046,7 @@ async def test_empty_model_output_system_error_recovers_immediately_without_gene
     monkeypatch.setattr("app.services.maestro_agent.settings.DATABASE_URL", "sqlite://")
     monkeypatch.setattr(
         "app.services.maestro_agent.SYSTEM_ERROR_LIVENESS_TIMEOUT_SECONDS",
-        10.0,
+        0.05,
         raising=False,
     )
     _EmptyModelOutputSystemErrorAgent.instances = []
@@ -967,21 +1069,27 @@ async def test_empty_model_output_system_error_recovers_immediately_without_gene
         _collect(runtime.stream_run(context, turn_control=control)), timeout=0.5
     )
 
+    assert len(_EmptyModelOutputSystemErrorAgent.instances) == 1
     agent = _EmptyModelOutputSystemErrorAgent.instances[-1]
-    assert agent.system_error_at is not None
-    assert agent.chat_at is not None
-    assert agent.chat_at - agent.system_error_at < 0.2
-    assert agent.chat_calls == 2
+    assert agent.chat_calls == 1
+    assert agent.responses[0].cancel.await_count == 1
     assert any(
-        event.event_type is AgentEventType.MESSAGE
-        and event.payload.get("text") == "REPLAY OK"
+        event.event_type is AgentEventType.ERROR
+        and "falhou após um erro do modelo" in event.payload.get("mensagem", "")
+        for event in events
+    )
+    assert not any(
+        event.event_type is AgentEventType.PIPELINE_STEP
+        and event.payload.get("step") == "agent_run"
+        and event.payload.get("status") == "completed"
         for event in events
     )
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("cancel_before_replay", [False, True])
 async def test_generic_system_http0_after_accepted_hitl_recovers_immediately_with_replay_context(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, cancel_before_replay
 ):
     monkeypatch.setattr(
         "app.services.maestro_agent.settings.AGY_STORAGE_DIR", str(tmp_path / "agy")
@@ -993,11 +1101,15 @@ async def test_generic_system_http0_after_accepted_hitl_recovers_immediately_wit
         raising=False,
     )
     _PostHitlGenericSystemErrorAgent.instances = []
-    runtime = WorkspaceAgentRuntime(
-        _ContractRouter(),
-        agent_factory=_PostHitlGenericSystemErrorAgent,
-    )
     control = TurnControl("harness-post-hitl-http0", "turn-post-hitl-http0")
+
+    def make_agent(config):
+        agent = _PostHitlGenericSystemErrorAgent(config)
+        if cancel_before_replay:
+            agent.cancel_before_error = control.cancel
+        return agent
+
+    runtime = WorkspaceAgentRuntime(_ContractRouter(), agent_factory=make_agent)
 
     interaction = agy_types.AskQuestionInteractionSpec(
         questions=[
@@ -1015,7 +1127,7 @@ async def test_generic_system_http0_after_accepted_hitl_recovers_immediately_wit
     event_kind, _ = await asyncio.wait_for(control.next_event(), timeout=0.2)
     assert event_kind == "event"
     assert await control.answer(
-        pending["checkpoint_id"], selected_option_ids=["safe"]
+        pending["checkpoint_id"], selected_option_ids=["safe"], freeform_response="Com revisão"
     ) is True
     await asyncio.wait_for(interaction_task, timeout=0.2)
 
@@ -1033,15 +1145,34 @@ async def test_generic_system_http0_after_accepted_hitl_recovers_immediately_wit
         _collect(runtime.stream_run(context, turn_control=control)), timeout=0.5
     )
 
+    if cancel_before_replay:
+        assert len(_PostHitlGenericSystemErrorAgent.instances) == 1
+        first = _PostHitlGenericSystemErrorAgent.instances[0]
+        assert len(first.responses) == 1
+        assert any(
+            event.event_type is AgentEventType.PIPELINE_STEP
+            and event.payload.get("step") == "turn"
+            and event.payload.get("status") == "stopped"
+            for event in events
+        )
+        assert not any(event.event_type is AgentEventType.CHECKPOINT for event in events)
+        return
+
     assert len(_PostHitlGenericSystemErrorAgent.instances) == 2
     first, resumed = _PostHitlGenericSystemErrorAgent.instances
     assert first.system_error_at is not None
     assert resumed.is_resumed is True
+    assert resumed.config.conversation_id == first.conversation_id
+    assert resumed.conversation_id == first.conversation_id
     assert resumed.chat_at is not None
     assert resumed.chat_at - first.system_error_at < 0.2
     assert resumed.chat_prompt is not None
-    assert "Qual prioridade?" in resumed.chat_prompt
-    assert '"Precisão"' in resumed.chat_prompt
+    assert '"question": "Qual prioridade?"' in resumed.chat_prompt
+    assert '"options": ["Rapidez", "Precisão"]' in resumed.chat_prompt
+    assert '"is_multi_select": false' in resumed.chat_prompt
+    assert '"selected_options": ["Precisão"]' in resumed.chat_prompt
+    assert '"freeform_response": "Com revisão"' in resumed.chat_prompt
+    assert not any(event.event_type is AgentEventType.CHECKPOINT for event in events)
     assert any(
         event.event_type is AgentEventType.MESSAGE
         and event.payload.get("text") == "REPLAY OK"
@@ -1362,7 +1493,7 @@ class _PrematureIdenticalReplayTerminalRouter(_RetryingChoiceCheckpointRouter):
             yield {
                 "choices": [
                     {
-                        "delta": {"role": "assistant", "content": "A2: Rapidez"},
+                        "delta": {"role": "assistant", "content": "Escolha registrada."},
                         "finish_reason": "stop",
                     }
                 ]
@@ -1462,161 +1593,6 @@ class _MultiStageChoiceCheckpointRouter:
         }
 
 
-class _PrematurePostHitlTerminalRouter(_MultiStageChoiceCheckpointRouter):
-    """Provider double for Railway ending immediately after the first HITL answer."""
-
-    async def astream_raw(self, messages, **_kwargs):
-        self.calls.append(messages)
-        call_number = len(self.calls)
-        if call_number == 1:
-            yield self._tool_chunk(
-                "ask_question",
-                "call-premature-question-a",
-                {
-                    "questions": [
-                        {
-                            "question": "Qual prioridade?",
-                            "options": ["Rapidez", "Precisão"],
-                            "is_multi_select": False,
-                        }
-                    ]
-                },
-            )
-            return
-        if call_number == 2:
-            yield {
-                "choices": [
-                    {
-                        "delta": {"role": "assistant", "content": "A2: Curto"},
-                        "finish_reason": "stop",
-                    }
-                ]
-            }
-            return
-        if call_number == 3:
-            yield self._tool_chunk(
-                "ferramenta_simples",
-                "call-premature-simple-tool",
-                {"value": "A"},
-            )
-            return
-        if call_number == 4:
-            yield self._tool_chunk(
-                "ask_question",
-                "call-premature-question-b",
-                {
-                    "questions": [
-                        {
-                            "question": "Qual formato?",
-                            "options": ["Curto", "Detalhado"],
-                            "is_multi_select": False,
-                        }
-                    ]
-                },
-            )
-            return
-        yield {
-            "choices": [
-                {
-                    "delta": {"role": "assistant", "content": "FLUXO CONCLUÍDO"},
-                    "finish_reason": "stop",
-                }
-            ]
-        }
-
-
-class _ContextDependentPrematurePostHitlRouter(_PrematurePostHitlTerminalRouter):
-    """Railway double that only progresses when recovery restates live turn state."""
-
-    async def astream_raw(self, messages, **_kwargs):
-        next_call = len(self.calls) + 1
-        if next_call == 3:
-            message_text = "\n".join(
-                str(getattr(message, "content", "")) for message in messages
-            )
-            if (
-                "Original user request:" not in message_text
-                or "Latest accepted HITL state:" not in message_text
-                or "Qual prioridade?" not in message_text
-                or "Rapidez" not in message_text
-            ):
-                self.calls.append(messages)
-                yield {
-                    "choices": [
-                        {
-                            "delta": {"role": "assistant", "content": "A1: Rapidez"},
-                            "finish_reason": "stop",
-                        }
-                    ]
-                }
-                return
-        async for chunk in super().astream_raw(messages, **_kwargs):
-            yield chunk
-
-
-class _RepeatedPostToolPrematureTerminalRouter(_MultiStageChoiceCheckpointRouter):
-    """Railway double that needs more explicit continuations after real tool progress."""
-
-    async def astream_raw(self, messages, **_kwargs):
-        self.calls.append(messages)
-        call_number = len(self.calls)
-        if call_number == 1:
-            yield self._tool_chunk(
-                "ask_question",
-                "call-repeated-question-a",
-                {
-                    "questions": [
-                        {
-                            "question": "Qual prioridade?",
-                            "options": ["Rapidez", "Precisão"],
-                            "is_multi_select": False,
-                        }
-                    ]
-                },
-            )
-            return
-        if call_number == 2:
-            yield self._tool_chunk(
-                "ferramenta_simples",
-                "call-repeated-simple-tool",
-                {"value": "A"},
-            )
-            return
-        if 3 <= call_number <= 6:
-            yield {
-                "choices": [
-                    {
-                        "delta": {"role": "assistant", "content": "A2: Curto"},
-                        "finish_reason": "stop",
-                    }
-                ]
-            }
-            return
-        if call_number == 7:
-            yield self._tool_chunk(
-                "ask_question",
-                "call-repeated-question-b",
-                {
-                    "questions": [
-                        {
-                            "question": "Qual formato?",
-                            "options": ["Curto", "Detalhado"],
-                            "is_multi_select": False,
-                        }
-                    ]
-                },
-            )
-            return
-        yield {
-            "choices": [
-                {
-                    "delta": {"role": "assistant", "content": "FLUXO CONCLUÍDO"},
-                    "finish_reason": "stop",
-                }
-            ]
-        }
-
-
 class _DuplicateLocalToolAttemptRouter:
     """Provider double that always attempts the same local tool twice."""
 
@@ -1696,6 +1672,80 @@ class _PriceResearchTerminalSynthesisRouter:
                     }
                 ]
             }
+            return
+        yield {
+            "choices": [
+                {
+                    "delta": {
+                        "role": "assistant",
+                        "content": "PESQUISA DE PREÇOS CONCLUÍDA",
+                    },
+                    "finish_reason": "stop",
+                }
+            ]
+        }
+
+
+class _PriceResearchTerminalBoundaryRouter:
+    """Provider resumes evidence work after an incomplete terminal attempt."""
+
+    def __init__(self):
+        self.calls = []
+
+    @staticmethod
+    def _tool_chunk(call_id, tool_name):
+        return {
+            "choices": [
+                {
+                    "delta": {
+                        "role": "assistant",
+                        "tool_calls": [
+                            {
+                                "index": 0,
+                                "id": call_id,
+                                "type": "function",
+                                "function": {
+                                    "name": tool_name,
+                                    "arguments": "{}",
+                                },
+                            }
+                        ],
+                    },
+                    "finish_reason": "tool_calls",
+                }
+            ]
+        }
+
+    async def astream_raw(self, messages, **_kwargs):
+        self.calls.append(messages)
+        call_number = len(self.calls)
+        if call_number == 1:
+            yield {
+                "choices": [
+                    {
+                        "delta": {
+                            "role": "assistant",
+                            "content": "Tentando encerrar antes da síntese canônica.",
+                        },
+                        "finish_reason": "stop",
+                    }
+                ]
+            }
+            return
+        if call_number == 2:
+            yield self._tool_chunk(
+                "call-reopen-price-state",
+                "consultar_pesquisa_precos",
+            )
+            return
+        if call_number == 3:
+            yield self._tool_chunk("call-resumed-document", "ler_documento")
+            return
+        if call_number == 4:
+            yield self._tool_chunk(
+                "call-terminal-price-synthesis",
+                "registrar_sintese_pesquisa_precos",
+            )
             return
         yield {
             "choices": [
@@ -2317,7 +2367,7 @@ async def test_real_agy_choice_recovers_when_replay_faults_end_in_empty_model_ou
 
 
 @pytest.mark.asyncio
-async def test_real_agy_continues_until_explicit_identical_hitl_replay_occurs(
+async def test_real_agy_does_not_force_voluntary_hitl_replay_after_normal_stop(
     tmp_path, monkeypatch
 ):
     monkeypatch.setattr(
@@ -2352,14 +2402,19 @@ async def test_real_agy_continues_until_explicit_identical_hitl_replay_occurs(
 
     await asyncio.wait_for(run_turn(), timeout=15)
 
-    assert control.interaction_call_count("Qual prioridade?") == 2
-    public_messages = [
-        event.payload.get("text")
+    assert len(router.calls) == 2
+    assert len([event for event in events if event.event_type is AgentEventType.CHECKPOINT]) == 1
+    assert control.latest_answered_interaction()["question"] == "Qual prioridade?"
+    assert any(
+        event.event_type is AgentEventType.MESSAGE
+        and event.payload.get("text") == "Escolha registrada."
         for event in events
-        if event.event_type is AgentEventType.MESSAGE
-    ]
-    assert "REPLAY OK" in public_messages
-    assert "A2: Rapidez" not in public_messages
+    )
+    assert any(
+        event.event_type is AgentEventType.PIPELINE_STEP
+        and event.payload == {"step": "agent_run", "status": "completed"}
+        for event in events
+    )
 
 
 @pytest.mark.asyncio
@@ -2426,82 +2481,6 @@ async def test_real_agy_choice_can_continue_through_tool_and_different_checkpoin
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "router_cls",
-    [
-        _PrematurePostHitlTerminalRouter,
-        _ContextDependentPrematurePostHitlRouter,
-        _RepeatedPostToolPrematureTerminalRouter,
-    ],
-)
-async def test_real_agy_recovers_premature_terminal_until_explicit_same_turn_steps_finish(
-    tmp_path, monkeypatch, router_cls
-):
-    monkeypatch.setattr(
-        "app.services.maestro_agent.settings.AGY_STORAGE_DIR", str(tmp_path / "agy")
-    )
-    monkeypatch.setattr("app.services.maestro_agent.settings.DATABASE_URL", "sqlite://")
-    router = router_cls()
-    runtime = WorkspaceAgentRuntime(router)
-    control = TurnControl("harness-hitl-premature", "turn-hitl-premature")
-    tool_calls = []
-
-    def ferramenta_simples(value: str) -> dict:
-        tool_calls.append(value)
-        return {"ok": True, "value": value}
-
-    context = AgentInputContext(
-        workspace_id="harness-hitl-premature",
-        workspace_type="pesquisa_precos",
-        descricao_necessidade="objeto",
-        criterios={},
-        maestro_instructions="",
-        user_message=(
-            'No MESMO TURNO: use a interface HITL para perguntar "Qual prioridade?" '
-            'com as opções "Rapidez" e "Precisão"; depois chame ferramenta_simples '
-            'exatamente uma vez; depois pergunte via HITL "Qual formato?" com as opções '
-            '"Curto" e "Detalhado"; depois responda somente FLUXO CONCLUÍDO.'
-        ),
-        tools=[ferramenta_simples],
-        metadata={"system_prompt": "Execute toda a sequência no mesmo turno."},
-    )
-    events = []
-
-    async def run_turn():
-        async for event in runtime.stream_run(context, turn_control=control):
-            events.append(event)
-            if event.event_type is not AgentEventType.CHECKPOINT:
-                continue
-            selected = "1" if event.payload["pergunta"] == "Qual prioridade?" else "2"
-            assert await control.answer(
-                event.payload["checkpoint_id"], selected_option_ids=[selected]
-            ) is True
-
-    await asyncio.wait_for(run_turn(), timeout=15)
-
-    checkpoints = [
-        event.payload["pergunta"]
-        for event in events
-        if event.event_type is AgentEventType.CHECKPOINT
-    ]
-    assert checkpoints == ["Qual prioridade?", "Qual formato?"]
-    assert control.answered_interaction_questions() == ["Qual prioridade?", "Qual formato?"]
-    assert tool_calls == ["A"]
-    messages = [
-        event.payload.get("text")
-        for event in events
-        if event.event_type is AgentEventType.MESSAGE
-    ]
-    assert "A2: Curto" not in messages
-    assert set(messages) == {"FLUXO CONCLUÍDO"}
-    assert len({
-        event.payload.get("step_id")
-        for event in events
-        if event.event_type is AgentEventType.MESSAGE
-    }) == 1
-
-
-@pytest.mark.asyncio
 async def test_real_agy_does_not_treat_user_prompt_as_terminal_price_research_response(
     tmp_path, monkeypatch
 ):
@@ -2509,7 +2488,7 @@ async def test_real_agy_does_not_treat_user_prompt_as_terminal_price_research_re
         "app.services.maestro_agent.settings.AGY_STORAGE_DIR", str(tmp_path / "agy")
     )
     monkeypatch.setattr("app.services.maestro_agent.settings.DATABASE_URL", "sqlite://")
-    monkeypatch.setattr("app.services.maestro_agent.EXPLICIT_TURN_CONTINUATION_LIMIT", 1)
+    monkeypatch.setattr("app.services.maestro_agent.SYNTHESIS_CONTINUATION_LIMIT", 1)
     router = _PriceResearchTerminalSynthesisRouter()
     runtime = WorkspaceAgentRuntime(router)
     syntheses = []
@@ -2526,6 +2505,9 @@ async def test_real_agy_does_not_treat_user_prompt_as_terminal_price_research_re
     def registrar_sintese_pesquisa_precos() -> dict:
         """Persist the terminal synthesis required by price research."""
         syntheses.append("done")
+        context.metadata["investigation_synthesis_record"] = {
+            "checkpoint_id": "saved-checkpoint", "finding_ids": [],
+        }
         return {"canonical_finding_ids": []}
 
     context = AgentInputContext(
@@ -2633,6 +2615,22 @@ async def test_real_agy_explicit_terminal_continuation_does_not_cancel_completed
 
     router = PrematureTerminalRouter()
     runtime = WorkspaceAgentRuntime(router)
+    chats = []
+    receivers = []
+    original_chat = maestro_agent_module.Agent.chat
+    original_receive = AgyConversation.receive_steps
+
+    async def record_chat(agent, *args, **kwargs):
+        chats.append(agent)
+        return await original_chat(agent, *args, **kwargs)
+
+    async def record_receive(conversation, *args, **kwargs):
+        receivers.append(conversation)
+        async for step in original_receive(conversation, *args, **kwargs):
+            yield step
+
+    monkeypatch.setattr(maestro_agent_module.Agent, "chat", record_chat)
+    monkeypatch.setattr(AgyConversation, "receive_steps", record_receive)
     syntheses = []
     cancel_calls = []
     original_cancel = AgyConversation.cancel
@@ -2645,6 +2643,9 @@ async def test_real_agy_explicit_terminal_continuation_does_not_cancel_completed
 
     def registrar_sintese_pesquisa_precos() -> dict:
         syntheses.append("done")
+        context.metadata["investigation_synthesis_record"] = {
+            "checkpoint_id": "saved-checkpoint", "finding_ids": [],
+        }
         return {"canonical_finding_ids": []}
 
     context = AgentInputContext(
@@ -2673,6 +2674,12 @@ async def test_real_agy_explicit_terminal_continuation_does_not_cancel_completed
     ]
 
     assert len(router.calls) == 3
+    assert len(chats) == len(receivers) == 1
+    assert not any(
+        event.event_type is AgentEventType.MESSAGE
+        and "Encerrando cedo" in event.payload.get("text", "")
+        for event in events
+    )
     assert syntheses == ["done"]
     assert cancel_calls == []
     assert any(
@@ -2683,14 +2690,79 @@ async def test_real_agy_explicit_terminal_continuation_does_not_cancel_completed
 
 
 @pytest.mark.asyncio
+async def test_price_research_premature_terminal_allows_research_before_synthesis(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(
+        "app.services.maestro_agent.settings.AGY_STORAGE_DIR", str(tmp_path / "agy")
+    )
+    monkeypatch.setattr("app.services.maestro_agent.settings.DATABASE_URL", "sqlite://")
+    router = _PriceResearchTerminalBoundaryRouter()
+    runtime = WorkspaceAgentRuntime(router)
+    state_reads = []
+    document_reads = []
+    syntheses = []
+
+    def consultar_pesquisa_precos() -> dict:
+        state_reads.append("read")
+        return {"status": "sucesso"}
+
+    def registrar_sintese_pesquisa_precos() -> dict:
+        assert document_reads == ["read"]
+        syntheses.append("done")
+        context.metadata["investigation_synthesis_record"] = {
+            "checkpoint_id": "saved-checkpoint", "finding_ids": [],
+        }
+        return {"canonical_finding_ids": []}
+
+    def ler_documento() -> dict:
+        document_reads.append("read")
+        return {"status": "sucesso", "text": "Evidência documental para avaliar."}
+
+    context = AgentInputContext(
+        workspace_id="harness-price-terminal-boundary",
+        workspace_type="pesquisa_precos",
+        descricao_necessidade="objeto",
+        criterios={},
+        maestro_instructions="",
+        user_message="Conclua a pesquisa de preços com evidência defensável.",
+        tools=[consultar_pesquisa_precos, ler_documento, registrar_sintese_pesquisa_precos],
+        metadata={
+            "system_prompt": "Conclua a pesquisa usando a ferramenta canônica.",
+            "investigation_id": "investigation-price-terminal-boundary",
+            "investigation_primary_capability": "pesquisa_precos",
+            "deep_analysis_enabled": False,
+        },
+    )
+    control = TurnControl(context.workspace_id, "turn-price-terminal-boundary")
+
+    events = [
+        event
+        async for event in runtime.stream_run(context, turn_control=control)
+    ]
+
+    assert state_reads == ["read"]
+    assert document_reads == ["read"]
+    assert syntheses == ["done"]
+    assert len(router.calls) == 5
+    continuation_prompt = getattr(router.calls[1][-1], "content", "")
+    assert "Do not call any other tool before it" not in continuation_prompt
+    assert any(
+        event.event_type is AgentEventType.MESSAGE
+        and event.payload.get("text") == "PESQUISA DE PREÇOS CONCLUÍDA"
+        for event in events
+    )
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("user_request", "expected_calls"),
     [
-        ("Chame ferramenta_simples exatamente uma vez neste turno.", ["A"]),
+        ("Chame ferramenta_simples exatamente uma vez neste turno.", ["A", "B"]),
         ("Chame ferramenta_simples exatamente duas vezes neste turno.", ["A", "B"]),
     ],
 )
-async def test_real_agy_enforces_explicit_local_tool_cardinality_without_overblocking(
+async def test_real_agy_treats_chat_tool_cardinality_as_model_instruction(
     tmp_path, monkeypatch, user_request, expected_calls
 ):
     monkeypatch.setattr(
@@ -2733,135 +2805,6 @@ async def test_real_agy_enforces_explicit_local_tool_cardinality_without_overblo
         if event.event_type is AgentEventType.MESSAGE
     ]
     assert all("Tool cardinality guard:" not in str(message) for message in messages)
-    assert any(
-        event.event_type is AgentEventType.MESSAGE
-        and event.payload.get("text") == "CARDINALIDADE OK"
-        for event in events
-    )
-
-
-@pytest.mark.asyncio
-async def test_explicit_tool_reservation_is_released_when_sdk_never_starts_the_call(
-    tmp_path, monkeypatch
-):
-    monkeypatch.setattr(
-        "app.services.maestro_agent.settings.AGY_STORAGE_DIR", str(tmp_path / "agy")
-    )
-    monkeypatch.setattr("app.services.maestro_agent.settings.DATABASE_URL", "sqlite://")
-    decisions = []
-    executions = []
-
-    class Bridge:
-        model = "router-maestro"
-        base_url = "http://127.0.0.1:1234/v1"
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_):
-            return None
-
-    class Conversation:
-        def __init__(self, agent):
-            self.agent = agent
-
-        async def receive_steps(self):
-            if self.agent.chat_calls == 1:
-                return
-                yield  # pragma: no cover
-
-            tool_call = agy_types.ToolCall(
-                name="ferramenta_simples",
-                id="call-retried-after-orphan-reservation",
-                args={},
-            )
-            yield SimpleNamespace(
-                type="TOOL_CALL",
-                status="ACTIVE",
-                source="MODEL",
-                target="ENVIRONMENT",
-                trajectory_id="main",
-                step_index=1,
-                tool_calls=[tool_call],
-            )
-            yield SimpleNamespace(
-                type="TEXT_RESPONSE",
-                status="DONE",
-                source="MODEL",
-                target="TARGET_USER",
-                trajectory_id="main",
-                step_index=2,
-                content="CARDINALIDADE OK",
-                content_delta="",
-            )
-
-    class FakeAgent:
-        conversation_id = "r" * 32
-
-        def __init__(self, config):
-            self.config = config
-            self.chat_calls = 0
-            self.conversation = Conversation(self)
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *_):
-            return None
-
-        async def chat(self, _prompt):
-            self.chat_calls += 1
-            decision = await self.config.hooks[0](
-                agy_types.ToolCall(name="ferramenta_simples", args={})
-            )
-            decisions.append(decision.allow)
-            if self.chat_calls == 2 and decision.allow:
-                executions.append(self.config.tools[0]())
-                await self.config.local_tool_completion_callback(
-                    "ferramenta_simples",
-                    "call-retried-after-orphan-reservation",
-                    "completed",
-                )
-            return _HarnessResponse()
-
-    def ferramenta_simples():
-        return {"ok": True}
-
-    runtime = WorkspaceAgentRuntime(
-        object(), bridge_factory=lambda **_: Bridge(), agent_factory=FakeAgent
-    )
-    control = TurnControl("harness-orphan-reservation", "turn-orphan-reservation")
-    context = AgentInputContext(
-        workspace_id="harness-orphan-reservation",
-        workspace_type="pesquisa_precos",
-        descricao_necessidade="objeto",
-        criterios={},
-        maestro_instructions="",
-        user_message="Chame ferramenta_simples exatamente uma vez neste turno.",
-        tools=[ferramenta_simples],
-        metadata={"system_prompt": "Execute a chamada solicitada e finalize."},
-    )
-
-    events = [
-        event
-        async for event in runtime.stream_run(context, turn_control=control)
-    ]
-
-    assert decisions == [True, True]
-    assert executions == [{"ok": True}]
-    assert sum(
-        1
-        for event in events
-        if event.event_type is AgentEventType.TOOL_CALL
-        and event.payload.get("tool_name") == "ferramenta_simples"
-    ) == 1
-    assert sum(
-        1
-        for event in events
-        if event.event_type is AgentEventType.TOOL_RESULT
-        and event.payload.get("tool_name") == "ferramenta_simples"
-        and event.payload.get("status") == "completed"
-    ) == 1
     assert any(
         event.event_type is AgentEventType.MESSAGE
         and event.payload.get("text") == "CARDINALIDADE OK"
@@ -2950,7 +2893,8 @@ async def test_local_tool_completion_is_published_before_later_model_output(
         async def chat(self, _prompt):
             async def complete_after_public_start():
                 await control.tool_started.wait()
-                await self.config.local_tool_completion_callback(
+                await dispatch_native_tool_completion(
+                    self.config,
                     "ferramenta_simples", "call-live-tool-result", "completed"
                 )
                 completion_recorded.set()
@@ -3054,11 +2998,7 @@ class _PromptDirectedDeepAnalysisRouter:
 
         if "invoke_subagent" in tool_names:
             if not self.subagent_launched:
-                if (
-                    "Deep Path" in prompt_text
-                    and "deep-document-analysis" in prompt_text
-                    and "análise profunda" in prompt_text.lower()
-                ):
+                if "análise profunda" in prompt_text.lower():
                     self.subagent_launched = True
                     self.subagent_requests += 1
                     self.decisions.append("invoke_subagent")
@@ -3078,15 +3018,6 @@ class _PromptDirectedDeepAnalysisRouter:
                     return
                 self.decisions.append("listar_candidatos")
                 yield self._tool_chunk("listar_candidatos", "call-parent-list", {})
-                return
-
-            if (
-                self.relaunch_after_child
-                and self.subagent_requests > 1
-                and "child-trajectory budget is already satisfied" in last_content
-            ):
-                self.decisions.append("parent_final")
-                yield self._text_chunk("FINAL: análise profunda concluída com citação ata.pdf p.2")
                 return
 
             if "<SYSTEM_MESSAGE>" not in last_content:
@@ -3243,6 +3174,9 @@ async def test_real_agy_parent_events_do_not_share_the_child_tool_database_sessi
             criterios_json="{}",
         )
     )
+    request_session.add(WorkspaceConversation(
+        id="conversation-overlap", workspace_id="harness-parent-child-session-overlap",
+    ))
     request_session.commit()
     request_session.execute(text("SELECT 1"))
     request_session.commit()
@@ -3290,6 +3224,7 @@ async def test_real_agy_parent_events_do_not_share_the_child_tool_database_sessi
         criterios={},
         maestro_instructions="",
         user_message="Faça análise profunda de um candidato.",
+        metadata={"conversation_id": "conversation-overlap"},
     )
     events = []
 
@@ -3484,7 +3419,7 @@ async def test_real_agy_explicit_deep_analysis_leaves_parent_strategy_choice_ada
 
 
 @pytest.mark.asyncio
-async def test_real_agy_default_focused_trajectory_budget_remains_bounded(
+async def test_real_agy_model_can_launch_second_focused_trajectory_without_app_budget(
     tmp_path, monkeypatch
 ):
     monkeypatch.setattr(
@@ -3526,7 +3461,7 @@ async def test_real_agy_default_focused_trajectory_budget_remains_bounded(
         and event.payload.get("tool_name") == "ler_documento"
     ]
     assert router.decisions.count("invoke_subagent") == 2
-    assert len(child_read_calls) == 1
+    assert len(child_read_calls) == 2
     messages = [
         event.payload.get("text", "")
         for event in events

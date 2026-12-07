@@ -9,9 +9,6 @@ from pathlib import Path
 import re
 from typing import Any
 
-from openpyxl import load_workbook
-
-
 COLUMNS = ("item", "descrição", "unidade", "quantidade")
 SEARCH_COLUMN = "pesquisar"
 ITEM_PATTERN = re.compile(r"[0-9]+(?:\.[0-9]+)*")
@@ -121,6 +118,8 @@ def _csv_rows(path: Path) -> list[list[Any]]:
 
 
 def _xlsx_rows(path: Path) -> list[list[Any]]:
+    from openpyxl import load_workbook
+
     # A stream also supports the store's opaque .upload suffix.
     with path.open("rb") as stream:
         workbook = load_workbook(stream, read_only=True, data_only=False)

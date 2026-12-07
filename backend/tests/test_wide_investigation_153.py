@@ -17,6 +17,7 @@ from app.db.workspace_models import (
     ResearchReferentialRevision,
     Workspace,
     WorkspaceCandidate,
+    WorkspaceConversation,
 )
 from app.investigation import (
     CaptureInvestigationScopeRequest,
@@ -38,12 +39,12 @@ from app.investigation.persistence import WorkspaceInvestigation
 from app.domain.tools import InvestigationToolContext, create_domain_tools
 from app.domain.agent_contract import AgentEvent, AgentEventType, AgentInputContext
 from app.services.maestro_agent import (
-    InvestigationExecutionPolicy,
     MaestroAgentService,
     WorkspaceAgentRuntime,
 )
 from app.services.turn_control import turn_execution_registry
 from app.workspace_core import ExecutionContext, PermitAllAuthorizationPolicy
+from tests.maestro_hook_support import dispatch_native_tool_completion
 
 
 def test_domain_tools_cold_import_is_order_independent():
@@ -83,6 +84,7 @@ def _seed(db, *, count: int = 5) -> None:
             modo_operacao="pesquisa_precos",
         )
     )
+    db.add(WorkspaceConversation(id="conversation-153", workspace_id="ws-153"))
     db.add(
         ResearchReferentialRevision(
             workspace_id="ws-153",
@@ -172,7 +174,6 @@ def test_wide_plan_assesses_new_candidates_first_and_reuses_old_scope(database):
     assert plan.candidate_ids_to_evaluate == (1534, 1535)
     assert plan.reusable_candidate_ids == (1531, 1532, 1533)
     assert plan.revisit_reasons == {}
-    assert plan.batch_before_selective_deepening is True
     assert plan.coverage_states == (
         "resolved",
         "unresolved",
@@ -263,6 +264,11 @@ def test_wide_plan_initial_scope_captures_complete_workspace_population(database
 
     assert result["population_count"] == 205
     assert len(result["candidate_ids_to_evaluate"]) == 205
+    assert "batch_before_selective_deepening" not in result
+    tool_contract = tools["preparar_cobertura_investigacao"].__doc__.lower()
+    assert "before broad analysis" not in tool_contract
+    assert "always evaluated before" not in tool_contract
+    assert "does not prescribe research order" in tool_contract
 
 
 def test_wide_plan_revisits_old_candidate_only_for_explicit_allowed_reason(database):
@@ -729,7 +735,7 @@ async def test_maestro_can_activate_wide_plan_through_investigation_tool(databas
         criterios={},
         maestro_instructions="",
         user_message="Como estes serviços foram enquadrados entre os candidatos?",
-        metadata={"investigation_id": investigation.id},
+        metadata={"investigation_id": investigation.id, "conversation_id": "conversation-153"},
     )
 
     events = [event async for event in service.stream_run(context)]
@@ -813,7 +819,7 @@ async def test_new_wide_chat_can_open_investigation_lazily_before_any_child(data
         criterios={},
         maestro_instructions="",
         user_message="Como estes serviços foram enquadrados entre os candidatos?",
-        metadata={"turn_id": "turn-153-new-wide"},
+        metadata={"turn_id": "turn-153-new-wide", "conversation_id": "conversation-153"},
     )
 
     events = [event async for event in service.stream_run(context)]
@@ -833,12 +839,19 @@ async def test_new_wide_chat_can_open_investigation_lazily_before_any_child(data
 
 
 @pytest.mark.asyncio
-async def test_lazy_price_research_investigation_requires_terminal_synthesis(database):
+@pytest.mark.parametrize("outcome", ["control", "admitted", "omitted", "undispatched"])
+async def test_lazy_price_research_investigation_requires_terminal_synthesis(database, outcome):
+    from google.antigravity.hooks.hooks import StopHook
+
     db = database()
     _seed(db, count=2)
     db.close()
 
     prompts = []
+    receivers = []
+    decisions = []
+    hook_configs = []
+    admitted = []
 
     class _Bridge:
         model = "router-maestro"
@@ -859,38 +872,83 @@ async def test_lazy_price_research_investigation_requires_terminal_synthesis(dat
             self.owner = owner
 
         async def receive_steps(self):
-            tool_name = (
-                "preparar_cobertura_investigacao"
-                if self.owner.chat_count == 1
-                else "registrar_sintese_pesquisa_precos"
+            receivers.append(self)
+            tools = {tool.__name__: tool for tool in self.owner.config.tools}
+            stop_hook = next(
+                (hook for hook in self.owner.config.hooks if isinstance(hook, StopHook)),
+                None,
             )
-            yield SimpleNamespace(
-                trajectory_id="sdk-main",
-                step_index=self.owner.chat_count,
-                tool_calls=[
-                    agy_types.ToolCall(
-                        name=tool_name,
-                        id=f"{tool_name}-{self.owner.chat_count}",
-                        args={},
+            hook_configs.append(stop_hook is not None)
+
+            async def invoke(name, index, *args):
+                result = tools[name](*args)
+                await dispatch_native_tool_completion(
+                    self.owner.config, name, f"{name}-{index}", "completed",
+                )
+                return result
+
+            for index in range(7):
+                tool_name = None
+                if index == 0 and outcome != "control":
+                    tool_name = "preparar_cobertura_investigacao"
+                    self.owner.prepared = await invoke(
+                        tool_name, index, "Pesquisar preços homologados comparáveis",
                     )
-                ],
-                type=agy_types.StepType.TOOL_CALL,
-                status=agy_types.StepStatus.DONE,
-            )
-            yield SimpleNamespace(
-                trajectory_id="sdk-main",
-                step_index=self.owner.chat_count,
-                tool_calls=[],
-                type=agy_types.StepType.FINISH,
-                status=agy_types.StepStatus.DONE,
-            )
+                    assert context.metadata["investigation_id"] == self.owner.prepared["investigation_id"]
+                    assert context.metadata["investigation_primary_capability"] == "pesquisa_precos"
+                    assert not context.metadata.get("investigation_synthesis_record")
+                elif index == 1 and outcome == "admitted":
+                    tool_name = "registrar_sintese_pesquisa_precos"
+                    # A rejected call must not satisfy the obligation.
+                    with pytest.raises(ValueError, match="Scope snapshot"):
+                        tools[tool_name]([], "not-an-admitted-scope")
+                    await dispatch_native_tool_completion(
+                        self.owner.config, tool_name, f"{tool_name}-{index}", "error",
+                    )
+                    assert not context.metadata.get("investigation_synthesis_record")
+                elif index == 2 and outcome == "admitted":
+                    tool_name = "registrar_sintese_pesquisa_precos"
+                    admitted.append(await invoke(
+                        tool_name, index, [], self.owner.prepared["scope_snapshot_id"],
+                    ))
+
+                if tool_name is not None:
+                    yield SimpleNamespace(
+                        trajectory_id="sdk-main",
+                        step_index=2 * index,
+                        tool_calls=[agy_types.ToolCall(
+                            name=tool_name, id=f"{tool_name}-{index}", args={},
+                        )],
+                        type=agy_types.StepType.TOOL_CALL,
+                        status=agy_types.StepStatus.DONE,
+                    )
+                yield SimpleNamespace(
+                    trajectory_id="sdk-main",
+                    step_index=2 * index + 1,
+                    tool_calls=[],
+                    type=agy_types.StepType.FINISH,
+                    status=agy_types.StepStatus.DONE,
+                )
+                # Model the SDK's public stop dispatch in this receiver. Missing
+                # hooks allow the original premature stop; the undispatched case
+                # independently exercises the runtime terminal postcondition.
+                if stop_hook is None or outcome == "undispatched":
+                    break
+                result = await stop_hook.run(
+                    context=None,
+                    data=agy_types.StopArgs(
+                        trajectory_id="sdk-main", continuation_count=index,
+                    ),
+                )
+                decisions.append(result.decision)
+                if result.decision != agy_types.StopDecision.CONTINUE:
+                    break
 
     class _Agent:
         conversation_id = "l" * 32
 
         def __init__(self, config):
             self.config = config
-            self.chat_count = 0
             self.prepared = None
             self.conversation = _Conversation(self)
 
@@ -902,27 +960,7 @@ async def test_lazy_price_research_investigation_requires_terminal_synthesis(dat
 
         async def chat(self, prompt):
             prompts.append(prompt)
-            self.chat_count += 1
-            tools = {tool.__name__: tool for tool in self.config.tools}
-            if self.chat_count == 1:
-                self.prepared = tools["preparar_cobertura_investigacao"](
-                    "Pesquisar preços homologados comparáveis"
-                )
-                await self.config.local_tool_completion_callback(
-                    "preparar_cobertura_investigacao",
-                    "preparar_cobertura_investigacao-1",
-                    "completed",
-                )
-            else:
-                tools["registrar_sintese_pesquisa_precos"](
-                    [],
-                    self.prepared["scope_snapshot_id"],
-                )
-                await self.config.local_tool_completion_callback(
-                    "registrar_sintese_pesquisa_precos",
-                    "registrar_sintese_pesquisa_precos-2",
-                    "completed",
-                )
+            assert not context.metadata.get("investigation_id")
             return _Response()
 
     runtime = WorkspaceAgentRuntime(
@@ -944,21 +982,50 @@ async def test_lazy_price_research_investigation_requires_terminal_synthesis(dat
         criterios={},
         maestro_instructions="",
         user_message="Execute a pesquisa de preços e conclua.",
-        metadata={"turn_id": "turn-153-lazy-terminal"},
+        metadata={"turn_id": "turn-153-lazy-terminal", "conversation_id": "conversation-153"},
     )
 
     turn_execution_registry.register(context.workspace_id, context.metadata["turn_id"])
     try:
-        _events = [event async for event in service.stream_run(context)]
+        events = [event async for event in service.stream_run(context)]
     finally:
         turn_execution_registry.unregister(context.metadata["turn_id"])
 
-    assert context.metadata["investigation_primary_capability"] == "pesquisa_precos"
-    assert len(prompts) == 2
-    assert "registrar_sintese_pesquisa_precos" in prompts[1]
+    completed = [
+        event for event in events
+        if event.event_type is AgentEventType.PIPELINE_STEP
+        and event.payload.get("step") == "agent_run"
+        and event.payload.get("status") == "completed"
+    ]
+    errors = [event for event in events if event.event_type is AgentEventType.ERROR]
+    if outcome in {"omitted", "undispatched"}:
+        assert not completed
+        assert len(errors) == 1
+        assert "registro da síntese de preços" in errors[0].payload["mensagem"]
+    else:
+        assert len(completed) == 1
+        assert not errors
+
+    assert len(prompts) == len(receivers) == 1
+    assert hook_configs == [True]
+    allow = agy_types.StopDecision.ALLOW_STOP
+    continuation = agy_types.StopDecision.CONTINUE
+    if outcome == "control":
+        assert not context.metadata.get("investigation_id")
+        assert decisions == [allow]
+    elif outcome == "admitted":
+        assert context.metadata["investigation_primary_capability"] == "pesquisa_precos"
+        assert decisions == [continuation, continuation, allow]
+        assert len(admitted) == 1
+        assert admitted[0]["checkpoint_id"]
+        assert context.metadata["investigation_synthesis_record"]["checkpoint_id"] == admitted[0]["checkpoint_id"]
+    else:
+        assert decisions == ([continuation] * 6 + [allow] if outcome == "omitted" else [])
+    if outcome != "admitted":
+        assert not context.metadata.get("investigation_synthesis_record")
 
 
-def test_maestro_prompt_requires_batch_before_selective_deepening_and_one_synthesis():
+def test_maestro_prompt_exposes_wide_coverage_without_ordering_the_research_strategy():
     service = MaestroAgentService(
         llm=object(),
         authorization_policy=PermitAllAuthorizationPolicy(),
@@ -977,26 +1044,16 @@ def test_maestro_prompt_requires_batch_before_selective_deepening_and_one_synthe
 
     assert "preparar_cobertura_investigacao" in prompt
     assert "registrar_cobertura_investigacao" in prompt
-    assert "batch" in prompt.lower()
-    assert "um filho por candidato" in prompt.lower()
-    assert "motivo" in prompt.lower()
+    assert "não são pré-condição" in prompt.lower()
+    assert "o maestro escolhe" in prompt.lower()
     assert "não resolvidos" in prompt.lower()
     assert "excluídos" in prompt.lower()
     assert "contraditórios" in prompt.lower()
     assert "uma única síntese" in prompt.lower()
     assert "snapshot" in prompt.lower()
-    assert "antes de iniciar qualquer filho" in prompt.lower()
-    assert "depois dos filhos" in prompt.lower()
-
-
-def test_selective_fanout_budget_expands_only_after_wide_coverage_is_active():
-    policy = InvestigationExecutionPolicy(
-        max_child_trajectories_per_turn=1,
-        max_selective_child_trajectories_per_wide_turn=4,
-    )
-
-    assert policy.child_trajectory_limit(wide_coverage_active=False) == 1
-    assert policy.child_trajectory_limit(wide_coverage_active=True) == 4
+    assert "comece pela cobertura em batch" not in prompt.lower()
+    assert "antes de iniciar qualquer filho" not in prompt.lower()
+    assert "depois dos filhos" not in prompt.lower()
 
 
 def test_wide_coverage_request_requires_explicit_deepening_reason_declaration():
@@ -1010,7 +1067,7 @@ def test_wide_coverage_request_requires_explicit_deepening_reason_declaration():
 
 
 @pytest.mark.asyncio
-async def test_wide_prepare_alone_does_not_unlock_selective_child_fanout():
+async def test_wide_prepare_alone_does_not_block_model_chosen_child_deepening():
     decisions = []
 
     class _Bridge:
@@ -1079,12 +1136,11 @@ async def test_wide_prepare_alone_does_not_unlock_selective_child_fanout():
 
     _events = [event async for event in runtime.stream_run(context)]
 
-    assert decisions[0].allow is False
-    assert "batch" in decisions[0].message.lower()
+    assert decisions[0].allow is True
 
 
 @pytest.mark.asyncio
-async def test_partial_wide_coverage_does_not_unlock_selective_child_fanout():
+async def test_partial_wide_coverage_does_not_block_model_chosen_child_deepening():
     decisions = []
 
     class _Bridge:
@@ -1165,20 +1221,15 @@ async def test_partial_wide_coverage_does_not_unlock_selective_child_fanout():
         object(),
         bridge_factory=lambda **_: _Bridge(),
         agent_factory=_Agent,
-        investigation_execution_policy=InvestigationExecutionPolicy(
-            max_child_trajectories_per_turn=1,
-            max_selective_child_trajectories_per_wide_turn=4,
-        ),
     )
 
     _events = [event async for event in runtime.stream_run(context)]
 
-    assert decisions[0].allow is False
-    assert "missing 1 candidate" in decisions[0].message.lower()
+    assert decisions[0].allow is True
 
 
 @pytest.mark.asyncio
-async def test_each_accepted_selective_child_consumes_one_recorded_deepening_reason():
+async def test_selective_child_launch_does_not_require_predeclared_deepening_unit():
     decisions = []
 
     class _Bridge:
@@ -1269,28 +1320,16 @@ async def test_each_accepted_selective_child_consumes_one_recorded_deepening_rea
         object(),
         bridge_factory=lambda **_: _Bridge(),
         agent_factory=_Agent,
-        investigation_execution_policy=InvestigationExecutionPolicy(
-            max_child_trajectories_per_turn=1,
-            max_selective_child_trajectories_per_wide_turn=4,
-        ),
     )
 
     _events = [event async for event in runtime.stream_run(context)]
 
-    assert [decision.allow for decision in decisions] == [False, True, False]
-    assert "unit" in decisions[0].message.lower()
-    assert "unit" in decisions[2].message.lower()
-    assert context.metadata["investigation_wide_accepted_deepening"] == [
-        {
-            "tool_call_id": "wide-child-1",
-            "unit": "candidate:1532",
-            "reason": "contradiction after batch coverage",
-        }
-    ]
+    assert [decision.allow for decision in decisions] == [True, True, True]
+    assert "investigation_wide_accepted_deepening" not in context.metadata
 
 
 @pytest.mark.asyncio
-async def test_child_budget_denial_explicitly_preserves_accumulated_canonical_state():
+async def test_runtime_does_not_apply_a_fixed_child_trajectory_budget():
     decisions = []
 
     class _Bridge:
@@ -1376,20 +1415,11 @@ async def test_child_budget_denial_explicitly_preserves_accumulated_canonical_st
         object(),
         bridge_factory=lambda **_: _Bridge(),
         agent_factory=_Agent,
-        investigation_execution_policy=InvestigationExecutionPolicy(
-            max_child_trajectories_per_turn=1,
-            max_selective_child_trajectories_per_wide_turn=1,
-        ),
     )
 
     _events = [event async for event in runtime.stream_run(context)]
 
-    assert [decision.allow for decision in decisions] == [True, False]
-    denial = decisions[1].message.lower()
-    assert "admitted evidence" in denial
-    assert "findings" in denial
-    assert "synthesis_claims" in denial
-    assert "registrar_sintese_pesquisa_precos" in denial
+    assert [decision.allow for decision in decisions] == [True, True]
 
 
 def test_wide_reconciliation_preserves_incomplete_excluded_and_contradictory_units(database):

@@ -33,7 +33,7 @@ def test_agent_input_context_fields():
     """
     expected = {
         'workspace_id', 'workspace_type', 'descricao_necessidade', 'criterios',
-        'maestro_instructions', 'user_message', 'chat_history', 'session_id',
+        'maestro_instructions', 'user_message', 'session_id',
         'tools', 'metadata'
     }
     actual = {f.name for f in fields(AgentInputContext)}

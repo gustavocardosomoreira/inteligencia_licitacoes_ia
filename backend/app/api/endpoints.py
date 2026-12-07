@@ -18,19 +18,18 @@ from app.domain.models import (
     LLMProviderOrderSchema,
     LLMToggleSchema,
 )
-from app.llm.factory import obter_llm
-from app.llm.circuit_breaker import circuit_breaker
-from app.llm.telemetry import load_provider_telemetry
-from app.services.backup import BackupService
-from app.services.agy_provider_probe import (
-    AGYProviderProbeService,
-    get_agy_provider_probe_service,
-    sanitize_probe_error,
-)
+from app.services.agy_provider_probe_dependency import get_agy_provider_probe_service
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api", tags=["Licitacoes"])
+
+
+def obter_llm(*args, **kwargs):
+    """Lazy seam so API startup does not import the full LLM runtime."""
+    from app.llm.factory import obter_llm as build_llm
+
+    return build_llm(*args, **kwargs)
 
 @router.get("/notebooklm/status", summary="Verifica o status da integração com NotebookLM")
 async def check_notebooklm_status(db: Session = Depends(get_db)):
@@ -69,6 +68,8 @@ def disparar_backup(background_tasks: BackgroundTasks):
     Endpoint para disparar manualmente o backup físico para o Google Drive
     como uma tarefa em background (não trava a requisição HTTP).
     """
+    from app.services.backup import BackupService
+
     backup_service = BackupService()
     background_tasks.add_task(backup_service.executar_backup_completo)
     return {"message": "Rotina de backup iniciada em segundo plano."}
@@ -113,7 +114,7 @@ async def testar_compatibilidade_agy(
     provider_id: int,
     payload: AGYProviderProbeRequest,
     db: Session = Depends(get_db),
-    probe_service: AGYProviderProbeService = Depends(get_agy_provider_probe_service),
+    probe_service: Any = Depends(get_agy_provider_probe_service),
 ):
     """Executa um probe AGY efêmero usando exclusivamente o provider selecionado."""
     provider = db.query(LLMProvider).filter(LLMProvider.id == provider_id).first()
@@ -123,6 +124,8 @@ async def testar_compatibilidade_agy(
     try:
         return await probe_service.run(provider, payload.rounds)
     except Exception as exc:
+        from app.services.agy_provider_probe import sanitize_probe_error
+
         logger.error(
             "Falha interna ao executar probe AGY para provider %s (%s)",
             provider_id,
@@ -241,6 +244,9 @@ def obter_status_llm(db: Session = Depends(get_db)):
     """
     Retorna o status de saúde em tempo real, circuito e telemetria de uso dos provedores de LLM.
     """
+    from app.llm.circuit_breaker import circuit_breaker
+    from app.llm.telemetry import load_provider_telemetry
+
     providers = db.query(LLMProvider).order_by(LLMProvider.priority.asc(), LLMProvider.id.asc()).all()
     now = datetime.utcnow()
     telemetry = load_provider_telemetry(db, {p.model for p in providers}, now)

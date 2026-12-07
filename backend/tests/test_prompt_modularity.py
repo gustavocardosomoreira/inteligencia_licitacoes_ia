@@ -37,33 +37,35 @@ class TestLoadSkillPrompt:
         assert "Maestro" in content
         assert "Art. 23" in content
 
-    def test_load_pesquisa_precos_skill_has_cascade(self):
-        """Skill file contains mandatory document reading cascade."""
+    def test_load_pesquisa_precos_skill_has_goal_and_canonical_state(self):
+        """Price research is driven by the research goal and canonical state."""
         content = _load_skill_prompt("pesquisa_precos_skill")
-        assert "Ata de Registro de Preço" in content
-        assert "Contrato" in content
-        assert "Edital" in content
-        assert "Termo de Referência" in content
-        assert "Cascade" in content or "cascade" in content
+        assert "Research Goal" in content
+        assert "research_state" in content
+        assert "terminal_state=satisfied" in content
+        assert "remaining_target_keys" in content
+        assert "ordem mecânica obrigatória" in content
 
     def test_load_pesquisa_precos_skill_has_non_hallucination(self):
         """Skill file contains non-hallucination rule."""
         content = _load_skill_prompt("pesquisa_precos_skill")
-        assert "alucine" in content or "hallucin" in content.lower() or "Do NOT infer" in content
+        assert "nunca invente valor estimado" in content
+        assert "permanecem desconhecidos" in content
 
-    def test_load_pesquisa_precos_skill_has_quorum(self):
-        """Skill file contains quorum requirement."""
+    def test_load_pesquisa_precos_skill_has_sample_goal_and_minimum(self):
+        """Skill file states the collection target and minimum usable sample."""
         content = _load_skill_prompt("pesquisa_precos_skill")
-        assert "5" in content  # 5 valid prices
-        assert "quórum" in content.lower() or "quorum" in content.lower()
+        assert "5 observações diretamente válidas de fontes distintas" in content
+        assert "3 é o mínimo utilizável" in content
 
-    def test_load_pesquisa_precos_skill_has_tool_catalog(self):
-        """Skill file contains domain tool catalog."""
+    def test_load_pesquisa_precos_skill_avoids_procedural_tool_catalog(self):
+        """Issue #185 keeps strategy adaptive instead of duplicating a tool manual."""
         content = _load_skill_prompt("pesquisa_precos_skill")
-        assert "listar_candidatos" in content
-        assert "salvar_analise" in content
-        assert "buscar_pncp" in content
-        assert "ask_question" in content
+        assert "sem cutoff fixo" in content
+        assert "algoritmo de chamadas" in content
+        assert "listar_candidatos" not in content
+        assert "buscar_pncp" not in content
+        assert "ask_question" not in content
 
     def test_load_benchmarking_skill_stub(self):
         """benchmarking_skill.md exists with NOT IMPLEMENTED warning."""

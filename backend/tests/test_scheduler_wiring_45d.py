@@ -22,9 +22,16 @@ def test_singleton_exposes_event_driven_coordinator_seam():
 
 def test_startup_wakes_scheduler_and_rechecks_pending_discovery(monkeypatch):
     mod = importlib.import_module("main")
+    from app.services.turn_activity import TurnActivityService
+
     monkeypatch.setenv("E2E_TEST_MODE", "0")
     monkeypatch.setattr(mod, "validate_agy_storage_configuration", lambda: None)
     monkeypatch.setattr(mod, "inicializar_banco", lambda: None)
+    monkeypatch.setattr(
+        TurnActivityService,
+        "reconcile_orphaned_turns",
+        lambda _self: 0,
+    )
     wake_pending = Mock(return_value=0)
     monkeypatch.setattr(mod.initial_discovery_waker, "wake_pending", wake_pending)
     scheduler.wake.reset_mock()
@@ -84,4 +91,7 @@ def test_candidate_commit_hook_uses_same_wake_operation():
 
     wake_after_candidate_commit("ws-committed")
 
-    scheduler.wake.assert_called_once_with(reason="candidate_committed")
+    scheduler.wake.assert_called_once_with(
+        reason="candidate_committed",
+        candidate_workspace_id="ws-committed",
+    )

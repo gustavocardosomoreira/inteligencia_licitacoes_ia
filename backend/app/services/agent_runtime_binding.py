@@ -26,8 +26,10 @@ class ScopedAgentRuntimeBinding:
         cases: AgentTurnCases,
         context: ExecutionContext,
         workspace_id: str,
-        conversation_record_id: Optional[str] = None,
+        conversation_record_id: str,
     ) -> None:
+        if not conversation_record_id:
+            raise ValueError("Conversa pública obrigatória para execução do agente.")
         self._session_factory = session_factory
         self._cases = cases
         self._context = context
@@ -58,21 +60,4 @@ class ScopedAgentRuntimeBinding:
                 self._workspace_id,
                 sdk_conversation_id,
                 self._conversation_record_id,
-            )
-
-    def save_checkpoint(self, checkpoint_json: str) -> bool:
-        with self._session_factory() as db:
-            return self._cases.save_checkpoint(
-                db,
-                self._context,
-                self._workspace_id,
-                checkpoint_json,
-            )
-
-    def consume_checkpoint(self) -> Optional[str]:
-        with self._session_factory() as db:
-            return self._cases.consume_checkpoint(
-                db,
-                self._context,
-                self._workspace_id,
             )

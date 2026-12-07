@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 from datetime import datetime, timezone
 
@@ -336,7 +337,7 @@ def test_consolidation_removes_first_party_deep_analysis_transport_and_retains_u
         encoding="utf-8"
     )
     adapter_source = (
-        repo_root / "frontend" / "src" / "adapters" / "MaestroRuntimeAdapter.js"
+        repo_root / "frontend" / "src" / "adapters" / "MaestroAgUiRuntimeAdapter.js"
     ).read_text(encoding="utf-8")
     combined = "\n".join((main_source, store_source, adapter_source))
     assert "deep_analysis/stream" not in combined
@@ -528,6 +529,22 @@ def test_terminal_synthesis_tool_admits_capability_finding_and_projects_exact_pr
             ),
         )
     }
+    from google.antigravity.connections.local.local_connection import callable_to_tool_proto
+    from google.antigravity.tools.tool_runner import ToolRunner
+
+    runner = ToolRunner(tools=list(tools.values()))
+    proto = callable_to_tool_proto(
+        tools["registrar_sintese_pesquisa_precos"],
+        tool_runner=runner,
+    )
+    schema = json.loads(proto.parameters_json_schema)
+    finding_schema = schema["properties"]["achados"]["items"]
+    assert set(finding_schema["required"]) >= {
+        "texto",
+        "evidence_ids",
+        "assessment_ids",
+    }
+
     recorded = tools["registrar_sintese_pesquisa_precos"](
         [
             {
@@ -982,7 +999,20 @@ async def test_product_eval_executes_human_maestro_strategy_flow_and_scores_cano
         idempotency_key="steering-product-151",
         investigation_id=focused.id,
     )
-    applied = steering_service.mark_applied([steering.id])
+    successor = WorkspaceTurn(
+        id="turn-steering-successor-151",
+        workspace_id=workspace_id,
+        conversation_id=steering_conversation.id,
+        outcome_status="running",
+    )
+    db.add(successor)
+    db.commit()
+    steering_service.bind_root_message(
+        workspace_id, steering_conversation.id, successor.id,
+        content= "Priorize prazo de entrega e assistência no Rio.",
+        client_message_id="steering-product-151",
+    )
+    db.refresh(steering)
 
     wide = cases.start(
         db,
@@ -1092,7 +1122,7 @@ async def test_product_eval_executes_human_maestro_strategy_flow_and_scores_cano
         CanonicalNarrativeTrace(
             name="steering",
             steering_received=1 if steering.status in {"pending", "applied"} else 0,
-            steering_applied=len(applied),
+            steering_applied=int(steering.status == "applied"),
         ),
         CanonicalNarrativeTrace(
             name="independent_verification",

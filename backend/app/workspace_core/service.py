@@ -10,9 +10,9 @@ import stat
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Sequence
+from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence
 
-from sqlalchemy import text
+from sqlalchemy import exists, text
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 
@@ -80,11 +80,15 @@ class WorkspaceCoreService:
         decision_service: Optional[CandidateDecisionService] = None,
         default_storage_path_provider: Optional[Callable[[str], str]] = None,
         candidate_commit_notifier: Optional[Callable[[str], None]] = None,
+        conversation_active: Optional[Callable[[str, str], bool]] = None,
+        candidate_commit_recorder: Optional[Callable[[Session, str], bool]] = None,
     ) -> None:
         self._ingestion_service = ingestion_service
         self._decisions = decision_service or CandidateDecisionService()
         self._default_storage_path_provider = default_storage_path_provider
         self._candidate_commit_notifier = candidate_commit_notifier
+        self._conversation_active = conversation_active or (lambda _workspace, _conversation: False)
+        self._candidate_commit_recorder = candidate_commit_recorder
 
     @staticmethod
     def _candidate_write_dialect(db: Session) -> str:
@@ -266,7 +270,7 @@ class WorkspaceCoreService:
             (int(candidate.es_rank or 0) for candidate in candidates_by_identity.values()),
             default=0,
         ) + 1
-        eligible_candidate_added = False
+        candidate_added = False
         for payload in candidates:
             identity = payload.get("numero_controle_pncp")
             if not identity:
@@ -275,9 +279,8 @@ class WorkspaceCoreService:
             if candidate is None:
                 rank = next_rank
                 next_rank += 1
-                eligible_candidate_added = eligible_candidate_added or bool(
-                    payload.get("tem_resultado", False)
-                )
+                # Hydration includes canonical candidates without published results.
+                candidate_added = True
                 candidate = WorkspaceCandidate(
                     workspace_id=workspace.id,
                     numero_controle_pncp=payload["numero_controle_pncp"],
@@ -376,11 +379,24 @@ class WorkspaceCoreService:
         workspace.total_candidates = len(persisted_candidates)
         if mark_ready:
             workspace.status = "ready"
+        durable_wake_recorded = False
+        if candidate_added and self._candidate_commit_recorder is not None:
+            durable_wake_recorded = bool(
+                self._candidate_commit_recorder(db, workspace_id)
+            )
         if commit:
             db.commit()
             db.refresh(workspace)
-            if eligible_candidate_added and self._candidate_commit_notifier is not None:
-                self._candidate_commit_notifier(workspace_id)
+            if candidate_added and self._candidate_commit_notifier is not None:
+                try:
+                    self._candidate_commit_notifier(workspace_id)
+                except Exception:
+                    logger.exception(
+                        "Candidate hydration dispatch failed for workspace %s",
+                        workspace_id,
+                    )
+                    if not durable_wake_recorded:
+                        raise
         else:
             db.flush()
         return workspace
@@ -738,6 +754,14 @@ class WorkspaceCoreService:
                         setattr(row, field, record.get(field))
             projections.append({"row": row, "new_candidate": is_new})
 
+        durable_wake_recorded = False
+        if (
+            any(item["new_candidate"] for item in projections)
+            and self._candidate_commit_recorder is not None
+        ):
+            durable_wake_recorded = bool(
+                self._candidate_commit_recorder(db, workspace_id)
+            )
         db.commit()
         for item in projections:
             row = item["row"]
@@ -746,7 +770,15 @@ class WorkspaceCoreService:
             self._candidate_commit_notifier is not None
             and any(item["new_candidate"] for item in projections)
         ):
-            self._candidate_commit_notifier(workspace_id)
+            try:
+                self._candidate_commit_notifier(workspace_id)
+            except Exception:
+                logger.exception(
+                    "Candidate hydration dispatch failed for workspace %s",
+                    workspace_id,
+                )
+                if not durable_wake_recorded:
+                    raise
 
         return [
             {
@@ -828,58 +860,98 @@ class WorkspaceCoreService:
         active_workspace_id: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
         """Return immutable scheduler candidates in the established queue order."""
-        base = db.query(WorkspaceCandidate).filter(
-            WorkspaceCandidate.merged_into_candidate_id.is_(None)
-        )
+        return [
+            candidate
+            for batch in self.background_candidate_batches(db, active_workspace_id)
+            for candidate in batch
+        ]
+
+    def background_candidate_batches(
+        self,
+        db: Session,
+        active_workspace_id: Optional[str] = None,
+        *,
+        batch_size: int = 256,
+    ) -> Iterator[List[Dict[str, Any]]]:
+        """Stream small scheduler projections without materializing the full corpus."""
+        if batch_size <= 0:
+            raise ValueError("batch_size must be positive")
+        base = db.query(
+            WorkspaceCandidate.id,
+            WorkspaceCandidate.workspace_id,
+            WorkspaceCandidate.numero_controle_pncp,
+        ).filter(WorkspaceCandidate.merged_into_candidate_id.is_(None))
         if active_workspace_id:
-            active = (
+            query = (
                 base.filter(WorkspaceCandidate.workspace_id == active_workspace_id)
                 .order_by(
                     WorkspaceCandidate.es_rank.asc().nullslast(),
                     WorkspaceCandidate.id.asc(),
                 )
+            )
+        else:
+            query = (
+                base
+                .join(Workspace, WorkspaceCandidate.workspace_id == Workspace.id)
+                .order_by(
+                    Workspace.updated_at.desc(),
+                    WorkspaceCandidate.es_rank.asc().nullslast(),
+                    WorkspaceCandidate.id.asc(),
+                )
+            )
+
+        batch: list[Any] = []
+        for candidate in query.execution_options(stream_results=True).yield_per(batch_size):
+            batch.append(candidate)
+            if len(batch) < batch_size:
+                continue
+            yield self._background_candidate_payloads(db, batch)
+            batch = []
+        if batch:
+            yield self._background_candidate_payloads(db, batch)
+
+    def background_workspace_order(self, db: Session) -> List[str]:
+        """Return the small recency projection used when one workspace changes."""
+        has_candidate = exists().where(
+            WorkspaceCandidate.workspace_id == Workspace.id,
+            WorkspaceCandidate.merged_into_candidate_id.is_(None),
+        )
+        return [
+            str(workspace_id)
+            for (workspace_id,) in (
+                db.query(Workspace.id)
+                .filter(has_candidate)
+                .order_by(Workspace.updated_at.desc(), Workspace.id.asc())
                 .all()
             )
-            # A workspace-scoped read must never silently widen into a global
-            # query. The scheduler may request a separately authorized global
-            # fallback when the active workspace has no eligible candidates.
-            return self._background_candidate_payloads(db, active)
-        rows = (
-            db.query(WorkspaceCandidate)
-            .join(Workspace, WorkspaceCandidate.workspace_id == Workspace.id)
-            .filter(WorkspaceCandidate.merged_into_candidate_id.is_(None))
-            .order_by(
-                Workspace.updated_at.desc(),
-                WorkspaceCandidate.es_rank.asc().nullslast(),
-                WorkspaceCandidate.id.asc(),
-            )
-            .all()
-        )
-        return self._background_candidate_payloads(db, rows)
+        ]
 
     def _background_candidate_payloads(
         self,
         db: Session,
-        candidates: Sequence[WorkspaceCandidate],
+        candidates: Sequence[Any],
     ) -> List[Dict[str, Any]]:
         candidate_ids = [candidate.id for candidate in candidates]
         rich_edital_ids: set[int] = set()
         if candidate_ids:
-            occurrences = (
-                db.query(
-                    CandidateDiscoveryOccurrence.candidate_id,
-                    CandidateDiscoveryOccurrence.payload_json,
+            for offset in range(0, len(candidate_ids), 256):
+                occurrences = (
+                    db.query(
+                        CandidateDiscoveryOccurrence.candidate_id,
+                        CandidateDiscoveryOccurrence.payload_json,
+                    )
+                    .filter(
+                        CandidateDiscoveryOccurrence.candidate_id.in_(
+                            candidate_ids[offset : offset + 256]
+                        ),
+                        CandidateDiscoveryOccurrence.source_type == "edital",
+                    )
+                    .all()
                 )
-                .filter(
-                    CandidateDiscoveryOccurrence.candidate_id.in_(candidate_ids),
-                    CandidateDiscoveryOccurrence.source_type == "edital",
-                )
-                .all()
-            )
-            for candidate_id, payload_json in occurrences:
-                payload = self._json_dict(payload_json)
-                if self._EDITAL_SEARCH_SUMMARY_KEYS.issubset(payload):
-                    rich_edital_ids.add(int(candidate_id))
+                for candidate_id, payload_json in occurrences:
+                    payload = self._json_dict(payload_json)
+                    if self._EDITAL_SEARCH_SUMMARY_KEYS.issubset(payload):
+                        rich_edital_ids.add(int(candidate_id))
 
         return [
             self._background_candidate_payload(
@@ -891,7 +963,7 @@ class WorkspaceCoreService:
 
     @staticmethod
     def _background_candidate_payload(
-        candidate: WorkspaceCandidate,
+        candidate: Any,
         *,
         edital_search_summary_complete: bool = False,
     ) -> Dict[str, Any]:
@@ -1050,65 +1122,30 @@ class WorkspaceCoreService:
     def _default_conversation_storage_path(self, workspace_id: str) -> str:
         if self._default_storage_path_provider is not None:
             return self._default_storage_path_provider(workspace_id)
-        from app.services.maestro_agent import default_sdk_storage_path
+        from app.services.agy_storage import default_sdk_storage_path
 
         return default_sdk_storage_path(workspace_id)
 
     def _conversation_storage_path(self, workspace_id: str, conversation_id: str) -> str:
         return str(Path(self._default_conversation_storage_path(workspace_id)) / conversation_id)
 
-    def ensure_default_conversation(
-        self, db: Session, workspace_id: str
-    ) -> Optional[WorkspaceConversation]:
-        workspace = self.get_workspace(db, workspace_id)
-        if workspace is None:
+    def ensure_initial_conversation(self, db: Session, workspace_id: str) -> Optional[WorkspaceConversation]:
+        if self.get_workspace(db, workspace_id) is None:
             return None
-        conversation = (
-            db.query(WorkspaceConversation)
-            .filter_by(workspace_id=workspace_id)
-            .order_by(
-                WorkspaceConversation.created_at.asc(), WorkspaceConversation.id.asc()
-            )
-            .first()
-        )
-        if conversation is not None:
-            if not conversation.sdk_storage_path:
-                conversation.sdk_storage_path = (
-                    workspace.sdk_storage_path
-                    or self._default_conversation_storage_path(workspace_id)
-                )
-            if conversation.sdk_conversation_id is None and workspace.sdk_conversation_id:
-                conversation.sdk_conversation_id = workspace.sdk_conversation_id
-            workspace.sdk_storage_path = conversation.sdk_storage_path
-            return conversation
-
-        conversation = WorkspaceConversation(
-            workspace_id=workspace_id,
-            title=self.DEFAULT_CONVERSATION_TITLE,
-            sdk_conversation_id=workspace.sdk_conversation_id,
-            sdk_storage_path=workspace.sdk_storage_path
-            or self._default_conversation_storage_path(workspace_id),
-        )
-        db.add(conversation)
-        db.flush()
-        (
-            db.query(WorkspaceChat)
-            .filter(
-                WorkspaceChat.workspace_id == workspace_id,
-                WorkspaceChat.conversation_id.is_(None),
-            )
-            .update(
-                {WorkspaceChat.conversation_id: conversation.id},
-                synchronize_session=False,
-            )
-        )
-        workspace.sdk_storage_path = conversation.sdk_storage_path
+        conversation = (db.query(WorkspaceConversation).filter_by(workspace_id=workspace_id)
+                        .order_by(WorkspaceConversation.created_at.asc(), WorkspaceConversation.id.asc()).first())
+        if conversation is None:
+            conversation = WorkspaceConversation(workspace_id=workspace_id, title=self.DEFAULT_CONVERSATION_TITLE)
+            db.add(conversation)
+            db.flush()
+        if not conversation.sdk_storage_path:
+            conversation.sdk_storage_path = self._conversation_storage_path(workspace_id, conversation.id)
         return conversation
 
     def list_conversations(
         self, db: Session, workspace_id: str
     ) -> List[WorkspaceConversation]:
-        if self.ensure_default_conversation(db, workspace_id) is None:
+        if self.ensure_initial_conversation(db, workspace_id) is None:
             return []
         db.commit()
         return (
@@ -1120,167 +1157,32 @@ class WorkspaceCoreService:
             .all()
         )
 
-    def get_conversation(
-        self,
-        db: Session,
-        workspace_id: str,
-        conversation_id: Optional[str] = None,
-        *,
-        create_default: bool = True,
-    ) -> Optional[WorkspaceConversation]:
-        if conversation_id == "default":
-            conversation_id = None
-        if conversation_id is None:
-            if create_default:
-                conversation = self.ensure_default_conversation(db, workspace_id)
-                if conversation is not None:
-                    db.commit()
-                return conversation
-            return (
-                db.query(WorkspaceConversation)
-                .filter_by(workspace_id=workspace_id)
-                .order_by(
-                    WorkspaceConversation.created_at.asc(),
-                    WorkspaceConversation.id.asc(),
-                )
-                .first()
-            )
-        return (
-            db.query(WorkspaceConversation)
-            .filter_by(workspace_id=workspace_id, id=conversation_id)
-            .first()
-        )
+    def get_conversation(self, db: Session, workspace_id: str, conversation_id: str) -> Optional[WorkspaceConversation]:
+        return db.query(WorkspaceConversation).filter_by(workspace_id=workspace_id, id=conversation_id).first()
 
-    def _conversation_for_update(
-        self,
-        db: Session,
-        workspace_id: str,
-        conversation_id: Optional[str],
-        *,
-        create_default: bool = False,
-    ) -> Optional[WorkspaceConversation]:
-        """Lock the durable conversation row used to serialize lease/delete races."""
-        if conversation_id == "default":
-            conversation_id = None
-        if conversation_id is None:
-            if create_default:
-                conversation = self.ensure_default_conversation(db, workspace_id)
-                if conversation is None:
-                    return None
-                conversation_id = conversation.id
-            else:
-                return (
-                    db.query(WorkspaceConversation)
-                    .filter_by(workspace_id=workspace_id)
-                    .order_by(
-                        WorkspaceConversation.created_at.asc(),
-                        WorkspaceConversation.id.asc(),
-                    )
-                    .with_for_update()
-                    .first()
-                )
-        return (
-            db.query(WorkspaceConversation)
-            .filter_by(workspace_id=workspace_id, id=conversation_id)
-            .with_for_update()
-            .first()
-        )
+    def _conversation_for_update(self, db: Session, workspace_id: str, conversation_id: str) -> Optional[WorkspaceConversation]:
+        return db.query(WorkspaceConversation).filter_by(workspace_id=workspace_id, id=conversation_id).with_for_update().first()
 
-    def agent_runtime_binding(
-        self,
-        db: Session,
-        workspace_id: str,
-        conversation_id: Optional[str] = None,
-    ) -> Optional[Dict[str, Any]]:
-        """Return and durably initialize the small AGY conversation binding."""
-        workspace = self.get_workspace(db, workspace_id)
-        if workspace is None:
+    def agent_runtime_binding(self, db: Session, workspace_id: str, conversation_id: str) -> Optional[Dict[str, Any]]:
+        conversation = self.get_conversation(db, workspace_id, conversation_id)
+        if conversation is None:
             return None
-        if conversation_id is not None:
-            conversation = self.get_conversation(
-                db, workspace_id, conversation_id, create_default=False
-            )
-            if conversation is None:
-                return None
-            storage_path = conversation.sdk_storage_path
-            if not storage_path:
-                storage_path = self._conversation_storage_path(
-                    workspace_id, conversation.id
-                )
-                conversation.sdk_storage_path = storage_path
-                db.commit()
-            return {
-                "conversation_record_id": conversation.id,
-                "sdk_conversation_id": conversation.sdk_conversation_id,
-                "sdk_storage_path": storage_path,
-            }
-
-        storage_path = workspace.sdk_storage_path or self._default_conversation_storage_path(
-            workspace_id
-        )
-        if workspace.sdk_storage_path != storage_path:
-            workspace.sdk_storage_path = storage_path
+        if not conversation.sdk_storage_path:
+            conversation.sdk_storage_path = self._conversation_storage_path(workspace_id, conversation.id)
             db.commit()
         return {
-            "conversation_record_id": None,
-            "sdk_conversation_id": workspace.sdk_conversation_id,
-            "sdk_storage_path": storage_path,
+            "conversation_record_id": conversation.id,
+            "sdk_conversation_id": conversation.sdk_conversation_id,
+            "sdk_storage_path": conversation.sdk_storage_path,
         }
 
-    def save_agent_runtime_identity(
-        self,
-        db: Session,
-        workspace_id: str,
-        sdk_conversation_id: str,
-        conversation_id: Optional[str] = None,
-    ) -> bool:
-        """Persist an AGY identity to the scoped conversation/workspace binding."""
-        workspace = self.get_workspace(db, workspace_id)
-        if workspace is None:
+    def save_agent_runtime_identity(self, db: Session, workspace_id: str, sdk_conversation_id: str, conversation_id: str) -> bool:
+        conversation = self.get_conversation(db, workspace_id, conversation_id)
+        if conversation is None:
             return False
-        if conversation_id is not None:
-            conversation = self.get_conversation(
-                db, workspace_id, conversation_id, create_default=False
-            )
-            if conversation is None:
-                return False
-            conversation.sdk_conversation_id = sdk_conversation_id
-            default = self.get_conversation(
-                db, workspace_id, create_default=False
-            )
-            if default is not None and default.id == conversation.id:
-                workspace.sdk_conversation_id = sdk_conversation_id
-                workspace.sdk_storage_path = conversation.sdk_storage_path
-        else:
-            workspace.sdk_conversation_id = sdk_conversation_id
+        conversation.sdk_conversation_id = sdk_conversation_id
         db.commit()
         return True
-
-    def save_agent_checkpoint(
-        self,
-        db: Session,
-        workspace_id: str,
-        checkpoint_json: str,
-    ) -> bool:
-        workspace = self.get_workspace(db, workspace_id)
-        if workspace is None:
-            return False
-        workspace.hitl_state_json = checkpoint_json
-        db.commit()
-        return True
-
-    def consume_agent_checkpoint(
-        self,
-        db: Session,
-        workspace_id: str,
-    ) -> Optional[str]:
-        workspace = self.get_workspace(db, workspace_id)
-        if workspace is None or not workspace.hitl_state_json:
-            return None
-        payload = workspace.hitl_state_json
-        workspace.hitl_state_json = None
-        db.commit()
-        return payload
 
     def agent_turn_snapshot(
         self,
@@ -1300,6 +1202,9 @@ class WorkspaceCoreService:
             "id": turn.id,
             "conversation_id": turn.conversation_id,
             "outcome_status": turn.outcome_status,
+            "completed_at": turn.completed_at,
+            "execution_ready_at": turn.execution_ready_at,
+            "ready_for_next_run": turn.execution_ready_at is not None,
         }
 
     def acquire_conversation_lease(
@@ -1307,7 +1212,7 @@ class WorkspaceCoreService:
         db: Session,
         workspace_id: str,
         lease_token: str,
-        conversation_id: Optional[str] = None,
+        conversation_id: str,
         ttl_seconds: int = 300,
     ) -> bool:
         """Atomically reserve one scoped conversation for an active turn."""
@@ -1315,7 +1220,6 @@ class WorkspaceCoreService:
             db,
             workspace_id,
             conversation_id,
-            create_default=conversation_id is None,
         )
         if conversation is None:
             db.rollback()
@@ -1337,22 +1241,11 @@ class WorkspaceCoreService:
             if existing_expiry.tzinfo is None:
                 existing_expiry = existing_expiry.replace(tzinfo=timezone.utc)
             if existing_expiry > now and lease.lease_token != lease_token:
-                leased_turn = (
-                    db.query(WorkspaceTurn)
-                    .filter_by(
-                        id=lease.lease_token,
-                        workspace_id=workspace_id,
-                        conversation_id=conversation_id,
-                    )
-                    .one_or_none()
-                )
-                if leased_turn is None or leased_turn.outcome_status in {
-                    "running",
-                    "awaiting_input",
-                    "waiting_for_input",
-                }:
-                    db.rollback()
-                    return False
+                # A terminal turn can still be running its finally/lease
+                # cleanup. The lease row remains the exclusivity barrier
+                # until its owner releases it.
+                db.rollback()
+                return False
             lease.lease_token = lease_token
             lease.acquired_at = now
             lease.expires_at = expires_at
@@ -1378,16 +1271,50 @@ class WorkspaceCoreService:
         db: Session,
         workspace_id: str,
         lease_token: str,
-        conversation_id: Optional[str] = None,
-    ) -> None:
+        conversation_id: str,
+        *,
+        confirm_readiness: bool = False,
+    ) -> bool:
+        if not confirm_readiness:
+            return False
+
         query = db.query(WorkspaceConversationLease).filter_by(
             workspace_id=workspace_id,
             lease_token=lease_token,
+            conversation_id=conversation_id,
         )
-        if conversation_id is not None:
-            query = query.filter_by(conversation_id=conversation_id)
-        query.delete(synchronize_session=False)
+        lease = query.with_for_update().one_or_none()
+        if lease is None:
+            db.rollback()
+            return False
+
+        turn = (
+            db.query(WorkspaceTurn)
+            .filter_by(
+                id=lease_token,
+                workspace_id=workspace_id,
+                conversation_id=lease.conversation_id,
+            )
+            .with_for_update()
+            .one_or_none()
+        )
+        if not (
+            turn is not None
+            and turn.parent_turn_id is None
+            and turn.trajectory_kind == "main"
+            and turn.trajectory_id == turn.id
+            and turn.completed_at is not None
+            and turn.outcome_status in {"completed", "failed", "stopped", "cancelled"}
+        ):
+            db.rollback()
+            return False
+
+        # Persist readiness atomically with lease release. A terminal status
+        # or an unconfirmed cleanup is deliberately insufficient.
+        turn.execution_ready_at = datetime.now(timezone.utc)
+        db.delete(lease)
         db.commit()
+        return True
 
     def renew_conversation_lease(
         self,
@@ -1397,12 +1324,13 @@ class WorkspaceCoreService:
         ttl_seconds: int = 300,
         conversation_id: Optional[str] = None,
     ) -> bool:
+        if not conversation_id:
+            return False
         lookup = db.query(WorkspaceConversationLease).filter_by(
             workspace_id=workspace_id,
             lease_token=lease_token,
+            conversation_id=conversation_id,
         )
-        if conversation_id is not None:
-            lookup = lookup.filter_by(conversation_id=conversation_id)
         candidate = lookup.first()
         if candidate is None:
             return False
@@ -1411,7 +1339,6 @@ class WorkspaceCoreService:
             db,
             workspace_id,
             conversation_id,
-            create_default=False,
         )
         if conversation is None:
             db.rollback()
@@ -1445,7 +1372,7 @@ class WorkspaceCoreService:
     ) -> Optional[WorkspaceConversation]:
         if self.get_workspace(db, workspace_id) is None:
             return None
-        self.ensure_default_conversation(db, workspace_id)
+        self.ensure_initial_conversation(db, workspace_id)
         conversation = WorkspaceConversation(
             workspace_id=workspace_id,
             title=self.validate_conversation_title(
@@ -1465,7 +1392,7 @@ class WorkspaceCoreService:
         self, db: Session, workspace_id: str, conversation_id: str, title: str
     ) -> Optional[WorkspaceConversation]:
         conversation = self.get_conversation(
-            db, workspace_id, conversation_id, create_default=False
+            db, workspace_id, conversation_id
         )
         if conversation is None:
             return None
@@ -1473,31 +1400,6 @@ class WorkspaceCoreService:
         db.commit()
         db.refresh(conversation)
         return conversation
-
-    def _conversation_lease_is_active(
-        self, db: Session, workspace_id: str, conversation: WorkspaceConversation
-    ) -> bool:
-        default = self.get_conversation(db, workspace_id, create_default=False)
-        is_default = default is not None and default.id == conversation.id
-        identities = {
-            value
-            for value in (conversation.id, conversation.sdk_conversation_id)
-            if value
-        }
-        now = datetime.now(timezone.utc)
-        for lease in db.query(WorkspaceConversationLease).filter_by(
-            workspace_id=workspace_id
-        ):
-            if lease.conversation_id not in identities and not (
-                lease.conversation_id is None and is_default
-            ):
-                continue
-            expires_at = lease.expires_at
-            if expires_at.tzinfo is None:
-                expires_at = expires_at.replace(tzinfo=timezone.utc)
-            if expires_at > now:
-                return True
-        return False
 
     @staticmethod
     def _can_pin_directory_fd() -> bool:
@@ -1654,11 +1556,10 @@ class WorkspaceCoreService:
             db,
             workspace_id,
             conversation_id,
-            create_default=False,
         )
         if conversation is None:
             return None
-        if self._conversation_lease_is_active(db, workspace_id, conversation):
+        if self._conversation_active(workspace_id, conversation.id):
             raise ValueError("Não é possível excluir uma conversa com turno ativo.")
         return conversation
 
@@ -1678,7 +1579,6 @@ class WorkspaceCoreService:
             )
             .all()
         )
-        was_default = conversations[0].id == conversation.id
         replacement = next(
             (item for item in conversations if item.id != conversation.id), None
         )
@@ -1692,10 +1592,6 @@ class WorkspaceCoreService:
             replacement.sdk_storage_path = self._conversation_storage_path(
                 workspace_id, replacement.id
             )
-        workspace = self.get_workspace(db, workspace_id)
-        if workspace is not None and was_default:
-            workspace.sdk_conversation_id = replacement.sdk_conversation_id
-            workspace.sdk_storage_path = replacement.sdk_storage_path
         db.delete(conversation)
         db.commit()
         self._remove_conversation_storage(
@@ -1713,7 +1609,7 @@ class WorkspaceCoreService:
         self,
         db: Session,
         workspace_id: str,
-        conversation_id: Optional[str] = None,
+        conversation_id: str,
     ) -> List[WorkspaceChat]:
         conversation = self.get_conversation(db, workspace_id, conversation_id)
         if conversation is None:
@@ -1736,7 +1632,7 @@ class WorkspaceCoreService:
         turn_id: str,
         content: str,
     ) -> Optional[WorkspaceChat]:
-        """Persist the durable assistant projection owned by a completed turn."""
+        """Persist the durable assistant projection owned by the backend turn."""
         workspace = self.get_workspace(db, workspace_id)
         if workspace is None:
             return None
@@ -1776,101 +1672,3 @@ class WorkspaceCoreService:
         db.commit()
         db.refresh(chat)
         return chat
-
-    def save_workspace_chat_history(
-        self,
-        db: Session,
-        workspace_id: str,
-        messages: List[Any],
-        sdk_conversation_id: Optional[str] = None,
-        conversation_id: Optional[str] = None,
-    ) -> Optional[List[WorkspaceChat]]:
-        workspace = self.get_workspace(db, workspace_id)
-        if workspace is None:
-            return None
-        conversation = self.get_conversation(db, workspace_id, conversation_id)
-        if conversation is None:
-            return None
-        if sdk_conversation_id is not None:
-            from app.services.maestro_agent import validate_saved_agent_conversation_id
-
-            validate_saved_agent_conversation_id(sdk_conversation_id)
-            conversation.sdk_conversation_id = sdk_conversation_id
-            default = self.get_conversation(db, workspace_id)
-            if default is not None and conversation.id == default.id:
-                workspace.sdk_conversation_id = sdk_conversation_id
-        # Server-owned user messages (active-turn steering and new root sends)
-        # have a durable client identity. Preserve and reconcile those rows so
-        # a late whole-history PUT cannot erase a message accepted earlier by
-        # the steering endpoint.
-        existing_identified = {
-            row.client_message_id: row
-            for row in db.query(WorkspaceChat).filter(
-                WorkspaceChat.workspace_id == workspace_id,
-                WorkspaceChat.conversation_id == conversation.id,
-                WorkspaceChat.client_message_id.is_not(None),
-            ).all()
-        }
-        existing_turn_assistants = {
-            row.turn_id: row
-            for row in db.query(WorkspaceChat).filter(
-                WorkspaceChat.workspace_id == workspace_id,
-                WorkspaceChat.conversation_id == conversation.id,
-                WorkspaceChat.role == "assistant",
-                WorkspaceChat.turn_id.is_not(None),
-            ).all()
-            if row.turn_id
-        }
-        db.query(WorkspaceChat).filter(
-            WorkspaceChat.workspace_id == workspace_id,
-            WorkspaceChat.conversation_id == conversation.id,
-            WorkspaceChat.client_message_id.is_(None),
-            ~((WorkspaceChat.role == "assistant") & WorkspaceChat.turn_id.is_not(None)),
-        ).delete(synchronize_session="fetch")
-        new_chats: list[WorkspaceChat] = []
-        for message in messages:
-            if isinstance(message, dict):
-                getter = message.get
-            else:
-                getter = lambda name, default=None, item=message: getattr(
-                    item, name, default
-                )
-            role = getter("role")
-            turn_id = getter("turn_id")
-            client_message_id = getter("client_message_id")
-            existing_turn_assistant = (
-                existing_turn_assistants.get(turn_id)
-                if role == "assistant" and turn_id
-                else None
-            )
-            if existing_turn_assistant is not None:
-                # Assistant rows associated with a durable turn are reconciled
-                # by the server-side turn projection. A late browser snapshot
-                # may contain only the text seen before an SSE disconnect and
-                # must not regress the authoritative row.
-                new_chats.append(existing_turn_assistant)
-                continue
-            chat = existing_identified.get(client_message_id) if client_message_id else None
-            if chat is None:
-                chat = WorkspaceChat(
-                    workspace_id=workspace_id,
-                    conversation_id=conversation.id,
-                    client_message_id=client_message_id,
-                )
-                db.add(chat)
-            chat.candidate_id = getter("candidate_id")
-            chat.turn_id = turn_id or chat.turn_id
-            chat.role = role
-            chat.content = getter("content")
-            chat.reasoning = getter("reasoning") if role == "assistant" else None
-            incoming_delivery = getter("delivery_state")
-            # Delivery state for a server-owned steering message is monotonic.
-            # A stale browser snapshot may still say ``pending`` after the
-            # runtime has already applied/promoted the message; never let that
-            # transitional PUT regress the authoritative server state.
-            if chat.delivery_state is None:
-                chat.delivery_state = incoming_delivery
-            new_chats.append(chat)
-        db.commit()
-        db.refresh(workspace)
-        return self.get_workspace_chat_history(db, workspace_id, conversation.id)

@@ -8,7 +8,7 @@ from sqlalchemy.orm import sessionmaker
 from app.db.models import Base
 from app.db.workspace_models import Workspace, WorkspaceConversation, WorkspaceTurn
 from app.domain.agent_contract import AgentEvent, AgentEventType, AgentInputContext
-from app.services.maestro_agent import InvestigationExecutionPolicy, WorkspaceAgentRuntime
+from app.services.maestro_agent import WorkspaceAgentRuntime
 from app.services.turn_activity import TurnActivityService, public_agent_event_payload, serialize_activity
 from app.services.workspace_trajectory import WorkspaceTrajectoryService
 from google.antigravity import types as agy_types
@@ -691,9 +691,6 @@ async def test_runtime_materializes_each_accepted_child_when_agy_omits_all_child
         MagicMock(),
         bridge_factory=lambda **_: Bridge(),
         agent_factory=FakeAgent,
-        investigation_execution_policy=InvestigationExecutionPolicy(
-            max_child_trajectories_per_turn=2,
-        ),
     )
     context = AgentInputContext(
         workspace_id=workspace.id,

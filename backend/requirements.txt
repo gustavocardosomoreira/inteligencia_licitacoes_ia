@@ -30,4 +30,5 @@ reportlab
 pytest
 pytest-asyncio
 pytest-xdist
-google-antigravity==0.1.23
+google-antigravity==0.1.24
+ag-ui-antigravity==0.2.1

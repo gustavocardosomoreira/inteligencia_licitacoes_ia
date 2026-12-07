@@ -15,6 +15,39 @@ const projection = {
 const response = (body = projection, status = 200) => ({ ok: status < 400, status, json: async () => body });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
+it('shows the confirmed Benchmarking object and initial question instead of draft criteria or price items', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response({
+    ...projection, objeto: 'Compra de notebooks',
+    entry_reference: { itens: [], intencao_inicial: 'Quais garantias os órgãos exigem?' },
+  })));
+  render(<WorkspaceResearchPanel workspace={{ ...workspace, modo_operacao: 'benchmarking', criterios_json: JSON.stringify({ entry_reference: { intencao_inicial: 'Pergunta em edição' } }) }} />);
+  expect(await screen.findByText('Quais garantias os órgãos exigem?')).toBeDefined();
+  expect(screen.getByText('Compra de notebooks')).toBeDefined();
+  expect(screen.getByText('Referencial rev-2')).toBeDefined();
+  expect(screen.queryByText('Pergunta em edição')).toBeNull();
+  expect(screen.queryByText('Nenhum item estruturado neste referencial.')).toBeNull();
+});
+
+it('shows an honest empty question when Benchmarking started with only an object', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response({
+    ...projection, objeto: 'Compra de notebooks', entry_reference: { itens: [], intencao_inicial: null },
+  })));
+  render(<WorkspaceResearchPanel workspace={{ ...workspace, modo_operacao: 'benchmarking' }} />);
+  expect(await screen.findByText('Compra de notebooks')).toBeDefined();
+  expect(screen.getByText('Nenhuma pergunta ou objetivo foi definido na Início.')).toBeDefined();
+});
+
+it('retries a failed Benchmarking base read without claiming the question is absent', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(response({}, 503)).mockResolvedValueOnce(response({
+    ...projection, objeto: 'Compra de notebooks', entry_reference: { itens: [], intencao_inicial: 'Qual prazo de garantia?' },
+  })));
+  render(<WorkspaceResearchPanel workspace={{ ...workspace, modo_operacao: 'benchmarking' }} />);
+  expect(await screen.findByRole('alert')).toBeDefined();
+  expect(screen.queryByText('Nenhuma pergunta ou objetivo foi definido na Início.')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Tentar carregar base novamente' }));
+  expect(await screen.findByText('Qual prazo de garantia?')).toBeDefined();
+});
+
 it('shows the confirmed items, quantity, exclusions and specifications without using draft criteria or inventing prices', async () => {
   const fetch = vi.fn().mockResolvedValue(response());
   vi.stubGlobal('fetch', fetch);

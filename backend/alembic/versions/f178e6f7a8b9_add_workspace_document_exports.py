@@ -1,7 +1,7 @@
 """Add durable asynchronous Workspace document exports.
 
 Revision ID: f178e6f7a8b9
-Revises: f177d4e5f6a7
+Revises: f182c9d0e1f2
 """
 
 from alembic import op
@@ -9,7 +9,7 @@ import sqlalchemy as sa
 
 
 revision = "f178e6f7a8b9"
-down_revision = "f177d4e5f6a7"
+down_revision = "f182c9d0e1f2"
 branch_labels = None
 depends_on = None
 

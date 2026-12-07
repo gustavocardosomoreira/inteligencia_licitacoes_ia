@@ -74,7 +74,7 @@ def test_real_router_all_fail(mock_completion, temp_db):
 
 @pytest.mark.asyncio
 @patch("litellm.acompletion")
-async def test_real_router_async_happy_path(mock_acompletion):
+async def test_real_router_async_happy_path(mock_acompletion, temp_db):
     mock_response = MockModelResponse("Async Response", "openai/gpt-4o")
     mock_acompletion.return_value = mock_response
 
@@ -90,7 +90,7 @@ async def test_real_router_async_happy_path(mock_acompletion):
 
 @pytest.mark.asyncio
 @patch("litellm.acompletion")
-async def test_router_yields_native_provider_deltas(mock_acompletion):
+async def test_router_yields_native_provider_deltas(mock_acompletion, temp_db):
     class Chunk:
         def __init__(self, content):
             self.choices = [MagicMock(delta=MagicMock(content=content))]
@@ -110,7 +110,7 @@ async def test_router_yields_native_provider_deltas(mock_acompletion):
 
 @pytest.mark.asyncio
 @patch("litellm.acompletion")
-async def test_router_raw_stream_preserves_provider_chunks(mock_acompletion):
+async def test_router_raw_stream_preserves_provider_chunks(mock_acompletion, temp_db):
     class Chunk:
         def __init__(self):
             self.choices = [{"delta": {"tool_calls": [{"index": 0, "id": "call-1"}]}, "finish_reason": "tool_calls"}]
@@ -129,7 +129,7 @@ async def test_router_raw_stream_preserves_provider_chunks(mock_acompletion):
 
 @pytest.mark.asyncio
 @patch("litellm.acompletion")
-async def test_router_exposes_supported_reasoning_deltas_as_typed_events(mock_acompletion):
+async def test_router_exposes_supported_reasoning_deltas_as_typed_events(mock_acompletion, temp_db):
     class Chunk:
         def __init__(self, reasoning_content=None, content=None):
             self.choices = [MagicMock(delta=MagicMock(
@@ -156,7 +156,7 @@ async def test_router_exposes_supported_reasoning_deltas_as_typed_events(mock_ac
 
 @pytest.mark.asyncio
 @patch("litellm.acompletion")
-async def test_router_falls_back_only_before_a_visible_delta(mock_acompletion):
+async def test_router_falls_back_only_before_a_visible_delta(mock_acompletion, temp_db):
     class Chunk:
         def __init__(self, content):
             self.choices = [MagicMock(delta=MagicMock(content=content))]
@@ -179,7 +179,7 @@ async def test_router_falls_back_only_before_a_visible_delta(mock_acompletion):
 
 @pytest.mark.asyncio
 @patch("litellm.acompletion")
-async def test_router_does_not_mix_provider_output_after_a_visible_delta(mock_acompletion):
+async def test_router_does_not_mix_provider_output_after_a_visible_delta(mock_acompletion, temp_db):
     class Chunk:
         def __init__(self, content):
             self.choices = [MagicMock(delta=MagicMock(content=content))]

@@ -494,6 +494,170 @@ class PriceResearchCases:
             ),
         }
 
+    def compact_research_state(
+        self,
+        db: Session,
+        context: ExecutionContext,
+        workspace_id: str,
+        *,
+        referential_revision: Optional[str] = None,
+        focus_target_key: Optional[str] = None,
+        target_direct_observations_by_key: Optional[dict[str, int]] = None,
+    ) -> dict[str, Any]:
+        """Project compact canonical progress for every confirmed research target."""
+        self.revalidate_scope(db, context, workspace_id)
+        revision = self._workflow_revision(
+            db, context, workspace_id, referential_revision
+        )
+        if revision is None:
+            return {
+                "status": "needs_referential",
+                "referential_revision": None,
+                "targets": [],
+                "focused_target": None,
+                "remaining_target_keys": [],
+                "satisfied_target_keys": [],
+                "pending_target_keys": [],
+                "blocked_target_keys": [],
+                "all_targets_satisfied": False,
+            }
+
+        confirmed_targets = [
+            target
+            for target in self._referentials.targets(db, workspace_id, revision)
+            if target.get("included", True)
+        ]
+        requested_goals = dict(target_direct_observations_by_key or {})
+        confirmed_keys = {target["key"] for target in confirmed_targets}
+        unknown_keys = set(requested_goals) - confirmed_keys
+        if unknown_keys:
+            raise ValueError(
+                "Meta solicitada referencia alvo inexistente: "
+                + ", ".join(sorted(unknown_keys))
+            )
+        for key, value in requested_goals.items():
+            if isinstance(value, bool) or int(value) < 1:
+                raise ValueError(
+                    f"Meta solicitada para {key} deve ser um inteiro positivo"
+                )
+            requested_goals[key] = int(value)
+        if focus_target_key is not None:
+            self._referentials.require_target(
+                db, workspace_id, revision, focus_target_key
+            )
+
+        target_states: list[dict[str, Any]] = []
+        for target in confirmed_targets:
+            collection = self.collection_status(
+                db,
+                context,
+                workspace_id,
+                revision,
+                reference_target_key=target["key"],
+            )
+            direct_count = int(collection.get("direct_observations", 0) or 0)
+            minimum = int(
+                collection.get(
+                    "minimum_direct_observations",
+                    self.policy.minimum_direct_observations,
+                )
+            )
+            requested_goal = requested_goals.get(target["key"])
+            goal = (
+                requested_goal
+                if requested_goal is not None
+                else int(
+                    collection.get(
+                        "target_direct_observations",
+                        self.policy.target_direct_observations,
+                    )
+                )
+            )
+            target_met = direct_count >= goal
+            material_gaps: list[dict[str, Any]] = []
+            if direct_count < minimum:
+                material_gaps.append(
+                    {
+                        "code": "below_minimum",
+                        "missing_observations": minimum - direct_count,
+                    }
+                )
+
+            limitation_state = None
+            if minimum <= direct_count < goal:
+                limitation_state = "usable_below_target"
+            elif direct_count < minimum:
+                limitation_state = "below_minimum"
+
+            terminal_state = (
+                "satisfied"
+                if target_met and not material_gaps
+                else "open"
+            )
+            target_states.append(
+                {
+                    "reference_target_key": target["key"],
+                    "description": target.get("description"),
+                    "unit": target.get("unit"),
+                    "quantity": target.get("quantity"),
+                    "direct_valid_observations": direct_count,
+                    "distinct_valid_sources": int(
+                        collection.get("distinct_sources", 0) or 0
+                    ),
+                    "minimum_direct_observations": minimum,
+                    "target_direct_observations": goal,
+                    "target_goal_source": (
+                        "user_request" if requested_goal is not None else "policy_default"
+                    ),
+                    "minimum_met": bool(collection.get("minimum_met", False)),
+                    "target_met": target_met,
+                    "material_gaps": material_gaps,
+                    "limitation_state": limitation_state,
+                    "terminal_state": terminal_state,
+                    "terminal": terminal_state in {"satisfied", "blocked"},
+                }
+            )
+
+        satisfied = [
+            target["reference_target_key"]
+            for target in target_states
+            if target["terminal_state"] == "satisfied"
+        ]
+        pending = [
+            target["reference_target_key"]
+            for target in target_states
+            if target["terminal_state"] == "open"
+        ]
+        blocked = [
+            target["reference_target_key"]
+            for target in target_states
+            if target["terminal_state"] == "blocked"
+        ]
+        remaining = [
+            target["reference_target_key"]
+            for target in target_states
+            if target["terminal_state"] != "satisfied"
+        ]
+        focused = next(
+            (
+                target
+                for target in target_states
+                if target["reference_target_key"] == focus_target_key
+            ),
+            None,
+        )
+        return {
+            "status": "sucesso",
+            "referential_revision": revision,
+            "targets": target_states,
+            "focused_target": focused,
+            "remaining_target_keys": remaining,
+            "satisfied_target_keys": satisfied,
+            "pending_target_keys": pending,
+            "blocked_target_keys": blocked,
+            "all_targets_satisfied": bool(target_states) and not remaining,
+        }
+
     def get_observation(
         self,
         db: Session,
@@ -915,7 +1079,7 @@ class PriceResearchCases:
 
         result = {
             **kwargs,
-            "homologated_search_exhausted": PriceSearchState.homologated_exhausted(
+            "estimated_supplement_authorized": PriceSearchState.estimated_supplement_authorized(
                 db, workspace_id, revision, target_key,
             ),
         }
@@ -1106,6 +1270,7 @@ class PriceResearchCases:
         *, query: str, referential_revision: Optional[str] = None,
         reference_target_key: Optional[str] = None,
         objective: str = "neutral", search_limit: int = 20,
+        price_basis: str = "homologated",
     ) -> dict[str, Any]:
         """Expand PNCP sources and persist the actual target-specific outcome."""
         self.revalidate_scope(db, context, workspace_id, action="price_research.tool.expand")
@@ -1117,7 +1282,7 @@ class PriceResearchCases:
         result = self._expand_evidence(
             db, context, workspace_id, query=query, referential_revision=revision,
             reference_target_key=reference_target_key,
-            objective=objective, search_limit=search_limit,
+            objective=objective, search_limit=search_limit, price_basis=price_basis,
         )
         if reference_target_key is not None and revision:
             from app.price_research.search_state import PriceSearchState
@@ -1140,12 +1305,19 @@ class PriceResearchCases:
         reference_target_key: Optional[str] = None,
         objective: str = "neutral",
         search_limit: int = 20,
+        price_basis: str = "homologated",
     ) -> dict[str, Any]:
-        """Run bounded homologated-first Price Research expansion."""
+        """Run one bounded Price Research route chosen by the Maestro."""
         discovery, _ = self._require_workflow_dependencies()
         query_text = str(query or "").strip()
         if not query_text:
             return {"status": "erro", "erro": "query é obrigatória"}
+        basis = str(price_basis or "").strip().lower()
+        if basis not in {"homologated", "estimated"}:
+            return {
+                "status": "erro",
+                "erro": "price_basis deve ser 'homologated' ou 'estimated'",
+            }
         try:
             limit = max(1, min(int(search_limit), 50))
         except (TypeError, ValueError):
@@ -1175,59 +1347,74 @@ class PriceResearchCases:
                 "minimum_direct_observations": self.policy.minimum_direct_observations,
             }
 
-        direct_count = int(collection.get("direct_observations", 0) or 0)
-        target = int(
-            collection.get(
-                "target_direct_observations", self.policy.target_direct_observations
-            )
-        )
-        if direct_count >= target:
-            return {
-                "status": "target_met",
-                "phase": "complete",
-                "workspace_id": workspace_id,
-                "query": query_text,
-                "collection": collection,
-                "searches": [],
-                "candidates": [],
-                "homologated_search_exhausted": False,
-                "estimated_fallback_allowed": False,
-                "estimated_fallback_used": False,
-            }
+        if (
+            basis == "estimated"
+            and active_revision
+            and reference_target_key
+        ):
+            from app.price_research.search_state import PriceSearchState
+
+            if not PriceSearchState.has_homologated_search(
+                db,
+                workspace_id,
+                active_revision,
+                reference_target_key,
+            ):
+                return {
+                    "status": "estimated_requires_homologated_search",
+                    "phase": "estimated",
+                    "workspace_id": workspace_id,
+                    "query": query_text,
+                    "collection": collection,
+                    "searches": [],
+                    "candidates": [],
+                    "errors": [],
+                }
 
         if db.in_transaction():
             db.rollback()
         errors: list[str] = []
+        if basis == "homologated":
+            contract_status = "encerradas"
+            contract_error_label = "contratacoes homologadas"
+            ata_error_label = "atas homologadas"
+            source_names = ["contratacoes_encerradas", "atas_registro_preco"]
+        else:
+            contract_status = "todos"
+            contract_error_label = "contratacoes estimadas publicadas"
+            ata_error_label = "atas estimadas publicadas"
+            source_names = ["contratacoes_publicadas", "atas_registro_preco"]
+
         try:
-            homologated_contracts = discovery.search_contracts(
+            contracts = discovery.search_contracts(
                 term=query_text,
                 max_results=limit,
-                status="encerradas",
+                status=contract_status,
             ) or []
         except Exception as exc:
-            homologated_contracts = []
-            errors.append(f"contratacoes homologadas: {exc}")
+            contracts = []
+            errors.append(f"{contract_error_label}: {exc}")
         try:
-            homologated_atas = discovery.search_atas(
+            atas = discovery.search_atas(
                 term=query_text,
                 only_current=False,
                 max_results=limit,
             ) or []
         except Exception as exc:
-            homologated_atas = []
-            errors.append(f"atas homologadas: {exc}")
+            atas = []
+            errors.append(f"{ata_error_label}: {exc}")
 
-        homologated_contracts = [
+        contracts = [
             result
-            for result in homologated_contracts
-            if self._source_basis(result) == "homologated"
+            for result in contracts
+            if self._source_basis(result) == basis
         ]
-        homologated_atas = [
+        atas = [
             result
-            for result in homologated_atas
-            if self._source_basis(result) == "homologated"
+            for result in atas
+            if self._source_basis(result) == basis
         ]
-        homologated_results = [*homologated_contracts, *homologated_atas]
+        results = [*contracts, *atas]
         self._after_external_wait(
             db,
             context,
@@ -1235,128 +1422,44 @@ class PriceResearchCases:
             action="price_research.tool.expand",
             referential_revision=active_revision,
         )
-        homologated_candidates = self._persist_discovery_candidates(
+        candidates = self._persist_discovery_candidates(
             db,
             workspace_id,
-            homologated_results,
-            basis="homologated",
+            results,
+            basis=basis,
         )
-        observed_candidate_ids = {
-            observation["candidate_id"]
-            for observation in self.list_observations(db, context, workspace_id)
-        }
-        homologated_candidates = [
-            candidate
-            for candidate in homologated_candidates
-            if candidate["new_candidate"]
-            or candidate["candidate_id"] not in observed_candidate_ids
-        ]
-        homologated_route_exhausted = (
-            not errors
-            and len(homologated_contracts) < limit
-            and len(homologated_atas) < limit
-        )
-        homologated_search_exhausted = (
-            homologated_route_exhausted and not homologated_candidates
-        )
+        if basis == "homologated":
+            observed_candidate_ids = {
+                observation["candidate_id"]
+                for observation in self.list_observations(db, context, workspace_id)
+            }
+            candidates = [
+                candidate
+                for candidate in candidates
+                if candidate["new_candidate"]
+                or candidate["candidate_id"] not in observed_candidate_ids
+            ]
         searches = [
             {
-                "basis": "homologated",
-                "sources": ["contratacoes_encerradas", "atas_registro_preco"],
-                "results": len(homologated_results),
+                "basis": basis,
+                "sources": source_names,
+                "results": len(results),
                 "new_candidates": sum(
-                    item["new_candidate"] for item in homologated_candidates
+                    item["new_candidate"] for item in candidates
                 ),
-                "route_exhausted": homologated_route_exhausted,
-            }
-        ]
-        if not homologated_search_exhausted:
-            return {
-                "status": "homologated_search",
-                "phase": "homologated",
-                "workspace_id": workspace_id,
-                "query": query_text,
-                "collection": collection,
-                "searches": searches,
-                "candidates": homologated_candidates,
-                "homologated_search_exhausted": False,
-                "estimated_fallback_allowed": False,
-                "estimated_fallback_used": False,
-                "next_action": "review_homologated_candidates_before_estimated_fallback",
-                "errors": errors,
-            }
-
-        if db.in_transaction():
-            db.rollback()
-        try:
-            estimated_contracts = discovery.search_contracts(
-                term=query_text,
-                max_results=limit,
-                status="todos",
-            ) or []
-        except Exception as exc:
-            estimated_contracts = []
-            errors.append(f"contratacoes estimadas publicadas: {exc}")
-        try:
-            estimated_atas = discovery.search_atas(
-                term=query_text,
-                only_current=False,
-                max_results=limit,
-            ) or []
-        except Exception as exc:
-            estimated_atas = []
-            errors.append(f"atas estimadas publicadas: {exc}")
-        estimated_contracts = [
-            result
-            for result in estimated_contracts
-            if self._source_basis(result) == "estimated"
-        ]
-        estimated_atas = [
-            result
-            for result in estimated_atas
-            if self._source_basis(result) == "estimated"
-        ]
-        estimated_results = [*estimated_contracts, *estimated_atas]
-        self._after_external_wait(
-            db,
-            context,
-            workspace_id,
-            action="price_research.tool.expand",
-            referential_revision=active_revision,
-        )
-        estimated_candidates = self._persist_discovery_candidates(
-            db,
-            workspace_id,
-            estimated_results,
-            basis="estimated",
-        )
-        searches.append(
-            {
-                "basis": "estimated",
-                "sources": ["contratacoes_publicadas", "atas_registro_preco"],
-                "results": len(estimated_results),
-                "new_candidates": sum(
-                    item["new_candidate"] for item in estimated_candidates
-                ),
-                "route_exhausted": (
-                    len(estimated_contracts) < limit and len(estimated_atas) < limit
+                "returned_below_limit": (
+                    len(contracts) < limit and len(atas) < limit
                 ),
             }
-        )
+        ]
         return {
-            "status": (
-                "estimated_fallback" if estimated_candidates else "homologated_exhausted"
-            ),
-            "phase": "estimated",
+            "status": f"{basis}_search",
+            "phase": basis,
             "workspace_id": workspace_id,
             "query": query_text,
             "collection": collection,
             "searches": searches,
-            "candidates": estimated_candidates,
-            "homologated_search_exhausted": True,
-            "estimated_fallback_allowed": True,
-            "estimated_fallback_used": bool(estimated_candidates),
-            "next_action": "extract_and_assess_source_documents",
+            "candidates": candidates,
             "errors": errors,
         }
 

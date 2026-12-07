@@ -1291,7 +1291,11 @@ class _FailingResumeAgyAgent(_ResumingRecordingAgyAgent):
 
 
 @pytest.mark.asyncio
-async def test_agy_entry_agent_is_create_only_and_separate_from_maestro(tmp_path):
+async def test_agy_entry_agent_is_create_only_and_separate_from_maestro(tmp_path, monkeypatch):
+    from app.core.config import settings
+
+    storage_root = tmp_path / "sdk-storage"
+    monkeypatch.setattr(settings, "AGY_STORAGE_DIR", str(storage_root))
     store = EntryPreparationStore(root_dir=tmp_path / "prep")
     preparation, _token = store.create(
         mode="pesquisa_precos",
@@ -1314,6 +1318,7 @@ async def test_agy_entry_agent_is_create_only_and_separate_from_maestro(tmp_path
     assert conversation_id == "c" * 32
     assert published == [_price_proposal()]
     config = _RecordingAgyAgent.configs[0]
+    assert config.app_data_dir == str((storage_root / "_app_data").resolve())
     assert config.session_continuation_mode is agy_types.SessionContinuationMode.CREATE_ONLY
     assert {tool.__name__ for tool in config.tools} == {
         "listar_fontes",
