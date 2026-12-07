@@ -21,12 +21,16 @@ from app.workspace_core import (
 )
 
 
-def _session_factory():
-    engine = create_engine(
-        "sqlite:///:memory:",
-        connect_args={"check_same_thread": False},
-        poolclass=StaticPool,
-    )
+def _session_factory(database_path=None):
+    if database_path is None:
+        engine = create_engine(
+            "sqlite:///:memory:",
+            connect_args={"check_same_thread": False},
+            poolclass=StaticPool,
+        )
+    else:
+        # Concurrent sessions need separate connections to the same database.
+        engine = create_engine(f"sqlite:///{database_path.as_posix()}")
     Base.metadata.create_all(bind=engine)
     return sessionmaker(bind=engine, expire_on_commit=False)
 
@@ -411,8 +415,8 @@ def test_prepare_base_http_exposes_canonical_navigation_envelope():
     assert response.json()["candidate_summary"]["title"] == "Edital HTTP"
 
 
-def test_prepare_base_maps_shared_metadata_wait_timeout_to_retryable_pending_state():
-    sessions = _session_factory()
+def test_prepare_base_maps_shared_metadata_wait_timeout_to_retryable_pending_state(tmp_path):
+    sessions = _session_factory(tmp_path / "candidate-navigation.db")
     parent = "00394411000109-1-000048/2026"
     owner_started = threading.Event()
     release_owner = threading.Event()
@@ -483,8 +487,8 @@ def test_prepare_base_maps_shared_metadata_wait_timeout_to_retryable_pending_sta
     assert not owner.is_alive()
 
 
-def test_prepare_base_waiter_holds_no_request_transaction_while_owner_runs():
-    sessions = _session_factory()
+def test_prepare_base_waiter_holds_no_request_transaction_while_owner_runs(tmp_path):
+    sessions = _session_factory(tmp_path / "candidate-navigation.db")
     parent = "00394411000109-1-000054/2026"
     owner_started = threading.Event()
     release_owner = threading.Event()

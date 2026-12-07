@@ -36,13 +36,13 @@ answer and from canonical research evidence.
 5. Maestro commands that filter, highlight, scroll, or open candidate content are
    visible and reversible presentation state. They cannot alter candidate disposition,
    evidence eligibility, canonical discovery order, or persisted domain truth.
-6. Safe live activity exposes concise progress, tool state, child attribution, and
-   errors, never raw tool payloads, secrets, or arbitrary provider payloads. Separately,
-   the explicit `Exibir raciocínio` preference opts in to displaying provider-supplied
-   `THOUGHT` text while the model generates a response, when available; when off, that
-   text is hidden. This is model-provided content, not a reasoning summary synthesized
-   by the app. Status and controls must remain understandable without color and across
-   keyboard, screen-reader, reduced-motion, and touch interaction.
+6. Safe live activity exposes concise public comments when materially useful, tool
+   state, child attribution, and errors, never raw tool payloads, secrets, arbitrary
+   provider payloads, or private reasoning. Reasoning/Chain-of-Thought has no visible
+   product surface and is not summarized by the app. Public comments are optional and
+   do not form a required comment-tool cadence. Status and controls must remain
+   understandable without color and across keyboard, screen-reader, reduced-motion,
+   and touch interaction.
 7. Historical cross-candidate syntheses show the candidate population they actually
    covered. Growing the Workspace may mark an older synthesis as scoped to an earlier
    population, but never rewrites it to imply analysis of newly added candidates.

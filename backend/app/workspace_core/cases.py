@@ -1180,9 +1180,7 @@ class ConversationCases(_ScopedCases):
         db: Session,
         context: ExecutionContext,
         workspace_id: str,
-        conversation_id: Optional[str] = None,
-        *,
-        create_default: bool = True,
+        conversation_id: str,
     ):
         self._authorize(
             context,
@@ -1195,7 +1193,6 @@ class ConversationCases(_ScopedCases):
             db,
             workspace_id,
             conversation_id,
-            create_default=create_default,
         )
 
     def create(
@@ -1260,37 +1257,14 @@ class ConversationCases(_ScopedCases):
         db: Session,
         context: ExecutionContext,
         workspace_id: str,
-        conversation_id: Optional[str] = None,
+        conversation_id: str,
     ):
         conversation = self.get(db, context, workspace_id, conversation_id)
         if conversation is None:
             return None
         return self._service.get_workspace_chat_history(db, workspace_id, conversation.id)
 
-    def save_history(
-        self,
-        db: Session,
-        context: ExecutionContext,
-        workspace_id: str,
-        messages: list[Any],
-        *,
-        sdk_conversation_id: Optional[str] = None,
-        conversation_id: Optional[str] = None,
-    ):
-        self._authorize(
-            context,
-            action="conversation.history.update",
-            workspace_id=workspace_id,
-            resource_kind="conversation",
-            resource_id=conversation_id,
-        )
-        return self._service.save_workspace_chat_history(
-            db,
-            workspace_id,
-            messages,
-            sdk_conversation_id=sdk_conversation_id,
-            conversation_id=conversation_id,
-        )
+
 
     def persist_assistant_turn_message(
         self,
@@ -1323,7 +1297,7 @@ class ConversationCases(_ScopedCases):
         context: ExecutionContext,
         workspace_id: str,
         lease_token: str,
-        conversation_id: Optional[str] = None,
+        conversation_id: str,
         ttl_seconds: int = 300,
     ) -> bool:
         self._authorize(
@@ -1347,7 +1321,7 @@ class ConversationCases(_ScopedCases):
         context: ExecutionContext,
         workspace_id: str,
         lease_token: str,
-        conversation_id: Optional[str] = None,
+        conversation_id: str,
         ttl_seconds: int = 300,
     ) -> bool:
         self._authorize(
@@ -1371,8 +1345,10 @@ class ConversationCases(_ScopedCases):
         context: ExecutionContext,
         workspace_id: str,
         lease_token: str,
-        conversation_id: Optional[str] = None,
-    ) -> None:
+        conversation_id: str,
+        *,
+        confirm_readiness: bool = False,
+    ) -> bool:
         self._authorize(
             context,
             action="conversation.lease.release",
@@ -1380,11 +1356,12 @@ class ConversationCases(_ScopedCases):
             resource_kind="conversation",
             resource_id=conversation_id,
         )
-        self._service.release_conversation_lease(
+        return self._service.release_conversation_lease(
             db,
             workspace_id,
             lease_token,
             conversation_id,
+            confirm_readiness=confirm_readiness,
         )
 
 
@@ -1400,7 +1377,7 @@ class AgentTurnCases(_ScopedCases):
         db: Session,
         context: ExecutionContext,
         workspace_id: str,
-        conversation_id: Optional[str] = None,
+        conversation_id: str,
     ) -> Optional[dict[str, Any]]:
         self._authorize(
             context,
@@ -1419,7 +1396,7 @@ class AgentTurnCases(_ScopedCases):
         context: ExecutionContext,
         workspace_id: str,
         sdk_conversation_id: str,
-        conversation_id: Optional[str] = None,
+        conversation_id: str,
     ) -> bool:
         self._authorize(
             context,
@@ -1434,35 +1411,6 @@ class AgentTurnCases(_ScopedCases):
             sdk_conversation_id,
             conversation_id,
         )
-
-    def save_checkpoint(
-        self,
-        db: Session,
-        context: ExecutionContext,
-        workspace_id: str,
-        checkpoint_json: str,
-    ) -> bool:
-        self._authorize(
-            context,
-            action="agent_turn.checkpoint.write",
-            workspace_id=workspace_id,
-        )
-        return self._service.save_agent_checkpoint(
-            db, workspace_id, checkpoint_json
-        )
-
-    def consume_checkpoint(
-        self,
-        db: Session,
-        context: ExecutionContext,
-        workspace_id: str,
-    ) -> Optional[str]:
-        self._authorize(
-            context,
-            action="agent_turn.checkpoint.consume",
-            workspace_id=workspace_id,
-        )
-        return self._service.consume_agent_checkpoint(db, workspace_id)
 
     def turn_snapshot(
         self,

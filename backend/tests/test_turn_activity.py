@@ -1,3 +1,4 @@
+from app.workspace_core import WorkspaceCoreService
 import json
 from datetime import datetime, timedelta, timezone
 
@@ -22,8 +23,8 @@ from app.services.turn_activity import (
     serialize_activity,
     serialize_turn,
 )
-from app.workspace_core.service import WorkspaceCoreService
 from app.services.workspace_trajectory import WorkspaceTrajectoryService
+from app.workspace_core.service import WorkspaceCoreService
 
 
 @pytest.fixture
@@ -41,7 +42,7 @@ def db_session():
         session.close()
 
 
-@pytest.mark.parametrize('lease_minutes,expected', [(5, 0), (-1, 1)])
+@pytest.mark.parametrize("lease_minutes,expected", [(5, 0), (-1, 1)])
 def test_reconcile_orphaned_turns_after_process_restart(db_session, lease_minutes, expected):
     workspace = Workspace(
         id="restart-recovery-workspace",
@@ -78,7 +79,7 @@ def test_reconcile_orphaned_turns_after_process_restart(db_session, lease_minute
     persisted = db_session.query(WorkspaceTurn).filter_by(id=turn.id).one()
     assert reconciled == expected
     if not expected:
-        assert persisted.outcome_status == 'running'
+        assert persisted.outcome_status == "running"
         assert db_session.query(WorkspaceConversationLease).count() == 1
         return
     assert persisted.outcome_status == "failed"
@@ -126,6 +127,75 @@ def test_new_lease_owner_can_start_after_restart_and_old_lease_expiry(db_session
     assert db_session.query(WorkspaceConversationLease).filter_by(lease_token="new-owner").count() == 1
 
 
+def test_release_readiness_is_scoped_to_the_finalized_root_turn(db_session):
+    workspace = Workspace(id="readiness-ws", descricao_necessidade="objeto", criterios_json="{}")
+    conversation = WorkspaceConversation(id="readiness-chat", workspace=workspace)
+    db_session.add_all([workspace, conversation])
+    db_session.commit()
+
+    core = WorkspaceCoreService()
+    activity = TurnActivityService(db_session)
+    assert core.acquire_conversation_lease(
+        db_session, workspace.id, "root-owner", conversation.id
+    )
+    root_id = activity.start_turn(
+        workspace.id, conversation_id=conversation.id, turn_id="root-owner"
+    )
+    activity.finish_turn(workspace.id, root_id, status="completed")
+
+    assert core.release_conversation_lease(
+        db_session,
+        workspace.id,
+        root_id,
+        conversation.id,
+        confirm_readiness=True,
+    )
+    root = db_session.query(WorkspaceTurn).filter_by(id=root_id).one()
+    assert root.execution_ready_at is not None
+
+    now = datetime.now(timezone.utc)
+    child = WorkspaceTurn(
+        id="child-turn",
+        workspace_id=workspace.id,
+        conversation_id=conversation.id,
+        trajectory_id="sdk-child-turn",
+        trajectory_kind="child",
+        parent_turn_id=root_id,
+        started_at=now,
+        completed_at=now,
+        outcome_status="completed",
+    )
+    child_lease = WorkspaceConversationLease(
+        workspace_id=workspace.id,
+        conversation_id=conversation.id,
+        lease_token=child.id,
+        acquired_at=now,
+        expires_at=now + timedelta(minutes=5),
+    )
+    db_session.add_all([child, child_lease])
+    db_session.commit()
+
+    assert not core.release_conversation_lease(
+        db_session,
+        workspace.id,
+        child.id,
+        conversation.id,
+        confirm_readiness=True,
+    )
+    assert db_session.query(WorkspaceTurn).filter_by(id=child.id).one().execution_ready_at is None
+    assert db_session.query(WorkspaceConversationLease).filter_by(
+        workspace_id=workspace.id,
+        conversation_id=conversation.id,
+        lease_token=child.id,
+    ).one_or_none() is not None
+    assert not core.acquire_conversation_lease(
+        db_session,
+        workspace.id,
+        "successor-owner",
+        conversation.id,
+    )
+
+
 @pytest.mark.parametrize("lease_live", [True, False])
 def test_restart_reconciliation_preserves_children_of_a_live_root_owner(db_session, lease_live):
     workspace = Workspace(id="child-ws", descricao_necessidade="objeto", criterios_json="{}")
@@ -149,6 +219,8 @@ def test_restart_reconciliation_preserves_children_of_a_live_root_owner(db_sessi
     assert reconciled == (0 if lease_live else 2)
     assert turns[root_id].outcome_status == ("running" if lease_live else "failed")
     assert turns[child.id].outcome_status == ("running" if lease_live else "failed")
+    assert turns[root_id].execution_ready_at is None
+    assert turns[child.id].execution_ready_at is None
     if lease_live:
         service.finish_turn(workspace.id, root_id, status="completed")
         assert {turn.outcome_status for turn in service.list_turns(workspace.id)} == {"completed"}
@@ -187,6 +259,28 @@ def test_activity_projection_never_persists_hidden_reasoning_or_provider_payload
     assert "provider-signature" not in json.dumps(tool_call)
 
 
+@pytest.mark.parametrize(
+    ("event_type", "payload", "expected_status"),
+    [
+        (
+            AgentEventType.TOOL_CALL,
+            {"tool_name": "buscar_pncp", "step_id": "agy:sdk-main:2"},
+            "started",
+        ),
+        (
+            AgentEventType.TOOL_RESULT,
+            {"tool_name": "buscar_pncp", "step_id": "agy:sdk-main:2", "status": "completed"},
+            "completed",
+        ),
+    ],
+)
+def test_live_tool_projection_keeps_sdk_step_ids_internal(event_type, payload, expected_status):
+    safe = public_agent_event_payload(AgentEvent(event_type, payload))
+
+    assert safe == {"status": expected_status, "tool_name": "buscar_pncp"}
+    assert "agy:sdk-main:2" not in json.dumps(safe)
+
+
 def test_repeated_same_tool_calls_keep_distinct_safe_activity_rows(db_session):
     workspace = Workspace(
         id="repeated-tool-workspace",
@@ -197,7 +291,7 @@ def test_repeated_same_tool_calls_keep_distinct_safe_activity_rows(db_session):
     db_session.commit()
 
     service = TurnActivityService(db_session)
-    turn_id = service.start_turn("repeated-tool-workspace")
+    turn_id = service.start_turn("repeated-tool-workspace", conversation_id=WorkspaceCoreService().list_conversations(db_session, "repeated-tool-workspace")[0].id)
 
     for call_id in ("provider-call-one", "provider-call-two"):
         service.record_event(
@@ -242,6 +336,9 @@ def test_repeated_same_tool_calls_keep_distinct_safe_activity_rows(db_session):
     )
     assert "provider-call-one" not in serialized
     assert "provider-call-two" not in serialized
+    serialized_rows = [serialize_activity(row) for row in tool_rows]
+    assert len({row["id"] for row in serialized_rows}) == 2
+    assert all("step_id" not in row for row in serialized_rows)
 
 
 def test_live_checkpoint_projection_keeps_only_safe_application_handle():
@@ -279,7 +376,7 @@ def test_checkpoint_activity_keeps_safe_resume_handle_and_options(db_session):
     db_session.add(workspace)
     db_session.commit()
     service = TurnActivityService(db_session)
-    turn_id = service.start_turn("checkpoint-activity-workspace")
+    turn_id = service.start_turn("checkpoint-activity-workspace", conversation_id=WorkspaceCoreService().list_conversations(db_session, "checkpoint-activity-workspace")[0].id)
 
     row = service.record_event(
         "checkpoint-activity-workspace",
@@ -313,7 +410,7 @@ def test_distinct_checkpoints_in_one_turn_keep_distinct_ordered_activity_rows(db
     db_session.add(workspace)
     db_session.commit()
     service = TurnActivityService(db_session)
-    turn_id = service.start_turn("multi-checkpoint-workspace")
+    turn_id = service.start_turn("multi-checkpoint-workspace", conversation_id=WorkspaceCoreService().list_conversations(db_session, "multi-checkpoint-workspace")[0].id)
 
     for checkpoint_id, question in (
         ("input-priority", "Qual prioridade?"),
@@ -379,7 +476,7 @@ def test_activity_service_assigns_ordered_turn_events_and_safe_metadata(db_sessi
     db_session.commit()
 
     service = TurnActivityService(db_session)
-    turn_id = service.start_turn("activity-workspace", conversation_id="c" * 32)
+    turn_id = service.start_turn("activity-workspace", conversation_id=WorkspaceCoreService().list_conversations(db_session, "activity-workspace")[0].id)
     service.record_event(
         "activity-workspace",
         turn_id,
@@ -433,8 +530,8 @@ def test_activity_rows_are_scoped_by_workspace_and_turn(db_session):
         )
     db_session.commit()
     service = TurnActivityService(db_session)
-    turn_a = service.start_turn("activity-a")
-    turn_b = service.start_turn("activity-b")
+    turn_a = service.start_turn("activity-a", conversation_id=WorkspaceCoreService().list_conversations(db_session, "activity-a")[0].id)
+    turn_b = service.start_turn("activity-b", conversation_id=WorkspaceCoreService().list_conversations(db_session, "activity-b")[0].id)
     service.record_event("activity-a", turn_a, AgentEvent(AgentEventType.MESSAGE, {"text": "A"}))
     service.record_event("activity-b", turn_b, AgentEvent(AgentEventType.MESSAGE, {"text": "B"}))
 

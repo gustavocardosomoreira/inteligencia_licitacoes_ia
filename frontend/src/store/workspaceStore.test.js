@@ -758,84 +758,63 @@ describe('durable workspace conversation lifecycle', () => {
     window.localStorage.clear();
     useWorkspaceStore.setState({
       currentWorkspace: null,
-      threads: [{ id: 'default', title: 'Conversa Principal', messages: [], thoughts: [], sdkConversationId: null }],
-      activeThreadId: 'default',
+      threads: [],
+      activeThreadId: null,
       error: null,
     });
   });
 
-  it('creates and renames a server conversation before selecting it', async () => {
+  it('keeps only operational state when selecting a conversation', () => {
     useWorkspaceStore.setState({
       currentWorkspace: { id: 'workspace-1' },
-      threads: [{ id: 'default', title: 'Conversa Principal', messages: [], thoughts: [], sdkConversationId: null }],
-      activeThreadId: 'default',
+      threads: [],
+      activeThreadId: null,
     });
-    vi.stubGlobal('fetch', vi.fn()
-      .mockResolvedValueOnce({
-        ok: true,
-        json: async () => ({ id: 'conversation-2', title: 'Nova', created_at: null, sdk_conversation_id: null }),
-      })
-      .mockResolvedValueOnce({
-        ok: true,
-        json: async () => ({ id: 'conversation-2', title: 'Renomeada', updated_at: null }),
-      }));
 
-    const created = await useWorkspaceStore.getState().createThread('Nova');
-    expect(created.id).toBe('conversation-2');
+    useWorkspaceStore.getState().switchThread('conversation-2', {
+      id: 'conversation-2',
+      title: 'Catálogo remoto',
+      created_at: '2026-11-26T12:00:00Z',
+      updated_at: '2026-11-26T13:00:00Z',
+    });
+
     expect(useWorkspaceStore.getState().activeThreadId).toBe('conversation-2');
-    await useWorkspaceStore.getState().renameThread('conversation-2', 'Renomeada');
-    expect(useWorkspaceStore.getState().threads[1].title).toBe('Renomeada');
-    expect(fetch).toHaveBeenNthCalledWith(1, '/api/workspace/workspace-1/conversations', expect.objectContaining({ method: 'POST' }));
-    expect(fetch).toHaveBeenNthCalledWith(2, '/api/workspace/workspace-1/conversations/conversation-2', expect.objectContaining({ method: 'PATCH' }));
+    expect(useWorkspaceStore.getState().threads).toEqual([{
+      id: 'conversation-2',
+      activity: [],
+      turns: [],
+    }]);
+    expect(window.localStorage.getItem('maestro_active_conversation:workspace-1')).toBe('conversation-2');
   });
 
-  it('uses the server replacement when deleting the final conversation', async () => {
+  it('removes only the operational cache and clears persisted selection', () => {
     useWorkspaceStore.setState({
       currentWorkspace: { id: 'workspace-1' },
-      threads: [{ id: 'conversation-1', title: 'Última', messages: [], thoughts: [], sdkConversationId: null }],
+      threads: [{ id: 'conversation-1', activity: [], turns: [] }],
       activeThreadId: 'conversation-1',
     });
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
-      ok: true,
-      json: async () => ({
-        deleted_conversation_id: 'conversation-1',
-        replacement_conversation: {
-          id: 'conversation-2', title: 'Conversa Principal', created_at: null, sdk_conversation_id: null,
-        },
-      }),
-    }));
+    window.localStorage.setItem('maestro_active_conversation:workspace-1', 'conversation-1');
 
-    await useWorkspaceStore.getState().deleteThread('conversation-1');
-    expect(useWorkspaceStore.getState().threads).toHaveLength(1);
-    expect(useWorkspaceStore.getState().threads[0].id).toBe('conversation-2');
-    expect(useWorkspaceStore.getState().activeThreadId).toBe('conversation-2');
+    useWorkspaceStore.getState().removeConversationRuntime('conversation-1');
+
+    expect(useWorkspaceStore.getState().threads).toEqual([]);
+    expect(useWorkspaceStore.getState().activeThreadId).toBeNull();
+    expect(window.localStorage.getItem('maestro_active_conversation:workspace-1')).toBeNull();
   });
 
-  it('hydrates the durable default conversation when creating a workspace', async () => {
+  it('leaves catalog hydration to the remote adapter when creating a workspace', async () => {
     useWorkspaceStore.setState({
       currentWorkspace: null,
       candidates: [],
       candidatePageOffset: 200,
-      threads: [{ id: 'default', title: 'Conversa Principal', messages: [], thoughts: [], sdkConversationId: null }],
-      activeThreadId: 'default',
+      threads: [],
+      activeThreadId: null,
       conversationsLoadedForWorkspace: null,
     });
     vi.stubGlobal('fetch', vi.fn()
       .mockResolvedValueOnce({
         ok: true,
         json: async () => ({ id: 'workspace-1' }),
-      })
-      .mockResolvedValueOnce({
-        ok: true,
-        json: async () => ([
-          {
-            id: 'conversation-1',
-            title: 'Conversa Principal',
-            created_at: null,
-            updated_at: null,
-            sdk_conversation_id: null,
-          },
-        ]),
       })
       .mockResolvedValueOnce({
         ok: true,
@@ -868,35 +847,47 @@ describe('durable workspace conversation lifecycle', () => {
     );
 
     expect(workspace.id).toBe('workspace-1');
-    expect(useWorkspaceStore.getState().threads).toEqual([
-      expect.objectContaining({ id: 'conversation-1', title: 'Conversa Principal' }),
-    ]);
-    expect(useWorkspaceStore.getState().activeThreadId).toBe('conversation-1');
-    expect(fetch).toHaveBeenNthCalledWith(2, '/api/workspace/workspace-1/conversations');
-    expect(fetch.mock.calls[2][0]).toBe(
+    expect(useWorkspaceStore.getState().threads).toEqual([]);
+    expect(useWorkspaceStore.getState().activeThreadId).toBeNull();
+    expect(fetch.mock.calls.some(([url]) => String(url).endsWith('/workspace/workspace-1/conversations'))).toBe(false);
+    expect(fetch.mock.calls[1][0]).toBe(
       '/api/workspace/workspace-1/browser?view=editais&limit=50&offset=0',
     );
     expect(useWorkspaceStore.getState().candidatePageOffset).toBe(0);
   });
 
-  it('restores the last selected conversation for the workspace after a browser reload', async () => {
+  it('restores the saved conversation id without reading the remote catalog in the store', async () => {
     window.localStorage.setItem('maestro_active_conversation:workspace-1', 'conversation-2');
     useWorkspaceStore.setState({
-      currentWorkspace: { id: 'workspace-1' },
-      threads: [{ id: 'default', title: 'Conversa Principal', messages: [], thoughts: [], sdkConversationId: null }],
-      activeThreadId: 'default',
+      currentWorkspace: null,
+      threads: [],
+      activeThreadId: null,
       conversationsLoadedForWorkspace: null,
     });
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
-      ok: true,
-      json: async () => ([
-        { id: 'conversation-1', title: 'Conversa Principal', created_at: null, updated_at: null, sdk_conversation_id: null },
-        { id: 'conversation-2', title: 'Nova Conversa', created_at: null, updated_at: null, sdk_conversation_id: null },
-      ]),
+    vi.stubGlobal('fetch', vi.fn(async (url) => {
+      const value = String(url);
+      if (value === '/api/workspace/workspace-1') {
+        return { ok: true, json: async () => ({ id: 'workspace-1' }) };
+      }
+      if (value.includes('/browser?')) {
+        return {
+          ok: true,
+          json: async () => ({
+            view: 'editais', rows: [], total: 0, total_candidates: 0, total_atas: 0,
+            offset: 0, limit: 50, next_offset: null, target: null,
+          }),
+        };
+      }
+      if (value.endsWith('/candidate-decisions')) {
+        return { ok: true, json: async () => [] };
+      }
+      throw new Error(`Unexpected fetch: ${value}`);
     }));
 
-    await useWorkspaceStore.getState().loadConversations('workspace-1');
+    await useWorkspaceStore.getState().loadWorkspace('workspace-1');
 
     expect(useWorkspaceStore.getState().activeThreadId).toBe('conversation-2');
+    expect(useWorkspaceStore.getState().threads).toEqual([]);
+    expect(fetch.mock.calls.some(([url]) => String(url).endsWith('/conversations'))).toBe(false);
   });
 });

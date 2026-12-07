@@ -11,6 +11,7 @@ from app.db.connectivity import connection_budget
 from app.api.endpoints import router as api_router
 from app.api.hydration_endpoints import router as hydration_router
 from app.api.workspace_endpoints import router as workspace_router
+from app.api.agui_endpoints import create_product_agui_router
 from app.api.price_evidence_endpoints import router as price_evidence_router
 from app.api.e2e_endpoints import router as e2e_router
 from app.api.entry_preparation_endpoints import router as entry_preparation_router
@@ -103,6 +104,17 @@ def _initialize_runtime():
 app.include_router(api_router)
 app.include_router(hydration_router)
 app.include_router(workspace_router)
+app.state.maestro_agui_runtime = None
+app.include_router(create_product_agui_router())
+
+
+async def close_maestro_runtime():
+    runtime = app.state.maestro_agui_runtime
+    if runtime is not None:
+        await runtime.close()
+
+
+app.router.add_event_handler("shutdown", close_maestro_runtime)
 app.include_router(price_evidence_router)
 app.include_router(e2e_router)
 app.include_router(entry_preparation_router)

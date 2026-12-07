@@ -162,17 +162,12 @@ doc = TipoDocumentoId(11)  # Ata de Registro de Preço
 > _Avoid_: direct workspace-chat orchestration by `RouterLLM`, separate deep-mode orchestrator.
 
 > **`domain:turnActivity`** — The normalized, safe, ordered timeline associated
-> with one assistant turn. It may contain displayable reasoning summaries, tool
-> status, progress, subagent attribution, timestamps, and errors, but never raw
-> tool payloads, secrets, provider metadata, or reconstructed hidden reasoning.
-> _Avoid_: raw Chain-of-Thought, provider event dump, global thoughts list.
-
-> **`domain:reasoningVisibilityPreference`** — Explicit user opt-in controlling
-> whether provider-supplied `THOUGHT` text is displayed while the model generates a
-> response, when available. It is separate from the safe `turnActivity` projection;
-> the app does not synthesize a summary of the model's reasoning.
-> _Avoid_: model effort setting, app-generated reasoning summary, unfiltered provider payloads.
-
+> with one assistant turn. It may contain public comments, tool status, progress,
+> subagent attribution, timestamps, and errors, but never raw tool payloads, secrets,
+> provider metadata, private reasoning, or reconstructed hidden reasoning. Public
+> comments are optional and material rather than a required phase between tools.
+> _Avoid_: raw Chain-of-Thought, reasoning summaries, provider event dump, global thoughts list.
+>
 > **`domain:agentConversation`** — The canonical AGY SDK orchestration session,
 > identified by `conversation_id`. Its compactable step/message history supplies
 > future model context. It is distinct from `domain:turnActivity`, which is a

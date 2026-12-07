@@ -680,7 +680,7 @@ def test_inconsistent_canonical_scope_aborts_real_retention_atomically(database)
     assert retained.continuation_status is TrajectoryContinuationStatus.RESUMABLE
 
 
-def test_active_lease_rejects_delete_before_retention_preflight(database):
+def test_live_runtime_rejects_delete_before_retention_preflight(database):
     db = database()
     workspace_id = "ws-152-lease"
     db.add(
@@ -697,9 +697,8 @@ def test_active_lease_rejects_delete_before_retention_preflight(database):
     )
     db.add(conversation)
     db.commit()
-    service = WorkspaceCoreService()
-    assert service.acquire_conversation_lease(
-        db, workspace_id, "lease-owner-152", conversation.id
+    service = WorkspaceCoreService(
+        conversation_active=lambda w, c: (w, c) == (workspace_id, conversation.id),
     )
 
     class SpyRetention:
@@ -838,3 +837,36 @@ def test_investigation_retention_does_not_import_price_research_models():
     ).read_text(encoding="utf-8")
     assert "price_evidence_models" not in source
     assert "PriceObservation" not in source
+
+
+def test_delete_native_checkpoint_only_trajectory_preserves_semantic_state(database, monkeypatch):
+    from app.investigation.persistence import InvestigationTrajectoryRow
+
+    db = database()
+    workspace_id = "ws-152-native"
+    context, cases, investigation, scope, trajectory, conversation, evidence = _seed_open_investigation(db, workspace_id)
+    row = db.get(InvestigationTrajectoryRow, trajectory.id)
+    row.root_turn_id = row.child_turn_id = None
+    row.continuation_status = TrajectoryContinuationStatus.CHECKPOINT_ONLY.value
+    db.commit()
+    cases.checkpoint(db, context, CreateInvestigationCheckpointRequest(
+        workspace_id=workspace_id, investigation_id=investigation.id,
+        trajectory_id=trajectory.id, conversation_id=conversation.id,
+        reason="trajectory_boundary", state=CheckpointState(
+            current_scope_snapshot_id=scope.id, current_candidate_ids=(1521,),
+            progress=("Edital localizado",), next_steps=("Verificar garantia",),
+        ),
+    ))
+    retention = _retention()
+    def forbidden(*args, **kwargs):
+        pytest.fail("native retention must not read generic turn activity")
+    monkeypatch.setattr(retention._workspace_reads, "activity_summaries", forbidden)
+    ConversationCases(WorkspaceCoreService(), PermitAllAuthorizationPolicy(), retention).delete(db, context, workspace_id, conversation.id)
+    checkpoints = cases.list_checkpoints(db, context, workspace_id, investigation.id)
+    assert checkpoints[-1].state.progress == ("Edital localizado",)
+    assert checkpoints[-1].state.next_steps == ("Verificar garantia",)
+    assert checkpoints[-1].state.admitted_evidence_refs == (evidence.id,)
+    assert checkpoints[-1].conversation_id is None
+    retained = cases.list_trajectories(db, context, workspace_id, investigation.id)[0]
+    assert retained.continuation_status is TrajectoryContinuationStatus.CHECKPOINT_ONLY
+    assert retained.conversation_id is None
