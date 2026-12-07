@@ -516,24 +516,3 @@ def test_quick_viability_remains_separate_from_user_and_semantic_decisions(
     assert core.get_candidates(
         db_session, workspace.id, exclude_discarded=True
     ) == []
-
-
-def test_chat_history_rejects_invalid_sdk_identity(db_session):
-    core = WorkspaceCoreService()
-    workspace = Workspace(
-        id="workspace-chat-invalid-identity",
-        descricao_necessidade="Água mineral",
-        criterios_json="{}",
-    )
-    db_session.add(workspace)
-    db_session.commit()
-
-    with pytest.raises(ValueError, match="inválida"):
-        core.save_workspace_chat_history(
-            db_session,
-            workspace.id,
-            [WorkspaceChat(role="user", content="oi")],
-            sdk_conversation_id="x" * 31 + "_",
-        )
-
-    assert db_session.get(Workspace, workspace.id).sdk_conversation_id is None

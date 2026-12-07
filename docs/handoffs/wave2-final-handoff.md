@@ -1,6 +1,69 @@
 # Price Research effectiveness — active handoff
 
-Updated: 2026-11-22. Canonical integration target: `main`.
+Updated: 2026-12-01. Canonical integration target: `main`.
+
+## Maestro — ponte AGY -> AG-UI -> Assistant UI
+
+A implementação atual está em `codex/maestro-clean-history`. O objetivo é
+delegar o ciclo genérico de conversa às bibliotecas: AGY executa e persiste a
+conversa do agente, AG-UI transporta eventos e Assistant UI controla runtime,
+composer, transcript live e fila local. O Maestro mantém somente responsabilidades
+de produto e lacunas upstream comprovadas.
+
+Foram removidos o runtime frontend antigo, parser/SSE e montagem manual paralela,
+scheduler/readiness/leases próprios do chat, espelho de mensagens e transporte
+backend destacando tasks. Cancelamento usa o lifecycle/lock do AGY; reasoning permanece interno e não é renderizado. A fila não enviada não precisa sobreviver a restart
+e um processo que morre durante o turno pode perder apenas aquele turno.
+
+Seams customizados que permanecem: auth/workspace e contexto de licitações,
+RouterLLMBridge, `StopHook` de síntese, vínculo persistente conversa do produto ->
+conversa/save-dir AGY, tradução temporária de subagentes para
+`SUBAGENT_*`, e a pequena extensão privada de config exigida pelas versões AGY/
+ag-ui-antigravity instaladas. Nenhum deles deve virar segundo transcript, fila ou
+state machine.
+
+Contrato atual: [ponte completa](../architecture/maestro_agui_full_bridge_contract.md)
+e [migração da conversa](../architecture/maestro_assistant_ui_migration.md).
+
+Compatibilidade local com `origin/main` (`19e332b`): hydration dedicado,
+recuperação de conexão e wake durável de candidatos foram incorporados à branch
+`codex/maestro-clean-history`. O runtime AG-UI é criado no primeiro uso, preservando
+a inicialização leve da API. A validação desta composição é local; o deploy e os
+ciclos reais de sono do PostgreSQL ainda seguem os limites registrados abaixo.
+Validação focal: 236 testes distintos de backend aprovados em rodadas, 77 de
+frontend, build e diff-check verdes; Alembic tem somente o head `f182c9d0e1f2`.
+
+A conversa produtiva usa a interface aprovada e as primitives do assistant-ui. A issue
+#191 unifica live/histórico em um RunActivity recolhido por turno, com ferramentas
+e comentários públicos breves, resposta final fora e reasoning sempre oculto.
+O prompt comum define quando comentar e evita narração rotineira. Welcome em
+português, MarkdownText com hierarquia padrão, tooltips e dismiss externo da
+lista de conversas fazem parte da mesma implementação.
+
+O delta de 2026-12-04 usa duas linhas durante a execução, com tempo decorrido
+e o último rótulo de ferramenta em gerúndio entre chamadas. Texto provisório
+fica na expansão. A última fala pública vai para o transcript após conclusão
+bem-sucedida. A #191 está encerrada. Após recarregar, o histórico ainda não
+restaura ferramentas, duração ou estado terminal. A correção fica adiada até
+haver suporte upstream no `ag-ui-antigravity`.
+
+Consolidação de 2026-12-07: demonstração e variantes de protótipo retiradas.
+O caminho legado `?maestro-ui=current` permanece temporariamente para recuperação.
+O renderer genérico do registry e seus componentes de ferramentas e reasoning
+foram retirados após verificar os consumidores. Anexos, arquivos, imagem, mídia,
+TaskCard e RunActivity permanecem. Validação: 398 testes frontend, 2 cenários
+Playwright da interface aprovada, build e lint; paridade HTTP/SSE validada nos 7 cenários do contrato atual: a ferramenta
+client-side retoma a execução nativa, o resultado chega ao modelo e o transcript
+público é recuperado. A restauração do card da ferramenta continua adiada até
+suporte upstream.
+
+Validação local de #191 inclui 393 testes frontend, 3 testes do prompt backend,
+5 cenários de Configurações no navegador e o fluxo AG-UI com duas ferramentas,
+CoT oculto, expansão durante streaming e recolhimento ao concluir. Build e lint
+passam com avisos. A suíte composta HTTP/SSE foi alinhada à limitação de
+histórico registrada acima, mantendo a verificação da entrega real do resultado
+da ferramenta ao modelo. A suíte visual antiga ainda
+tem casos que injetam no store/transporte removidos e precisa de migração própria.
 
 ## Railway DEV idle-resource remediation
 
@@ -93,7 +156,7 @@ superseded.
   as the previously validated branch; only integration documentation changes.
 - The nine follow-up commits are consolidated into five logical commits after the
   existing #185–#188 implementation. Historical evaluation packets are retained.
-- Railway DEV still runs GitHub branch `dev`, commit `6d60da8`; the explicit sample-goal
+- Last validated research baseline in Railway DEV used branch `dev`, commit `6d60da8`; the explicit sample-goal
   adjustment has local regression coverage but has not received another live acceptance.
 - Production frontend/backend autodeploys were explicitly disabled with user permission
   before publishing `main`. Existing production deployments/data remain untouched.

@@ -8,7 +8,9 @@ SDK storage paths and raw tool payloads never enter these projections.
 from __future__ import annotations
 
 from dataclasses import asdict
-from typing import Any, Optional
+import re
+from typing import Any, Callable, Optional, Sequence, TYPE_CHECKING
+from uuid import NAMESPACE_URL, uuid5
 
 from sqlalchemy.orm import Session
 
@@ -18,6 +20,10 @@ from app.workspace_core.execution import AuthorizationPolicy, ExecutionContext
 from app.workspace_core.read_ports import WorkspaceCoreReadPort, WorkspaceReadPort
 
 from .cases import InvestigationCases
+from .persistence import InvestigationTrajectoryRow
+
+if TYPE_CHECKING:
+    from google.antigravity.types import Step
 from .checkpoint_safety import safe_checkpoint_state_payload
 from .models import (
     InvestigationCheckpointView,
@@ -40,10 +46,12 @@ class InvestigationProjectionService:
         *,
         price_research: Any = None,
         workspace_reads: Optional[WorkspaceReadPort] = None,
+        trajectory_history: Optional[Callable[[Session, ExecutionContext, str, str], Sequence[Step]]] = None,
     ) -> None:
         self._workspace_reads = workspace_reads or WorkspaceCoreReadPort(policy)
         self._cases = InvestigationCases(policy, workspace_reads=self._workspace_reads)
         self._price_research = price_research
+        self._trajectory_history = trajectory_history
 
     @staticmethod
     def _scope_payload(scope: Optional[InvestigationScopeSnapshot]) -> Optional[dict[str, Any]]:
@@ -248,6 +256,36 @@ class InvestigationProjectionService:
             evidence.append(item)
         return evidence
 
+    def _native_child_activity(
+        self, db: Session, context: ExecutionContext, workspace_id: str,
+        investigation_id: str, trajectory_id: str,
+    ) -> list[dict[str, Any]]:
+        if self._trajectory_history is None:
+            return []
+        row = db.query(InvestigationTrajectoryRow).filter_by(
+            id=trajectory_id, workspace_id=workspace_id, investigation_id=investigation_id,
+        ).one()
+        if not row.conversation_id or not row.provider_trajectory_ref:
+            return []
+        steps = self._trajectory_history(db, context, workspace_id, row.conversation_id)
+        activity = []
+        labels = {"DONE": "concluída", "ERROR": "com erro", "CANCELED": "cancelada",
+                  "ACTIVE": "em execução", "WAITING_FOR_USER": "aguardando resposta"}
+        for step in steps:
+            if (step.trajectory_id != row.provider_trajectory_ref
+                    or not step.parent_trajectory_id or step.type != "TOOL_CALL"):
+                continue
+            for index, call in enumerate(step.tool_calls):
+                name = call.name if isinstance(call.name, str) else ""
+                if not re.fullmatch(r"[A-Za-z0-9_.:-]{1,120}", name):
+                    name = "ferramenta"
+                activity.append({
+                    "id": str(uuid5(NAMESPACE_URL, f"{trajectory_id}:{step.id or step.step_index}:{index}")),
+                    "summary": f"{name} {labels.get(step.status, 'registrada')}.",
+                    "metadata": {"tool_name": name, "trajectory_attribution": "verified"},
+                })
+        return activity
+
     def trajectory_inspection(
         self,
         db: Session,
@@ -291,6 +329,7 @@ class InvestigationProjectionService:
         turn = None
         activity: list[dict[str, Any]] = []
         if trajectory.child_turn_id:
+            # Transitional reader for rows created by the old Maestro stream.
             turn = self._workspace_reads.runtime_turn_snapshot(
                 db, context, workspace_id, trajectory.child_turn_id
             )
@@ -301,6 +340,10 @@ class InvestigationProjectionService:
                     limit=1000,
                 )
                 activity = [serialize_activity(row) for row in rows]
+        elif self._trajectory_history is not None:
+            activity = self._native_child_activity(
+                db, context, workspace_id, investigation_id, trajectory.id
+            )
 
         admitted_ids = (
             set(checkpoint.state.admitted_evidence_refs) if checkpoint is not None else set()

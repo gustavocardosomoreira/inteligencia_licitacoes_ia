@@ -241,8 +241,6 @@ function AGYProbeResult({ state }) {
 }
 
 export function ConfigPage() {
-  const showThinking = useWorkspaceStore((state) => state.showThinking);
-  const setShowThinking = useWorkspaceStore((state) => state.setShowThinking);
   const defaultChatLayout = useWorkspaceStore((state) => state.defaultChatLayout);
   const setDefaultChatLayout = useWorkspaceStore((state) => state.setDefaultChatLayout);
   const workspaceBrowserAppearance = useWorkspaceStore((state) => state.workspaceBrowserAppearance);
@@ -819,23 +817,6 @@ export function ConfigPage() {
               <p>Comportamento do assistente durante a conversa.</p>
             </div>
             <div className="config-settings-list">
-              <div className="config-setting-row">
-                <div className="config-setting-main">
-                  <div className="config-setting-label">
-                    <strong>Exibir raciocínio</strong>
-                    <span>Quando ativado, mostra o raciocínio enviado pelo modelo enquanto ele gera a resposta.</span>
-                  </div>
-                </div>
-                <div className="config-setting-control">
-                  <span className="config-value-text">{showThinking ? 'Ativo' : 'Desativado'}</span>
-                  <ToggleSwitch
-                    checked={showThinking}
-                    label={`${showThinking ? 'Desativar' : 'Ativar'} exibição de raciocínio`}
-                    onClick={() => setShowThinking(!showThinking)}
-                  />
-                </div>
-              </div>
-
               <div className="config-setting-row">
                 <div className="config-setting-main">
                   <div className="config-setting-label">

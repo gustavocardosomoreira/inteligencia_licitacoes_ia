@@ -4,13 +4,13 @@ import json
 from pathlib import Path
 from typing import Any, Callable, Protocol
 
-from google.antigravity import Agent, CapabilitiesConfig
+from google.antigravity import Agent, CapabilitiesConfig, LocalOpenAIAgentConfig
 from google.antigravity import types as agy_types
 from google.antigravity.tools.tool_runner import ToolWithSchema
 
 from app.llm.router_bridge import RouterLLMBridge
 from app.entry_preparation.proposal import EntryProposal
-from app.services.maestro_agent import PersistentLocalOpenAIAgentConfig
+from app.services.agy_storage import default_agy_app_data_dir
 
 
 class EntryPreparationAgentError(RuntimeError):
@@ -336,7 +336,7 @@ class AgyEntryPreparationAgent:
                 harness_base_url = getattr(bridge, "harness_base_url", None)
                 if not harness_base_url:
                     harness_base_url = bridge.base_url.removesuffix("/v1")
-                config = PersistentLocalOpenAIAgentConfig(
+                config = LocalOpenAIAgentConfig(
                     model=bridge.model,
                     base_url=harness_base_url,
                     system_instructions=_system_instructions(
@@ -354,6 +354,7 @@ class AgyEntryPreparationAgent:
                     hooks=[],
                     conversation_id=conversation_id,
                     save_dir=str(save_dir),
+                    app_data_dir=default_agy_app_data_dir(),
                     session_continuation_mode=continuation_mode,
                 )
                 async with self._agent_factory(config) as agent:

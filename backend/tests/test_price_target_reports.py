@@ -9,7 +9,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from openpyxl import load_workbook
-import fitz
+import pdfplumber
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
@@ -278,8 +278,8 @@ def test_target_exports_show_unit_collection_goals_and_limitation(report_case, f
         book = load_workbook(io.BytesIO(response.content), data_only=True)
         text = "\n".join(str(cell.value) for sheet in book for row in sheet for cell in row if cell.value is not None)
     else:
-        with fitz.open(stream=response.content, filetype="pdf") as document:
-            text = "\n".join(page.get_text() for page in document)
+        with pdfplumber.open(io.BytesIO(response.content)) as document:
+            text = "\n".join(page.extract_text() or "" for page in document.pages)
     assert "rev-1:item:1" in text
     assert "MÊS/CONJUNTO" in text
     assert "Meta de coleta" in text

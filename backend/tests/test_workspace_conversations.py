@@ -5,7 +5,8 @@ import shutil
 import uuid
 from importlib import import_module
 from pathlib import Path
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
+from app.domain.agent_contract import AgentEvent, AgentEventType
 
 import pytest
 from fastapi.testclient import TestClient
@@ -100,7 +101,7 @@ def test_conversation_resources_are_durable_and_titles_are_validated(client):
     conversation = created.json()
     assert conversation["title"] == "Pesquisa homologados"
     assert conversation["id"] != default["id"]
-    assert conversation["sdk_conversation_id"] is None
+    assert "sdk_conversation_id" not in conversation
 
     invalid = client.patch(
         f"/api/workspace/{workspace_id}/conversations/{conversation['id']}",
@@ -122,50 +123,33 @@ def test_conversation_resources_are_durable_and_titles_are_validated(client):
     ]
 
 
-def test_non_default_chat_and_identity_are_isolated_per_conversation(client):
-    workspace_id = create_workspace(client)
-    default = client.get(f"/api/workspace/{workspace_id}/conversations").json()[0]
-    created = client.post(
-        f"/api/workspace/{workspace_id}/conversations", json={"title": "Outra"}
-    ).json()
-
-    saved = client.put(
-        f"/api/workspace/{workspace_id}/conversations/{created['id']}/chat",
-        json={
-            "sdk_conversation_id": "b" * 32,
-            "messages": [{"role": "user", "content": "Mensagem isolada"}],
-        },
-    )
-    assert saved.status_code == 200
-    assert saved.json()["sdk_conversation_id"] == "b" * 32
-
-    isolated = client.get(
-        f"/api/workspace/{workspace_id}/conversations/{created['id']}/chat"
-    )
-    assert [message["content"] for message in isolated.json()["messages"]] == [
-        "Mensagem isolada"
-    ]
-    default_chat = client.get(f"/api/workspace/{workspace_id}/chat")
-    assert default_chat.status_code == 200
-    assert default_chat.json()["messages"] == []
-    assert default_chat.json()["sdk_conversation_id"] is None
-
-
-def test_default_sentinel_resolves_to_durable_default_chat(client):
-    workspace_id = create_workspace(client)
-
-    response = client.put(
-        f"/api/workspace/{workspace_id}/chat",
-        json={
-            "conversation_id": "default",
-            "messages": [{"role": "user", "content": "Mensagem legada"}],
-        },
-    )
-
+def _send(client, workspace_id, conversation_id, message):
+    async def agent_stream(context, **kwargs):
+        assert context.metadata["conversation_id"] == conversation_id
+        yield AgentEvent(AgentEventType.MESSAGE, {"text": "Resposta"})
+    with patch("app.services.maestro_agent.MaestroAgentService") as agent:
+        agent.return_value.stream_run = agent_stream
+        response = client.post(f"/api/workspace/{workspace_id}/chat/stream", json={
+            "conversation_id": conversation_id, "client_message_id": uuid.uuid4().hex, "message": message,
+        })
     assert response.status_code == 200
-    saved = client.get(f"/api/workspace/{workspace_id}/chat")
-    assert saved.status_code == 200
-    assert saved.json()["messages"][0]["content"] == "Mensagem legada"
+
+
+def test_non_default_chat_and_identity_are_isolated_per_conversation(client, db_session):
+    from app.db.workspace_models import Workspace, WorkspaceConversation
+    workspace_id = create_workspace(client)
+    first = client.get(f"/api/workspace/{workspace_id}/conversations").json()[0]
+    second = client.post(f"/api/workspace/{workspace_id}/conversations", json={"title": "Outra"}).json()
+    core = WorkspaceCoreService()
+    assert core.save_agent_runtime_identity(db_session, workspace_id, "b" * 32, second["id"])
+    _send(client, workspace_id, second["id"], "Mensagem isolada")
+    isolated = client.get(f"/api/workspace/{workspace_id}/conversations/{second['id']}/chat").json()
+    assert [m["content"] for m in isolated["messages"]] == ["Mensagem isolada", "Resposta"]
+    assert "sdk_conversation_id" not in isolated
+    first_history = client.get(f"/api/workspace/{workspace_id}/conversations/{first['id']}/chat").json()
+    assert first_history == {"conversation_id": first["id"], "messages": []}
+    assert db_session.get(WorkspaceConversation, first["id"]).sdk_conversation_id is None
+    assert db_session.get(Workspace, workspace_id).sdk_conversation_id is None
 
 
 def test_delete_cascades_selected_chat_preserves_workspace_and_returns_replacement(
@@ -176,10 +160,7 @@ def test_delete_cascades_selected_chat_preserves_workspace_and_returns_replaceme
     created = client.post(
         f"/api/workspace/{workspace_id}/conversations", json={"title": "Excluir"}
     ).json()
-    client.put(
-        f"/api/workspace/{workspace_id}/conversations/{created['id']}/chat",
-        json={"messages": [{"role": "user", "content": "Apagar apenas isto"}]},
-    )
+    _send(client, workspace_id, created["id"], "Apagar apenas isto")
 
     deleted = client.delete(
         f"/api/workspace/{workspace_id}/conversations/{created['id']}"
@@ -229,7 +210,7 @@ def test_delete_cascades_conversation_owned_rows_without_touching_workspace_data
             Path(__file__).resolve().parents[1] / ".pytest-tmp" / workspace_id
         )
     )
-    default = service.ensure_default_conversation(db_session, workspace.id)
+    default = service.ensure_initial_conversation(db_session, workspace.id)
     conversation = service.create_conversation(db_session, workspace.id, "Excluir")
     db_session.add(
         WorkspaceChat(
@@ -309,7 +290,7 @@ def test_delete_removes_only_selected_agy_storage_target(db_session):
     storage_root.mkdir(parents=True)
     service = WorkspaceCoreService()
     service._default_conversation_storage_path = lambda _workspace_id: str(storage_root)
-    default = service.ensure_default_conversation(db_session, workspace.id)
+    default = service.ensure_initial_conversation(db_session, workspace.id)
     db_session.commit()
     other = service.create_conversation(db_session, workspace.id, "Outra")
     selected_target = Path(other.sdk_storage_path)
@@ -348,7 +329,7 @@ def test_delete_removes_dedicated_storage_for_default_conversation_with_siblings
     storage_root.mkdir(parents=True)
     service = WorkspaceCoreService()
     service._default_conversation_storage_path = lambda _workspace_id: str(storage_root)
-    default = service.ensure_default_conversation(db_session, workspace.id)
+    default = service.ensure_initial_conversation(db_session, workspace.id)
     other = service.create_conversation(db_session, workspace.id, "Outra")
     default_target = Path(service._conversation_storage_path(workspace.id, default.id))
     default.sdk_storage_path = str(default_target)
@@ -371,10 +352,7 @@ def test_delete_removes_dedicated_storage_for_default_conversation_with_siblings
 def test_deleting_final_conversation_creates_empty_default(client):
     workspace_id = create_workspace(client)
     default = client.get(f"/api/workspace/{workspace_id}/conversations").json()[0]
-    client.put(
-        f"/api/workspace/{workspace_id}/conversations/{default['id']}/chat",
-        json={"messages": [{"role": "user", "content": "Histórico antigo"}]},
-    )
+    _send(client, workspace_id, default["id"], "Histórico anterior")
 
     deleted = client.delete(
         f"/api/workspace/{workspace_id}/conversations/{default['id']}"
@@ -386,7 +364,7 @@ def test_deleting_final_conversation_creates_empty_default(client):
     assert client.get(f"/api/workspace/{workspace_id}/conversations").json() == [
         replacement
     ]
-    assert client.get(f"/api/workspace/{workspace_id}/chat").json()["messages"] == []
+    assert client.get(f"/api/workspace/{workspace_id}/conversations/{replacement['id']}/chat").json()["messages"] == []
 
 
 def test_conversation_rename_rejects_titles_over_the_public_limit(client):
@@ -404,7 +382,7 @@ def test_conversation_rename_rejects_titles_over_the_public_limit(client):
     assert too_long.status_code == 422
 
 
-def test_service_rejects_delete_when_conversation_lease_is_active(db_session):
+def test_service_ignores_legacy_lease_when_runtime_is_idle(db_session):
     from app.db.workspace_models import Workspace, WorkspaceConversation
 
     workspace = Workspace(
@@ -433,10 +411,9 @@ def test_service_rejects_delete_when_conversation_lease_is_active(db_session):
         cases, context, db_session, workspace.id, conversation.id
     )
     try:
-        with pytest.raises(ValueError, match="turno ativo"):
-            service.delete_conversation(db_session, workspace.id, conversation.id)
+        assert service.delete_conversation(db_session, workspace.id, conversation.id)["deleted_conversation_id"] == conversation.id
     finally:
-        service.release_conversation_lease(db_session, workspace.id, lease.token)
+        service.release_conversation_lease(db_session, workspace.id, lease.token, conversation.id)
 
 
 def test_lease_acquisition_rechecks_that_the_conversation_still_exists(db_session):
@@ -541,7 +518,7 @@ def test_delete_cleans_legacy_root_agy_files_preserves_artifacts_and_siblings(
     storage_root.mkdir(parents=True)
     service = WorkspaceCoreService()
     service._default_conversation_storage_path = lambda _workspace_id: str(storage_root)
-    default = service.ensure_default_conversation(db_session, workspace.id)
+    default = service.ensure_initial_conversation(db_session, workspace.id)
     other = service.create_conversation(db_session, workspace.id, "Outra")
 
     # Simulate legacy conversation storage directly at the root
@@ -587,7 +564,7 @@ def test_delete_refuses_path_traversal_foreign_paths(db_session):
     storage_root.mkdir(parents=True)
     service._default_conversation_storage_path = lambda _workspace_id: str(storage_root)
 
-    default = service.ensure_default_conversation(db_session, workspace.id)
+    default = service.ensure_initial_conversation(db_session, workspace.id)
     other = service.create_conversation(db_session, workspace.id, "Malicious")
     
     # Set a malicious foreign path
@@ -627,7 +604,7 @@ def test_delete_final_conversation_preserves_workspace_data_and_replacement_stor
     service._default_conversation_storage_path = lambda _workspace_id: str(storage_root)
     
     # Ensure there is only ONE conversation, acting as default, stored at root
-    default = service.ensure_default_conversation(db_session, workspace.id)
+    default = service.ensure_initial_conversation(db_session, workspace.id)
     default.sdk_storage_path = str(storage_root)
     db_session.commit()
 
@@ -669,7 +646,7 @@ def test_delete_cleans_up_symlinks_safely_without_traversal(db_session):
     service = WorkspaceCoreService()
     service._default_conversation_storage_path = lambda _workspace_id: str(storage_root)
 
-    default = service.ensure_default_conversation(db_session, workspace.id)
+    default = service.ensure_initial_conversation(db_session, workspace.id)
     default.sdk_storage_path = str(storage_root)
     db_session.commit()
 
@@ -714,7 +691,7 @@ def test_delete_conversation_with_symlink_storage_path(db_session):
     service = WorkspaceCoreService()
     service._default_conversation_storage_path = lambda _workspace_id: str(workspace_root)
 
-    default = service.ensure_default_conversation(db_session, workspace.id)
+    default = service.ensure_initial_conversation(db_session, workspace.id)
 
     # Symlink storage path pointing outside
     symlink_path = workspace_root / "conversation_symlink"
@@ -758,7 +735,7 @@ def test_delete_refuses_foreign_symlink_storage_path(db_session):
     service = WorkspaceCoreService()
     service._default_conversation_storage_path = lambda _workspace_id: str(workspace_root)
 
-    default = service.ensure_default_conversation(db_session, workspace.id)
+    default = service.ensure_initial_conversation(db_session, workspace.id)
 
     symlink_path = foreign_dir / "conversation_symlink"
     if hasattr(os, 'symlink'):
@@ -803,7 +780,7 @@ def test_delete_handles_missing_and_locked_paths(db_session):
     service = WorkspaceCoreService()
     service._default_conversation_storage_path = lambda _workspace_id: str(workspace_root)
 
-    default = service.ensure_default_conversation(db_session, workspace.id)
+    default = service.ensure_initial_conversation(db_session, workspace.id)
 
     # 1. Missing path shouldn't crash
     default.sdk_storage_path = str(workspace_root / "missing_dir")
@@ -811,7 +788,7 @@ def test_delete_handles_missing_and_locked_paths(db_session):
     service.delete_conversation(db_session, workspace.id, default.id)  # Should not raise
 
     # 2. Locked/read-only path shouldn't crash and should be removed if possible
-    conv2 = service.ensure_default_conversation(db_session, workspace.id)
+    conv2 = service.ensure_initial_conversation(db_session, workspace.id)
     conv_dir = workspace_root / conv2.id
     conv_dir.mkdir(parents=True)
     ro_file = conv_dir / "readonly.txt"
@@ -857,7 +834,7 @@ def test_delete_survives_storage_inspection_race(db_session, monkeypatch):
 
     service = WorkspaceCoreService()
     service._default_conversation_storage_path = lambda _workspace_id: str(workspace_root)
-    conversation = service.ensure_default_conversation(db_session, workspace.id)
+    conversation = service.ensure_initial_conversation(db_session, workspace.id)
     conversation.sdk_storage_path = str(storage_target)
     db_session.commit()
 
@@ -874,7 +851,7 @@ def test_delete_survives_storage_inspection_race(db_session, monkeypatch):
 
         assert result["deleted_conversation_id"] == conversation.id
         assert service.get_conversation(
-            db_session, workspace.id, conversation.id, create_default=False
+            db_session, workspace.id, conversation.id
         ) is None
     finally:
         monkeypatch.setattr(Path, "is_symlink", original_is_symlink)
@@ -913,7 +890,7 @@ def test_delete_does_not_follow_workspace_root_substitution(db_session, monkeypa
     if not service._can_pin_directory_fd():
         pytest.skip("requires descriptor-pinned cleanup")
     service._default_conversation_storage_path = lambda _workspace_id: str(workspace_root)
-    conversation = service.ensure_default_conversation(db_session, workspace.id)
+    conversation = service.ensure_initial_conversation(db_session, workspace.id)
     conversation.sdk_storage_path = str(storage_target)
     db_session.commit()
 
@@ -972,7 +949,7 @@ def test_fallback_cleanup_fails_closed_and_preserves_foreign_sentinel(
 
     service = WorkspaceCoreService()
     service._default_conversation_storage_path = lambda _workspace_id: str(workspace_root)
-    conversation = service.ensure_default_conversation(db_session, workspace.id)
+    conversation = service.ensure_initial_conversation(db_session, workspace.id)
     conversation.sdk_storage_path = str(storage_target)
     db_session.commit()
 

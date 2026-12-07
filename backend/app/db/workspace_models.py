@@ -427,6 +427,7 @@ class WorkspaceTurn(Base):
     )
     started_at = Column(DateTime(timezone=True), nullable=False, default=_utcnow)
     completed_at = Column(DateTime(timezone=True), nullable=True)
+    execution_ready_at = Column(DateTime(timezone=True), nullable=True)
     outcome_status = Column(String, nullable=False, default="running")
     # A turn may be the main Maestro trajectory or one child trajectory
     # delegated by it.  These fields are application-owned identifiers and do
@@ -465,7 +466,7 @@ class WorkspaceTurn(Base):
 
 
 class WorkspaceTurnSteering(Base):
-    """Durable ordered guidance addressed to one root Maestro turn."""
+    """Historical steering ledger and durable browser-queue admission."""
 
     __tablename__ = "workspace_turn_steering"
     __table_args__ = (
@@ -504,6 +505,7 @@ class WorkspaceTurnSteering(Base):
     requested_delivery_policy = Column(String(32), nullable=False, default="auto")
     delivery_mode = Column(String(32), nullable=True)
     status = Column(String(32), nullable=False, default="pending")
+    envelope_json = Column(Text, nullable=True)
     requested_at = Column(DateTime(timezone=True), nullable=False, default=_utcnow)
     applied_at = Column(DateTime(timezone=True), nullable=True)
     promoted_at = Column(DateTime(timezone=True), nullable=True)

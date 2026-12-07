@@ -55,7 +55,7 @@ def test_workspace_conversation_lease_is_exclusive_and_refreshable(db_session):
     db_session.add(ws)
     db_session.commit()
     service = WorkspaceCoreService()
-    conversation_a = service.ensure_default_conversation(db_session, ws.id)
+    conversation_a = service.ensure_initial_conversation(db_session, ws.id)
     conversation_b = WorkspaceConversation(workspace_id=ws.id, title="Conversa B")
     db_session.add(conversation_b)
     db_session.commit()
@@ -90,7 +90,7 @@ def test_workspace_conversation_lease_can_be_renewed_by_owner(db_session):
     db_session.add(ws)
     db_session.commit()
     service = WorkspaceCoreService()
-    conversation = service.ensure_default_conversation(db_session, ws.id)
+    conversation = service.ensure_initial_conversation(db_session, ws.id)
     db_session.commit()
 
     assert service.acquire_conversation_lease(
@@ -126,7 +126,7 @@ def test_workspace_conversation_lease_cannot_be_renewed_after_expiry(db_session)
     db_session.add(ws)
     db_session.commit()
     service = WorkspaceCoreService()
-    conversation = service.ensure_default_conversation(db_session, ws.id)
+    conversation = service.ensure_initial_conversation(db_session, ws.id)
     db_session.commit()
 
     assert service.acquire_conversation_lease(

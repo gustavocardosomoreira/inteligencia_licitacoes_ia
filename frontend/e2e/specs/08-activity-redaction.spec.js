@@ -53,6 +53,7 @@ test('E2E-08 — tool activity é visível em tempo real sem vazar payload priva
       data: {
         message: `inspecionar SSE ${runId}`,
         conversation_id: workspace.conversation_id,
+        client_message_id: `e2e-redaction-${runId}`,
       },
     });
     expect(sseResponse.ok()).toBeTruthy();

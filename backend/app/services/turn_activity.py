@@ -7,14 +7,16 @@ does not serialize SDK event payloads.
 
 from __future__ import annotations
 
-import json
+import base64
+import binascii
 import hashlib
+import json
 import re
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Optional
 
-from sqlalchemy import func
+from sqlalchemy import and_, func, or_
 from sqlalchemy.orm import Session
 
 from app.db.workspace_models import (
@@ -37,29 +39,18 @@ _MAX_TOOL_NAME_LENGTH = 120
 _MAX_SUBAGENT_ID_LENGTH = 120
 _SAFE_IDENTIFIER = re.compile(r"^[a-zA-Z0-9_.:-]+$")
 _SAFE_TRAJECTORY_LABEL = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9 .:_-]{0,119}$")
-_SAFE_RUNTIME_ERROR_MESSAGES = frozenset({
-    "Sessão AGY não encontrada.",
-    "A conversa salva do agente é inválida e não pode ser retomada.",
-})
+_HISTORY_CURSOR_VERSION = 1
+_HISTORY_CURSOR_MAX_LENGTH = 4_096
 _SAFE_ACTIVITY_EVENT_TYPES = frozenset({
     "turn", "reasoning", "tool", "progress", "checkpoint", "artifact", "message", "error",
     "steering",
 })
 
 
-class TurnStateError(ValueError):
-    """A persisted turn cannot safely perform the requested transition."""
-
-
 def _bounded_text(value: Any, *, fallback: str, limit: int = _MAX_SUMMARY_LENGTH) -> str:
     if not isinstance(value, str) or not value.strip():
         return fallback
     return value.strip()[:limit]
-
-
-def public_runtime_error_message(value: Any) -> str:
-    """Expose only stable, intentionally user-facing runtime errors."""
-    return value if isinstance(value, str) and value in _SAFE_RUNTIME_ERROR_MESSAGES else "A execução encontrou um erro."
 
 
 def _safe_identifier(value: Any, *, limit: int) -> Optional[str]:
@@ -332,7 +323,8 @@ def public_agent_event_payload(event: AgentEvent) -> dict[str, Any]:
 
     User-visible response text and supported checkpoint questions remain
     available. SDK thoughts and tool boundaries are reduced to status-only
-    envelopes so clients cannot accidentally render private payloads.
+    envelopes so clients cannot accidentally render private payloads. SDK
+    Step IDs remain internal; clients correlate events through activity IDs.
     """
     payload = dict(event.payload) if isinstance(event.payload, dict) else {}
     attribution = event_trajectory_attribution(event)
@@ -351,10 +343,8 @@ def public_agent_event_payload(event: AgentEvent) -> dict[str, Any]:
             payload.get("tool_name") or payload.get("name") or payload.get("tool"),
             limit=_MAX_TOOL_NAME_LENGTH,
         )
-        label = tool_name or "ferramenta"
         result = {
             "status": "started",
-            "step_id": _safe_step_id(payload, f"tool:{label}"),
         }
         if tool_name:
             result["tool_name"] = tool_name
@@ -367,10 +357,8 @@ def public_agent_event_payload(event: AgentEvent) -> dict[str, Any]:
             limit=_MAX_TOOL_NAME_LENGTH,
         )
         failed = payload.get("status") in {"error", "failed", "erro", "falhou"} or bool(payload.get("error"))
-        label = tool_name or "ferramenta"
         result = {
             "status": "failed" if failed else "completed",
-            "step_id": _safe_step_id(payload, f"tool:{label}"),
         }
         if tool_name:
             result["tool_name"] = tool_name
@@ -434,28 +422,227 @@ class TurnActivityService:
     def __init__(self, db: Session):
         self.db = db
 
-    def _conversation_id(self, workspace_id: str, explicit: Optional[str]) -> Optional[str]:
-        workspace = self.db.query(Workspace).filter_by(id=workspace_id).first()
-        if explicit:
-            conversation = self.db.query(WorkspaceConversation).filter_by(
-                id=explicit, workspace_id=workspace_id
-            ).first()
-            if conversation is not None:
-                return conversation.id
-            # The activity foreign keys point to durable conversations, never
-            # to the legacy SDK identity. Production routes pass an existing
-            # durable conversation id; pre-conversation fixtures remain
-            # unscoped by returning None rather than violating that FK.
-        if workspace is None:
-            return None
-        conversation = self.db.query(WorkspaceConversation).filter_by(
-            workspace_id=workspace_id
-        ).order_by(WorkspaceConversation.created_at.asc(), WorkspaceConversation.id.asc()).first()
-        return conversation.id if conversation is not None else None
-
     def _next_sequence(self, turn_id: str) -> int:
         current = self.db.query(func.max(WorkspaceTurnActivity.sequence)).filter_by(turn_id=turn_id).scalar()
         return (int(current) if current is not None else -1) + 1
+
+    @staticmethod
+    def _cursor_datetime(value: Any) -> datetime:
+        if not isinstance(value, str) or not value:
+            raise ValueError("Cursor de histórico inválido")
+        try:
+            return datetime.fromisoformat(value)
+        except ValueError as exc:
+            raise ValueError("Cursor de histórico inválido") from exc
+
+    @classmethod
+    def _decode_history_cursor(
+        cls,
+        token: str,
+        *,
+        workspace_id: str,
+        conversation_id: Optional[str],
+        turn_id: Optional[str],
+    ) -> dict[str, Any]:
+        if not isinstance(token, str) or not token or len(token) > _HISTORY_CURSOR_MAX_LENGTH:
+            raise ValueError("Cursor de histórico inválido")
+        try:
+            padding = "=" * (-len(token) % 4)
+            payload = json.loads(base64.urlsafe_b64decode(token + padding).decode("utf-8"))
+        except (binascii.Error, UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
+            raise ValueError("Cursor de histórico inválido") from exc
+        if not isinstance(payload, dict) or (
+            payload.get("v") != _HISTORY_CURSOR_VERSION
+            or payload.get("workspace_id") != workspace_id
+            or payload.get("conversation_id") != conversation_id
+            or payload.get("turn_id") != turn_id
+        ):
+            raise ValueError("Cursor de histórico incompatível com a consulta")
+
+        activity = payload.get("activity")
+        if activity is not None:
+            if not isinstance(activity, dict) or not isinstance(activity.get("id"), int):
+                raise ValueError("Cursor de atividade inválido")
+            if turn_id:
+                if not isinstance(activity.get("sequence"), int):
+                    raise ValueError("Cursor de atividade inválido")
+            else:
+                activity = {
+                    **activity,
+                    "created_at": cls._cursor_datetime(activity.get("created_at")),
+                }
+                if not isinstance(activity.get("sequence"), int):
+                    raise ValueError("Cursor de atividade inválido")
+
+        turn = payload.get("turn")
+        if turn is not None:
+            if not isinstance(turn, dict) or not isinstance(turn.get("id"), str):
+                raise ValueError("Cursor de turno inválido")
+            turn = {**turn, "started_at": cls._cursor_datetime(turn.get("started_at"))}
+
+        return {"activity": activity, "turn": turn}
+
+    @staticmethod
+    def _encode_history_cursor(
+        *,
+        workspace_id: str,
+        conversation_id: Optional[str],
+        turn_id: Optional[str],
+        activity: Optional[dict[str, Any]],
+        turn: Optional[dict[str, Any]],
+    ) -> str:
+        activity_position = dict(activity) if activity is not None else None
+        if isinstance(activity_position, dict) and isinstance(activity_position.get("created_at"), datetime):
+            activity_position["created_at"] = activity_position["created_at"].isoformat()
+        turn_position = dict(turn) if turn is not None else None
+        if isinstance(turn_position, dict) and isinstance(turn_position.get("started_at"), datetime):
+            turn_position["started_at"] = turn_position["started_at"].isoformat()
+        payload = {
+            "v": _HISTORY_CURSOR_VERSION,
+            "workspace_id": workspace_id,
+            "conversation_id": conversation_id,
+            "turn_id": turn_id,
+            "activity": activity_position,
+            "turn": turn_position,
+        }
+        encoded = base64.urlsafe_b64encode(
+            json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8")
+        ).decode("ascii")
+        return encoded.rstrip("=")
+
+    def list_history_page(
+        self,
+        workspace_id: str,
+        *,
+        conversation_id: Optional[str] = None,
+        turn_id: Optional[str] = None,
+        limit: int = 500,
+        cursor: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """Read one stable keyset page of durable turns and safe activity.
+
+        The cursor is bound to its workspace and filters. Activity and turn
+        positions advance independently because their durable timelines have
+        different ordering keys.
+        """
+        safe_limit = max(1, min(int(limit), 1_000))
+        position = self._decode_history_cursor(
+            cursor,
+            workspace_id=workspace_id,
+            conversation_id=conversation_id,
+            turn_id=turn_id,
+        ) if cursor else {"activity": None, "turn": None}
+
+        activity_query = self.db.query(WorkspaceTurnActivity).filter_by(workspace_id=workspace_id)
+        if turn_id:
+            activity_query = activity_query.filter(WorkspaceTurnActivity.turn_id == turn_id)
+        if conversation_id:
+            activity_query = activity_query.filter(WorkspaceTurnActivity.conversation_id == conversation_id)
+
+        activity_after = position["activity"]
+        if activity_after:
+            if turn_id:
+                activity_query = activity_query.filter(or_(
+                    WorkspaceTurnActivity.sequence > activity_after["sequence"],
+                    and_(
+                        WorkspaceTurnActivity.sequence == activity_after["sequence"],
+                        WorkspaceTurnActivity.id > activity_after["id"],
+                    ),
+                ))
+                activity_order = (
+                    WorkspaceTurnActivity.sequence.asc(),
+                    WorkspaceTurnActivity.id.asc(),
+                )
+            else:
+                activity_query = activity_query.filter(or_(
+                    WorkspaceTurnActivity.created_at > activity_after["created_at"],
+                    and_(
+                        WorkspaceTurnActivity.created_at == activity_after["created_at"],
+                        WorkspaceTurnActivity.sequence > activity_after["sequence"],
+                    ),
+                    and_(
+                        WorkspaceTurnActivity.created_at == activity_after["created_at"],
+                        WorkspaceTurnActivity.sequence == activity_after["sequence"],
+                        WorkspaceTurnActivity.id > activity_after["id"],
+                    ),
+                ))
+                activity_order = (
+                    WorkspaceTurnActivity.created_at.asc(),
+                    WorkspaceTurnActivity.sequence.asc(),
+                    WorkspaceTurnActivity.id.asc(),
+                )
+        elif turn_id:
+            activity_order = (
+                WorkspaceTurnActivity.sequence.asc(),
+                WorkspaceTurnActivity.id.asc(),
+            )
+        else:
+            activity_order = (
+                WorkspaceTurnActivity.created_at.asc(),
+                WorkspaceTurnActivity.sequence.asc(),
+                WorkspaceTurnActivity.id.asc(),
+            )
+
+        turn_query = self.db.query(WorkspaceTurn).filter_by(workspace_id=workspace_id)
+        if turn_id:
+            turn_query = turn_query.filter_by(id=turn_id)
+        if conversation_id:
+            turn_query = turn_query.filter_by(conversation_id=conversation_id)
+        turn_after = position["turn"]
+        if turn_after:
+            turn_query = turn_query.filter(or_(
+                WorkspaceTurn.started_at > turn_after["started_at"],
+                and_(
+                    WorkspaceTurn.started_at == turn_after["started_at"],
+                    WorkspaceTurn.id > turn_after["id"],
+                ),
+            ))
+
+        activity_rows = activity_query.order_by(*activity_order).limit(safe_limit + 1).all()
+        turn_rows = turn_query.order_by(
+            WorkspaceTurn.started_at.asc(), WorkspaceTurn.id.asc()
+        ).limit(safe_limit + 1).all()
+        has_more = len(activity_rows) > safe_limit or len(turn_rows) > safe_limit
+        activity_rows = activity_rows[:safe_limit]
+        turn_rows = turn_rows[:safe_limit]
+
+        if not has_more:
+            next_cursor = None
+        else:
+            last_activity = activity_rows[-1] if activity_rows else None
+            last_turn = turn_rows[-1] if turn_rows else None
+            activity_position = (
+                {
+                    "sequence": last_activity.sequence,
+                    "id": last_activity.id,
+                }
+                if last_activity and turn_id
+                else {
+                    "created_at": last_activity.created_at.isoformat(),
+                    "sequence": last_activity.sequence,
+                    "id": last_activity.id,
+                }
+                if last_activity
+                else activity_after
+            )
+            turn_position = (
+                {"started_at": last_turn.started_at.isoformat(), "id": last_turn.id}
+                if last_turn else turn_after
+            )
+            next_cursor = self._encode_history_cursor(
+                workspace_id=workspace_id,
+                conversation_id=conversation_id,
+                turn_id=turn_id,
+                activity=activity_position,
+                turn=turn_position,
+            )
+
+        return {
+            "activity": activity_rows,
+            "turns": turn_rows,
+            "has_more": has_more,
+            "next_cursor": next_cursor,
+        }
 
     def _append(
         self,
@@ -467,6 +654,10 @@ class TurnActivityService:
         subagent_id: Optional[str] = None,
         occurred_at: Optional[datetime] = None,
     ) -> WorkspaceTurnActivity:
+        turn = self.db.query(WorkspaceTurn).filter_by(id=turn_id, workspace_id=workspace_id).one()
+        if conversation_id is not None and conversation_id != turn.conversation_id:
+            raise ValueError("Atividade não pertence à conversa do turno.")
+        conversation_id = turn.conversation_id
         step_id = _safe_identifier(projection.get("step_id"), limit=180) or "activity"
         row = self.db.query(WorkspaceTurnActivity).filter_by(
             turn_id=turn_id,
@@ -476,7 +667,7 @@ class TurnActivityService:
         if row is None:
             row = WorkspaceTurnActivity(
                 workspace_id=workspace_id,
-                conversation_id=self._conversation_id(workspace_id, conversation_id),
+                conversation_id=conversation_id,
                 turn_id=turn_id,
                 sequence=self._next_sequence(turn_id),
                 step_id=step_id,
@@ -484,7 +675,7 @@ class TurnActivityService:
             )
             self.db.add(row)
         else:
-            row.conversation_id = self._conversation_id(workspace_id, conversation_id) or row.conversation_id
+            row.conversation_id = conversation_id
         row.event_type = projection["event_type"]
         row.status = projection["status"]
         row.summary = _bounded_text(projection.get("summary"), fallback="Atividade do agente.")
@@ -499,20 +690,17 @@ class TurnActivityService:
         self,
         workspace_id: str,
         *,
-        conversation_id: Optional[str] = None,
+        conversation_id: str,
         turn_id: Optional[str] = None,
     ) -> str:
-        resolved_conversation_id = self._conversation_id(workspace_id, conversation_id)
+        if self.db.query(WorkspaceConversation).filter_by(id=conversation_id, workspace_id=workspace_id).first() is None:
+            raise ValueError("Conversa não encontrada.")
+        resolved_conversation_id = conversation_id
         active_query = self.db.query(WorkspaceTurn).filter(
             WorkspaceTurn.workspace_id == workspace_id,
             WorkspaceTurn.outcome_status.in_(("running", "awaiting_input", "waiting_for_input")),
         )
-        if resolved_conversation_id is None:
-            active_query = active_query.filter(WorkspaceTurn.conversation_id.is_(None))
-        else:
-            active_query = active_query.filter(
-                WorkspaceTurn.conversation_id == resolved_conversation_id
-            )
+        active_query = active_query.filter(WorkspaceTurn.conversation_id == resolved_conversation_id)
         active_turn = active_query.first()
         if active_turn is not None and turn_id is not None:
             replacement_owner = (
@@ -563,9 +751,8 @@ class TurnActivityService:
         live_owner = self.db.query(WorkspaceConversationLease.workspace_id).filter(
             WorkspaceConversationLease.workspace_id == WorkspaceTurn.workspace_id,
             WorkspaceConversationLease.conversation_id == WorkspaceTurn.conversation_id,
-            WorkspaceConversationLease.lease_token == func.coalesce(
-                WorkspaceTurn.parent_turn_id, WorkspaceTurn.id
-            ),
+            WorkspaceConversationLease.lease_token
+            == func.coalesce(WorkspaceTurn.parent_turn_id, WorkspaceTurn.id),
             WorkspaceConversationLease.expires_at > func.now(),
         ).exists()
         query = self.db.query(WorkspaceTurn).filter(
@@ -635,39 +822,6 @@ class TurnActivityService:
             occurred_at=event.timestamp,
         )
 
-    def record_steering(
-        self,
-        workspace_id: str,
-        turn_id: str,
-        steering_id: str,
-        *,
-        status: str,
-        conversation_id: Optional[str] = None,
-    ) -> WorkspaceTurnActivity:
-        """Record only application-owned steering identity and delivery state."""
-        safe_status = status if status in {"received", "applied", "successor"} else "received"
-        safe_id = _safe_identifier(steering_id, limit=160)
-        if safe_id is None:
-            raise ValueError("steering_id inválido")
-        return self._append(
-            workspace_id,
-            turn_id,
-            {
-                "step_id": f"steering:{safe_id}:{safe_status}",
-                "event_type": "steering",
-                "status": safe_status,
-                "summary": (
-                    "Orientação recebida."
-                    if safe_status == "received"
-                    else "Orientação aplicada."
-                    if safe_status == "applied"
-                    else "Orientação reservada para o próximo turno."
-                ),
-                "metadata": {"steering_id": safe_id},
-            },
-            conversation_id=conversation_id,
-        )
-
     def finish_turn(
         self,
         workspace_id: str,
@@ -675,75 +829,19 @@ class TurnActivityService:
         *,
         status: str = "completed",
         conversation_id: Optional[str] = None,
-        checkpoint_id: Optional[str] = None,
-        checkpoint_question: Optional[str] = None,
-        checkpoint_options: Optional[list[Any]] = None,
     ) -> Optional[WorkspaceTurn]:
-        safe_status = status if status in {
-            "completed",
-            "failed",
-            "stopped",
-            "cancelled",
-            "awaiting_input",
-            "waiting_for_input",
-        } else "completed"
-        # Keep the established persisted compatibility spelling for callers
-        # that finish a checkpoint directly. Live controls use
-        # mark_awaiting_input and retain the modern in-memory state.
-        if safe_status == "awaiting_input" and checkpoint_id is not None:
-            safe_status = "waiting_for_input"
-        if safe_status in {"awaiting_input", "waiting_for_input"} and not _safe_identifier(
-            checkpoint_id, limit=200
-        ):
-            raise ValueError("checkpoint_id is required for a waiting turn")
-        turn = self.db.query(WorkspaceTurn).filter_by(
-            id=turn_id,
-            workspace_id=workspace_id,
-        ).one_or_none()
+        if status not in {"completed", "failed", "stopped", "cancelled"}:
+            raise ValueError("O fechamento exige um estado terminal.")
+        query = self.db.query(WorkspaceTurn).filter_by(id=turn_id, workspace_id=workspace_id)
+        if conversation_id is not None:
+            query = query.filter_by(conversation_id=conversation_id)
+        turn = query.one_or_none()
         if turn is not None:
-            # An input-required turn remains live until the answer or a
-            # cancellation arrives.  Do not make a resumable-looking row
-            # appear terminal merely because its current stream iteration
-            # yielded a checkpoint.
-            turn.completed_at = (
-                None
-                if safe_status in {"awaiting_input", "waiting_for_input"}
-                else datetime.now(timezone.utc)
-            )
-            turn.outcome_status = safe_status
-            if safe_status in {"awaiting_input", "waiting_for_input"}:
-                turn.checkpoint_id = _safe_identifier(checkpoint_id, limit=200)
-                turn.checkpoint_question = _bounded_text(
-                    checkpoint_question,
-                    fallback="O agente aguarda uma decisão.",
-                )
-                turn.checkpoint_options_json = json.dumps(
-                    _safe_checkpoint_options(checkpoint_options),
-                    ensure_ascii=False,
-                )
-            turn.conversation_id = self._conversation_id(workspace_id, conversation_id) or turn.conversation_id
+            turn.completed_at = datetime.now(timezone.utc)
+            turn.outcome_status = status
             self.db.commit()
-            if safe_status not in {"awaiting_input", "waiting_for_input"}:
-                WorkspaceTrajectoryService(self.db).finish_children(
-                    workspace_id,
-                    turn.id,
-                    status=safe_status,
-                )
+            WorkspaceTrajectoryService(self.db).finish_children(workspace_id, turn.id, status=status)
         return turn
-
-    def resume_turn(self, workspace_id: str, checkpoint_id: str) -> WorkspaceTurn:
-        """Legacy compatibility guard: only a live in-memory controller resumes turns."""
-        turn = (
-            self.db.query(WorkspaceTurn)
-            .filter(
-                WorkspaceTurn.workspace_id == workspace_id,
-                WorkspaceTurn.outcome_status.in_(("awaiting_input", "waiting_for_input")),
-            )
-            .first()
-        )
-        if turn is None or not turn.checkpoint_id:
-            raise TurnStateError("O turno não possui um identificador seguro para retomar.")
-        raise TurnStateError("O turno não possui um identificador seguro para retomar.")
 
     def mark_awaiting_input(
         self,
@@ -759,10 +857,8 @@ class TurnActivityService:
         ).one_or_none()
         if turn is not None and turn.outcome_status == "running":
             turn.outcome_status = "awaiting_input"
-            turn.conversation_id = (
-                self._conversation_id(workspace_id, conversation_id)
-                or turn.conversation_id
-            )
+            if conversation_id is not None and conversation_id != turn.conversation_id:
+                raise ValueError("Turno não pertence à conversa.")
             self.db.commit()
         return turn
 
@@ -808,8 +904,30 @@ class TurnActivityService:
             query = query.filter_by(conversation_id=conversation_id)
         return query.order_by(WorkspaceTurn.started_at.asc(), WorkspaceTurn.id.asc()).limit(safe_limit).all()
 
+    def latest_root_turn(
+        self,
+        workspace_id: str,
+        conversation_id: str,
+    ) -> Optional[WorkspaceTurn]:
+        """Return the latest durable root turn for a conversation."""
+        return (
+            self.db.query(WorkspaceTurn)
+            .filter_by(
+                workspace_id=workspace_id,
+                conversation_id=conversation_id,
+                parent_turn_id=None,
+            )
+            .order_by(WorkspaceTurn.started_at.desc(), WorkspaceTurn.id.desc())
+            .first()
+        )
+
 
 def serialize_activity(row: WorkspaceTurnActivity) -> dict[str, Any]:
+    """Serialize safe activity with its application-owned row ID.
+
+    The persisted step_id remains an internal correlation key and is not part
+    of the public activity contract.
+    """
     try:
         metadata = json.loads(row.metadata_json or "{}")
     except (TypeError, json.JSONDecodeError):
@@ -821,7 +939,6 @@ def serialize_activity(row: WorkspaceTurnActivity) -> dict[str, Any]:
         else "message"
     )
     status = _safe_identifier(row.status, limit=40) or "updated"
-    step_id = _safe_identifier(row.step_id, limit=180) or f"{event_type}:activity"
     summary = _safe_activity_summary(event_type, status, metadata, row.summary)
     turn = row.turn
     parent_turn_id = _safe_identifier(
@@ -840,10 +957,9 @@ def serialize_activity(row: WorkspaceTurnActivity) -> dict[str, Any]:
         trajectory_attribution = "unverified" if trajectory_kind == "child" else None
     result = {
         "id": row.id,
-        "conversation_id": row.conversation_id,
+        "conversation_id": row.conversation_id or getattr(turn, "conversation_id", None),
         "turn_id": row.turn_id,
         "sequence": row.sequence,
-        "step_id": step_id,
         "event_type": event_type,
         "type": event_type,
         "status": status,
@@ -878,13 +994,15 @@ def serialize_turn(turn: WorkspaceTurn) -> dict[str, Any]:
         }
         else "failed"
     )
-    if outcome_status == "awaiting_input":
-        outcome_status = "waiting_for_input"
+    if outcome_status == "waiting_for_input":
+        outcome_status = "awaiting_input"
     result = {
         "id": turn.id,
         "conversation_id": turn.conversation_id,
         "started_at": turn.started_at,
         "completed_at": turn.completed_at,
+        "execution_ready_at": turn.execution_ready_at,
+        "ready_for_next_run": turn.execution_ready_at is not None,
         "outcome_status": outcome_status,
         "parent_turn_id": _safe_identifier(turn.parent_turn_id, limit=180),
         "trajectory_kind": turn.trajectory_kind if turn.trajectory_kind in {"main", "child"} else None,
@@ -894,19 +1012,4 @@ def serialize_turn(turn: WorkspaceTurn) -> dict[str, Any]:
         subagent_id = _safe_identifier(turn.trajectory_id, limit=_MAX_SUBAGENT_ID_LENGTH)
         if subagent_id:
             result["subagent_id"] = subagent_id
-    if outcome_status == "waiting_for_input":
-        checkpoint_id = _safe_identifier(turn.checkpoint_id, limit=200)
-        if checkpoint_id:
-            result["checkpoint_id"] = checkpoint_id
-        if isinstance(turn.checkpoint_question, str) and turn.checkpoint_question.strip():
-            result["checkpoint_question"] = _bounded_text(
-                turn.checkpoint_question,
-                fallback="O agente aguarda uma decisão.",
-            )
-        try:
-            result["checkpoint_options"] = _safe_checkpoint_options(
-                json.loads(turn.checkpoint_options_json or "[]")
-            )
-        except (TypeError, ValueError, json.JSONDecodeError):
-            result["checkpoint_options"] = []
     return result

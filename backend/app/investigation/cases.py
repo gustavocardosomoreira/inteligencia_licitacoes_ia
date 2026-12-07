@@ -5,7 +5,8 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import asdict
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Optional, Sequence
+from uuid import NAMESPACE_URL, uuid5
 
 from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
@@ -202,6 +203,15 @@ class InvestigationCases:
             ]
         )
 
+    def _require_conversation(
+        self, db: Session, context: ExecutionContext, workspace_id: str,
+        conversation_id: Optional[str],
+    ) -> None:
+        if conversation_id is not None and self._workspace_reads.conversation_snapshot(
+            db, context, workspace_id, conversation_id
+        ) is None:
+            raise ValueError("Conversa não pertence ao workspace solicitado")
+
     def _runtime_turns(
         self,
         db: Session,
@@ -210,12 +220,7 @@ class InvestigationCases:
         conversation_id: Optional[str],
         turn_refs: tuple[tuple[str, Optional[str]], ...],
     ) -> dict[str, RuntimeTurnReadSnapshot]:
-        if conversation_id is not None:
-            conversation = self._workspace_reads.conversation_snapshot(
-                db, context, workspace_id, conversation_id
-            )
-            if conversation is None:
-                raise ValueError("Conversa não pertence ao workspace solicitado")
+        self._require_conversation(db, context, workspace_id, conversation_id)
 
         turns: dict[str, RuntimeTurnReadSnapshot] = {}
         for label, turn_id in turn_refs:
@@ -1553,16 +1558,16 @@ class InvestigationCases:
         context: ExecutionContext,
         plan: InvestigationTrajectoryPlan,
         *,
-        root_turn_id: str,
+        conversation_id: Optional[str] = None,
+        native_trajectory_ids: Optional[Sequence[str]] = None,
+        root_turn_id: Optional[str] = None,
         can_resume_provider_trajectory: Optional[Callable[[str], bool]] = None,
     ) -> list[InvestigationTrajectoryView]:
-        """Bind verified application child turns to one prepared Investigation plan.
+        """Register children observed in the authorized native AGY run.
 
-        ``WorkspaceTrajectoryService`` has already converted provider trajectory
-        identifiers into application-owned child rows before this method runs.
-        Retrying this registration is idempotent because the public child
-        ``trajectory_id`` is stable and checkpoints are created at most once per
-        registered child trajectory.
+        The runtime supplies only child identities observed for this plan's run,
+        not an entire historical conversation. Provider ids stay private.
+        The root_turn_id form is transitional until the old stream is removed.
         """
         if plan.workspace_id != context.workspace_id:
             raise ValueError("Trajectory plan não pertence ao ExecutionContext")
@@ -1572,24 +1577,47 @@ class InvestigationCases:
             workspace_id=plan.workspace_id,
             investigation_id=plan.investigation_id,
         )
-        root = self._workspace_reads.runtime_turn_snapshot(
-            db, context, plan.workspace_id, root_turn_id
-        )
-        if root is None or root.parent_turn_id is not None:
-            raise ValueError("Root turn da Investigation não foi encontrado")
-        children = self._workspace_reads.child_runtime_turns(
-            db, context, plan.workspace_id, root_turn_id
-        )
-        if not children:
-            return []
+        native = native_trajectory_ids is not None
+        if native:
+            if root_turn_id is not None or not conversation_id:
+                raise ValueError("Conversa obrigatória para registrar trajetórias nativas")
+            self._require_conversation(db, context, plan.workspace_id, conversation_id)
+            provider_ids = tuple(dict.fromkeys(native_trajectory_ids))
+            children = [
+                (
+                    str(uuid5(NAMESPACE_URL, json.dumps(
+                        [plan.workspace_id, conversation_id, provider_id],
+                        ensure_ascii=False,
+                    ))),
+                    provider_id,
+                    None,
+                    conversation_id,
+                )
+                for provider_id in provider_ids if provider_id
+            ]
+        else:
+            # Keep the existing caller working until the composed AG-UI cutover.
+            if not root_turn_id:
+                raise ValueError("Root turn da Investigation não foi informado")
+            root = self._workspace_reads.runtime_turn_snapshot(
+                db, context, plan.workspace_id, root_turn_id
+            )
+            if root is None or root.parent_turn_id is not None:
+                raise ValueError("Root turn da Investigation não foi encontrado")
+            children = [
+                (str(child.trajectory_id or "").strip(),
+                 str(child.sdk_trajectory_id or "").strip() or None,
+                 child.id, child.conversation_id)
+                for child in self._workspace_reads.child_runtime_turns(
+                    db, context, plan.workspace_id, root_turn_id
+                )
+            ]
 
         resume_probe = can_resume_provider_trajectory or (lambda _provider_ref: False)
         linked: list[InvestigationTrajectoryView] = []
-        for index, child in enumerate(children):
-            public_id = str(child.trajectory_id or "").strip()
+        for index, (public_id, provider_ref, child_turn_id, child_conversation_id) in enumerate(children):
             if not public_id:
                 continue
-            provider_ref = str(child.sdk_trajectory_id or "").strip() or None
             provider_resumable = False
             if provider_ref is not None:
                 try:
@@ -1621,9 +1649,9 @@ class InvestigationCases:
                     raise ValueError(
                         "Adapter retomou uma identidade de trajetória diferente da preparada"
                     )
-                row.conversation_id = child.conversation_id or row.conversation_id
+                row.conversation_id = child_conversation_id or row.conversation_id
                 row.root_turn_id = root_turn_id
-                row.child_turn_id = child.id
+                row.child_turn_id = child_turn_id
                 row.last_activity_at = _utcnow()
                 row.continuation_status = (
                     TrajectoryContinuationStatus.RESUMABLE.value
@@ -1654,9 +1682,9 @@ class InvestigationCases:
                         trajectory_id=public_id,
                         purpose=plan.purpose,
                         candidate_id=plan.candidate_id,
-                        conversation_id=child.conversation_id,
+                        conversation_id=child_conversation_id,
                         root_turn_id=root_turn_id,
-                        child_turn_id=child.id,
+                        child_turn_id=child_turn_id,
                         provider_trajectory_ref=provider_ref,
                         predecessor_trajectory_id=predecessor_id,
                         replacement_reason=replacement_reason,
@@ -1675,7 +1703,8 @@ class InvestigationCases:
                     investigation_id=plan.investigation_id,
                     workspace_id=plan.workspace_id,
                     trajectory_id=trajectory.id,
-                    turn_id=child.id,
+                    turn_id=child_turn_id,
+                    reason="trajectory_boundary",
                 )
                 .first()
             )
@@ -1729,8 +1758,8 @@ class InvestigationCases:
                     workspace_id=plan.workspace_id,
                     investigation_id=plan.investigation_id,
                     trajectory_id=trajectory.id,
-                    conversation_id=child.conversation_id,
-                    turn_id=child.id,
+                    conversation_id=child_conversation_id,
+                    turn_id=child_turn_id,
                     reason="trajectory_boundary",
                     state=CheckpointState(
                         current_scope_snapshot_id=previous_state.current_scope_snapshot_id,
@@ -1742,7 +1771,17 @@ class InvestigationCases:
                                 else ()
                             )
                         ),
-                        progress=("Trajetória focada registrada no limite do turno.",),
+                        scope_changes=previous_state.scope_changes,
+                        progress=tuple(dict.fromkeys((
+                            *previous_state.progress,
+                            "Trajetória focada registrada no limite do turno.",
+                        ))),
+                        decisions=previous_state.decisions,
+                        constraints=previous_state.constraints,
+                        attempted_paths=previous_state.attempted_paths,
+                        open_hypotheses=previous_state.open_hypotheses,
+                        open_questions=previous_state.open_questions,
+                        next_steps=previous_state.next_steps,
                         important_source_refs=tuple(
                             dict.fromkeys(
                                 (*previous_state.important_source_refs, *source_refs)
@@ -1809,6 +1848,16 @@ class InvestigationCases:
                 or existing.investigation_id != request.investigation_id
             ):
                 raise ValueError("trajectory_id já pertence a outra Investigation")
+            if (
+                request.conversation_id is not None
+                and existing.conversation_id != request.conversation_id
+            ):
+                raise ValueError("Trajectory não pertence à conversa informada")
+            if (
+                request.provider_trajectory_ref is not None
+                and existing.provider_trajectory_ref != request.provider_trajectory_ref
+            ):
+                raise ValueError("Identidade da trajetória não corresponde ao registro existente")
             return self._trajectory_view(existing)
 
         if request.candidate_id is not None:
