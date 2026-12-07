@@ -70,7 +70,8 @@ def upgrade():
         sqlite_where=sa.text("status IN ('queued', 'running')"),
         postgresql_where=sa.text("status IN ('queued', 'running')"),
     )
-    op.alter_column("workspace_document_exports", "recovery_count", server_default=None)
+    with op.batch_alter_table("workspace_document_exports") as batch:
+        batch.alter_column("recovery_count", server_default=None)
 
 
 def downgrade():
