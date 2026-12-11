@@ -19,6 +19,7 @@ class PriceSearchState:
         query: str,
         result: dict[str, Any],
         actor: str,
+        commit: bool = True,
     ) -> str | None:
         """Called only by the expansion case after its source I/O and revalidation."""
         if not result.get("searches") or result.get("status") == "erro":
@@ -50,7 +51,10 @@ class PriceSearchState:
             recorded_by=actor, created_at=now,
         )
         db.add(receipt)
-        db.commit()
+        if commit:
+            db.commit()
+        else:
+            db.flush()
         return receipt.id
 
     @staticmethod

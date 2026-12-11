@@ -492,6 +492,26 @@ def test_background_owner_and_foreground_waiter_share_metadata_then_retry_after_
     assert calls == 2
 
 
+def test_metadata_owner_rechecks_cache_after_claim(sessions, monkeypatch):
+    transport = FakeTransport({"metadata": {"objetoCompra": "shared"}})
+    acquisition = ProcurementAcquisition(transport)
+    other = ProcurementAcquisition(transport)
+    claim = acquisition._claim_inflight
+
+    def claim_after_other_finishes(key):
+        with sessions() as db:
+            other.hydrate(db, NCP, [ResourceKind.METADATA])
+        return claim(key)
+
+    monkeypatch.setattr(acquisition, "_claim_inflight", claim_after_other_finishes)
+    with sessions() as db:
+        result = acquisition.hydrate(db, NCP, [ResourceKind.METADATA])
+
+    assert result.get(ResourceKind.METADATA).data == {"objetoCompra": "shared"}
+    assert result.get(ResourceKind.METADATA).from_cache
+    assert transport.calls == [(NCP, "metadata")]
+
+
 def test_metadata_waiter_timeout_does_not_release_owner_or_start_duplicate(sessions):
     owner_started = threading.Event()
     release_owner = threading.Event()

@@ -739,6 +739,9 @@ class WorkspaceBrowserCases(_ScopedCases):
                 )
             ),
             "local": cls._text(entity.get("local")) or cls._local(entity),
+            "data_publicacao": cls._text(
+                cls._first(entity, "dataPublicacaoPncp", "data_publicacao_pncp", "data_publicacao")
+            ),
             "permite_adesao": cls._first(
                 entity, "permite_adesao", "permiteAdesao", "possibilidadeAdesao"
             ),
@@ -819,6 +822,9 @@ class WorkspaceBrowserCases(_ScopedCases):
                     "local": self._local(metadata)
                     or self._text(discovery.get("local"))
                     or candidate.uf,
+                    "data_publicacao": self._text(
+                        self._first(metadata, "dataPublicacaoPncp", "data_publicacao_pncp")
+                    ) or candidate.data_publicacao,
                     "modalidade": self._text(
                         self._first(metadata, "modalidadeNome", "modalidade_nome", "modalidade")
                     )
@@ -931,6 +937,7 @@ class WorkspaceBrowserCases(_ScopedCases):
                             "orgao_nome": None,
                              "modalidade": None,
                             "local": None,
+                            "data_publicacao": None,
                             "permite_adesao": None,
                             "objeto": None,
                             "parent_summary": editais_by_candidate[candidate.id],
@@ -994,6 +1001,47 @@ class WorkspaceBrowserCases(_ScopedCases):
             "page_offset": page_offset,
         }, page_offset
 
+    def _local_rows(
+        self,
+        db: Session,
+        context: ExecutionContext,
+        workspace_id: str,
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        self._authorize(context, action="workspace.browser.read", workspace_id=workspace_id)
+        if self._service.get_workspace(db, workspace_id) is None:
+            raise ValueError(f"Workspace {workspace_id} não encontrado")
+        candidates = (
+            db.query(WorkspaceCandidate)
+            .filter_by(workspace_id=workspace_id, merged_into_candidate_id=None)
+            .order_by(WorkspaceCandidate.es_rank.asc().nullslast(), WorkspaceCandidate.id.asc())
+            .all()
+        )
+        snapshots = self._procurement.read_cached_batch(
+            db,
+            [candidate.numero_controle_pncp for candidate in candidates],
+            [ResourceKind.METADATA, ResourceKind.ATA_ENTITIES],
+        )
+        editais = self._editais_rows(candidates, snapshots)
+        atas = self._atas_rows(
+            candidates, {row["candidate_id"]: row for row in editais}, snapshots
+        )
+        return editais, atas
+
+    def population(
+        self,
+        db: Session,
+        context: ExecutionContext,
+        workspace_id: str,
+        *,
+        view: str,
+        q: Optional[str] = None,
+    ) -> list[dict[str, Any]]:
+        """Return the same ordered, text-filtered local rows used by the browser."""
+        if view not in {"editais", "atas"}:
+            raise ValueError("view deve ser editais ou atas")
+        editais, atas = self._local_rows(db, context, workspace_id)
+        return [row for row in (editais if view == "editais" else atas) if self._matches(row, q)]
+
     def page(
         self,
         db: Session,
@@ -1007,7 +1055,6 @@ class WorkspaceBrowserCases(_ScopedCases):
         target_candidate_id: Optional[int] = None,
         target_ata_pncp_id: Optional[str] = None,
     ) -> dict[str, Any]:
-        self._authorize(context, action="workspace.browser.read", workspace_id=workspace_id)
         if view not in {"editais", "atas"}:
             raise ValueError("view deve ser editais ou atas")
         if limit < 1 or limit > 200:
@@ -1018,23 +1065,7 @@ class WorkspaceBrowserCases(_ScopedCases):
             raise ValueError("target_candidate_id só é válido para Editais")
         if target_ata_pncp_id is not None and view != "atas":
             raise ValueError("target_ata_pncp_id só é válido para Atas")
-        if self._service.get_workspace(db, workspace_id) is None:
-            raise ValueError(f"Workspace {workspace_id} não encontrado")
-
-        candidates = (
-            db.query(WorkspaceCandidate)
-            .filter_by(workspace_id=workspace_id, merged_into_candidate_id=None)
-            .order_by(WorkspaceCandidate.es_rank.asc().nullslast(), WorkspaceCandidate.id.asc())
-            .all()
-        )
-        snapshots = self._procurement.read_cached_batch(
-            db,
-            [candidate.numero_controle_pncp for candidate in candidates],
-            [ResourceKind.METADATA, ResourceKind.ATA_ENTITIES],
-        )
-        editais_rows = self._editais_rows(candidates, snapshots)
-        editais_by_candidate = {row["candidate_id"]: row for row in editais_rows}
-        atas_rows = self._atas_rows(candidates, editais_by_candidate, snapshots)
+        editais_rows, atas_rows = self._local_rows(db, context, workspace_id)
         all_rows = editais_rows if view == "editais" else atas_rows
         filtered_rows = [row for row in all_rows if self._matches(row, q)]
         target_key = "candidate_id" if view == "editais" else "ata_pncp_id"

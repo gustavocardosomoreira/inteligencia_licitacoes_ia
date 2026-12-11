@@ -307,40 +307,7 @@ class WorkspaceCoreService:
                 db.flush()
                 candidates_by_identity[identity] = candidate
 
-            existing_occurrence_keys = {
-                (
-                    occurrence.source_type,
-                    occurrence.source_entity_id,
-                    occurrence.query_text,
-                )
-                for occurrence in candidate.discovery_occurrences
-            }
-            for occurrence in payload.get("discovery_occurrences", []):
-                occurrence_key = (
-                    occurrence.get("source_type"),
-                    occurrence.get("source_entity_id"),
-                    occurrence.get("query_text"),
-                )
-                if not all(occurrence_key) or occurrence_key in existing_occurrence_keys:
-                    continue
-                candidate.discovery_occurrences.append(
-                    CandidateDiscoveryOccurrence(
-                        workspace_id=workspace.id,
-                        source_type=occurrence_key[0],
-                        source_entity_id=occurrence_key[1],
-                        query_text=occurrence_key[2],
-                        source_rank=int(occurrence.get("source_rank") or 0),
-                        criteria_json=json.dumps(
-                            occurrence.get("criteria") or {},
-                            ensure_ascii=False,
-                        ),
-                        payload_json=json.dumps(
-                            occurrence.get("source_payload") or {},
-                            ensure_ascii=False,
-                        ),
-                    )
-                )
-                existing_occurrence_keys.add(occurrence_key)
+            self._persist_discovery_occurrences(candidate, workspace.id, payload)
 
         persisted_candidates = (
             db.query(WorkspaceCandidate)
@@ -670,18 +637,58 @@ class WorkspaceCoreService:
         db.commit()
         return True
 
+    @staticmethod
+    def _persist_discovery_occurrences(candidate: WorkspaceCandidate, workspace_id: str, payload: dict) -> None:
+        existing_occurrence_keys = {
+            (
+                occurrence.source_type,
+                occurrence.source_entity_id,
+                occurrence.query_text,
+            )
+            for occurrence in candidate.discovery_occurrences
+        }
+        for occurrence in payload.get("discovery_occurrences", []):
+            occurrence_key = (
+                occurrence.get("source_type"),
+                occurrence.get("source_entity_id"),
+                occurrence.get("query_text"),
+            )
+            if not all(occurrence_key) or occurrence_key in existing_occurrence_keys:
+                continue
+            candidate.discovery_occurrences.append(
+                CandidateDiscoveryOccurrence(
+                    workspace_id=workspace_id,
+                    source_type=occurrence_key[0],
+                    source_entity_id=occurrence_key[1],
+                    query_text=occurrence_key[2],
+                    source_rank=int(occurrence.get("source_rank") or 0),
+                    criteria_json=json.dumps(
+                        occurrence.get("criteria") or {},
+                        ensure_ascii=False,
+                    ),
+                    payload_json=json.dumps(
+                        occurrence.get("source_payload") or {},
+                        ensure_ascii=False,
+                    ),
+                )
+            )
+            existing_occurrence_keys.add(occurrence_key)
+
     def upsert_candidate_discoveries(
         self,
         db: Session,
         workspace_id: str,
         records: Sequence[Dict[str, Any]],
-    ) -> List[Dict[str, Any]]:
+        *,
+        reconcile: Optional[Callable[[], Any]] = None,
+        finalize: Optional[Callable[[list[dict]], Any]] = None,
+    ) -> Any:
         return self._run_candidate_write_with_retry(
             db,
             lambda: self._upsert_candidate_discoveries_once(
                 db,
                 workspace_id,
-                records,
+                records, reconcile=reconcile, finalize=finalize,
             ),
         )
 
@@ -690,10 +697,18 @@ class WorkspaceCoreService:
         db: Session,
         workspace_id: str,
         records: Sequence[Dict[str, Any]],
-    ) -> List[Dict[str, Any]]:
+        *,
+        reconcile: Optional[Callable[[], Any]] = None,
+        finalize: Optional[Callable[[list[dict]], Any]] = None,
+    ) -> Any:
         """Persist mode-neutral candidate membership from normalized source facts."""
         if self._lock_workspace_for_candidate_write(db, workspace_id) is None:
             raise ValueError(f"Workspace {workspace_id} não encontrado")
+        if reconcile is not None:
+            previous = reconcile()
+            if previous is not None:
+                db.rollback()
+                return previous
         canonical_rows = (
             db.query(WorkspaceCandidate)
             .filter_by(workspace_id=workspace_id, merged_into_candidate_id=None)
@@ -752,7 +767,20 @@ class WorkspaceCoreService:
                 ):
                     if field in record:
                         setattr(row, field, record.get(field))
-            projections.append({"row": row, "new_candidate": is_new})
+            source_type = record.get("source_type")
+            source_id = record.get("source_entity_id")
+            new_source = is_new or (
+                source_type == "ata" and not any(
+                    occurrence.source_type == source_type
+                    and occurrence.source_entity_id == source_id
+                    for occurrence in row.discovery_occurrences
+                )
+            )
+            self._persist_discovery_occurrences(row, workspace_id, record)
+            projections.append({
+                "row": row, "new_candidate": is_new, "new_source": new_source,
+                "changed": is_new or db.is_modified(row, include_collections=True),
+            })
 
         durable_wake_recorded = False
         if (
@@ -762,10 +790,27 @@ class WorkspaceCoreService:
             durable_wake_recorded = bool(
                 self._candidate_commit_recorder(db, workspace_id)
             )
+        db.flush()
+        result = [
+            {
+                "candidate_id": item["row"].id,
+                "numero_controle_pncp": item["row"].numero_controle_pncp,
+                "title": item["row"].title,
+                "orgao_nome": item["row"].orgao_nome,
+                "uf": item["row"].uf,
+                "valor_estimado": item["row"].valor_estimado,
+                "valor_homologado": item["row"].valor_homologado,
+                "data_publicacao": item["row"].data_publicacao,
+                "new_candidate": item["new_candidate"],
+            }
+            for item in projections
+        ]
+        if finalize is not None:
+            for public, internal in zip(result, projections):
+                public["new_source"] = internal["new_source"]
+                public["changed"] = internal["changed"]
+            result = finalize(result)
         db.commit()
-        for item in projections:
-            row = item["row"]
-            db.refresh(row)
         if (
             self._candidate_commit_notifier is not None
             and any(item["new_candidate"] for item in projections)
@@ -780,20 +825,7 @@ class WorkspaceCoreService:
                 if not durable_wake_recorded:
                     raise
 
-        return [
-            {
-                "candidate_id": item["row"].id,
-                "numero_controle_pncp": item["row"].numero_controle_pncp,
-                "title": item["row"].title,
-                "orgao_nome": item["row"].orgao_nome,
-                "uf": item["row"].uf,
-                "valor_estimado": item["row"].valor_estimado,
-                "valor_homologado": item["row"].valor_homologado,
-                "data_publicacao": item["row"].data_publicacao,
-                "new_candidate": item["new_candidate"],
-            }
-            for item in projections
-        ]
+        return result
 
     def append_candidate_extraction(
         self,

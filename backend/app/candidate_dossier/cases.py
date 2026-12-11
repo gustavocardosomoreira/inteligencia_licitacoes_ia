@@ -163,6 +163,19 @@ class CandidateDossierCases:
         )
         return self._detail_projection(dossier)
 
+    def candidate_collections(
+        self,
+        db: Session,
+        context: ExecutionContext,
+        workspace_id: str,
+        candidate_id: int,
+    ) -> CandidateDossier:
+        """Assemble the same Dossier for a caller that paginates items itself."""
+        return self._assemble(
+            db, context, workspace_id, candidate_id,
+            action="candidate_dossier.detail", include_all_items=True,
+        )
+
     def ata_files_page(
         self,
         db: Session,
@@ -343,6 +356,7 @@ class CandidateDossierCases:
         candidate_id: int,
         *,
         action: str,
+        include_all_items: bool = False,
     ) -> CandidateDossier:
         self._authorize(context, workspace_id, candidate_id, action=action)
         initial = self._source_snapshot(db, context, workspace_id, candidate_id)
@@ -383,7 +397,9 @@ class CandidateDossierCases:
                 resources={**hydration.resources, **ata_supplements},
             ),
         )
-        source_sections = self._source_sections(initial, hydration, file_result)
+        source_sections = self._source_sections(
+            initial, hydration, file_result, include_all_items=include_all_items,
+        )
         ata_entities_section = source_sections["atas"]
         source_sections["atas"] = self._ata_section_with_supplements(
             ata_entities_section,
@@ -599,6 +615,8 @@ class CandidateDossierCases:
         snapshot: Mapping[str, Any],
         hydration: HydrationResult,
         file_result: FileAcquisitionResult,
+        *,
+        include_all_items: bool = False,
     ) -> dict[str, DossierSection]:
         legacy_metadata = self._json(snapshot.get("metadata_json"), {})
         if not isinstance(legacy_metadata, Mapping):
@@ -637,7 +655,7 @@ class CandidateDossierCases:
         files = self._file_section(file_result)
         return {
             "metadata": replace(metadata, value=safe_mapping(metadata.value)),
-            "items": self._bounded_collection_section(items),
+            "items": items if include_all_items else self._bounded_collection_section(items),
             "atas": self._bounded_collection_section(atas),
             "contratos": self._bounded_collection_section(contratos),
             "files": files,
