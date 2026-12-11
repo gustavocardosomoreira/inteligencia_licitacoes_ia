@@ -38,7 +38,7 @@ class PriceObservation(Base):
         String, ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False, index=True
     )
     candidate_id = Column(
-        Integer, ForeignKey("workspace_candidates.id", ondelete="CASCADE"), nullable=False, index=True
+        Integer, ForeignKey("workspace_candidates.id", ondelete="CASCADE"), nullable=True, index=True
     )
     admission_operation_id = Column(String(200), nullable=True)
 
@@ -57,7 +57,7 @@ class PriceObservation(Base):
     item_key = Column(String, nullable=False)
     description = Column(Text, nullable=False)
     quantity = Column(Float, nullable=True)
-    unit = Column(String, nullable=False)
+    unit = Column(String, nullable=True)
     unit_price = Column(Float, nullable=True)
     total_price = Column(Float, nullable=True)
     observed_at = Column(String, nullable=True)
@@ -124,7 +124,8 @@ class PriceComparabilityAssessment(Base):
     # Historical assessments remain unscoped. Source observations never own
     # this interpretation-specific link to a confirmed reference item/scope.
     reference_target_key = Column(String, nullable=True)
-    score = Column(Float, nullable=False)
+    score = Column(Float, nullable=True)
+    qualitative_json = Column(Text, nullable=True)
     comparability_status = Column(String, nullable=False)  # direct | partial | incompatible | ineligible
     report_visibility = Column(String, nullable=False)  # primary | partial | hidden
     eligible_for_statistics = Column(Boolean, nullable=False, default=False)
@@ -227,7 +228,7 @@ class PriceBasisTransformation(Base):
         String, ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False, index=True
     )
     candidate_id = Column(
-        Integer, ForeignKey("workspace_candidates.id", ondelete="CASCADE"), nullable=False, index=True
+        Integer, ForeignKey("workspace_candidates.id", ondelete="CASCADE"), nullable=True, index=True
     )
     observation_id = Column(
         String, ForeignKey("price_observations.id", ondelete="CASCADE"), nullable=False, index=True

@@ -146,13 +146,15 @@ export function ReportModal() {
     && request.body.observacoes_usuario === observacoes
     && JSON.stringify(request.body.candidate_ids) === JSON.stringify(selectedIds);
   const previewData = previewIsCurrent ? reportPreviewData : null;
-  const stats = previewData?.estatisticas || null;
-  const hasReportData = Number(stats?.quantidade_amostras) > 0;
-  // Keep form controls mounted while their edits are calculating a new preview.
-  const showReportControls = Boolean(selectedTarget && !reportPreviewError && (!previewData || hasReportData));
+  const stats = previewData?.estatisticas || {};
+  const evidence = previewData?.price_evidence;
+  const qualitative = evidence?.qualitative;
+  const money = value => value == null ? "—" : value.toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
+  const hasReportData = Number(stats.quantidade_amostras) > 0;
+  const showReportControls = Boolean(selectedTarget && !reportPreviewError && (!previewData || hasReportData || qualitative));
   const targetsLoading = isFetchingReportTargets || (!targetsReady && !reportTargetsError);
-  const canExport = Boolean(previewData && hasReportData && !isFetchingReportPreview
-    && !reportPreviewError && !reportTargetsError && !isExporting && !isClosing && selectedIds.length);
+  const canExport = Boolean(previewData && !isFetchingReportPreview
+    && !reportPreviewError && !reportTargetsError && !isExporting && !isClosing && (qualitative || (hasReportData && selectedIds.length)));
 
   return (
     <div className={`fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-sm p-4 overflow-y-auto report-modal-overlay${isClosing ? ' is-closing' : ''}`}>
@@ -256,21 +258,21 @@ export function ReportModal() {
                 <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 text-center">
                   <div className="text-xs text-slate-500 font-semibold uppercase">Média Aritmética</div>
                   <div className="text-lg font-bold text-slate-800 mt-1">
-                    R$ {stats.media?.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                    {money(stats.media)}
                   </div>
                 </div>
 
                 <div className="bg-emerald-50 border border-emerald-300 rounded-xl p-3 text-center ring-2 ring-emerald-500/20">
                   <div className="text-xs text-emerald-700 font-semibold uppercase">Mediana (P50)</div>
                   <div className="text-lg font-black text-emerald-900 mt-1">
-                    R$ {stats.mediana?.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                    {money(stats.mediana)}
                   </div>
                 </div>
 
                 <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 text-center">
                   <div className="text-xs text-slate-500 font-semibold uppercase">P25 — P75</div>
                   <div className="text-xs font-bold text-slate-700 mt-2">
-                    R$ {stats.percentil_25?.toLocaleString('pt-BR', { minimumFractionDigits: 0 })} — R$ {stats.percentil_75?.toLocaleString('pt-BR', { minimumFractionDigits: 0 })}
+                    {money(stats.percentil_25)} — {money(stats.percentil_75)}
                   </div>
                 </div>
               </div>
@@ -338,7 +340,36 @@ export function ReportModal() {
             </div>}
           </div>
 
-          {/* Seleção Dinâmica de Candidatos */}
+          {qualitative ? (
+            <section aria-label="Seleção registrada" className="space-y-2">
+              <h3 className="text-sm font-bold text-slate-700 uppercase">Seleção registrada por alvo</h3>
+              {evidence.primary_blockers?.length > 0 && (
+                <div role="alert" className="p-3 rounded-xl bg-amber-50 text-sm">
+                  Cálculo bloqueado: {evidence.primary_blockers.map(row => row.reason).join(", ")}
+                </div>
+              )}
+              {!evidence.observations?.length && (
+                <p role="status" className="text-sm text-slate-600">Nenhuma observação de preço registrada para este alvo.</p>
+              )}
+              {(evidence.observations || []).map(row => (
+                <div key={row.id} className="border rounded-lg p-3 text-xs">
+                  <p className="font-semibold">{row.description}</p>
+                  <p>{row.assessment?.qualitative?.grau} · {row.assessment?.qualitative?.uso} · {money(row.comparable_value)}</p>
+                  <p>{row.assessment?.qualitative?.justificativa}</p>
+                  <p>{row.assessment?.qualitative?.justificativa_uso}</p>
+                  {row.transformation && (
+                    <p>
+                      Base original: {money(row.transformation.source_value)} ({row.source_unit || "unidade não informada"}).
+                      Base comparável: {money(row.comparable_value)} ({row.comparable_unit || "unidade não informada"}).
+                      {row.transformation.formula && ` Fórmula: ${row.transformation.formula}.`}
+                      {row.transformation.statistical_admission_state === "pending" && " Aceite pendente."}
+                    </p>
+                  )}
+                  <p>{row.primary_sample ? "Incluída no cálculo" : "Fora do cálculo atual"}</p>
+                </div>
+              ))}
+            </section>
+          ) : (
           <div>
             <div className="flex items-center justify-between mb-2 report-sample-heading">
               <h3 className="text-sm font-bold text-slate-700 uppercase tracking-wider flex items-center gap-2">
@@ -413,6 +444,8 @@ export function ReportModal() {
               )}
             </div>
           </div>
+
+          )}
 
           {/* Prévia da Síntese Executiva / Parecer */}
           {hasReportData && (

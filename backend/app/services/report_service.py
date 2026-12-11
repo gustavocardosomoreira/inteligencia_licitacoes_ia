@@ -155,6 +155,17 @@ class ReportService:
             reference_target_key=reference_target_key,
         )
         evidence_projection["reference_target"] = target
+        if evidence_projection.get("qualitative"):
+            # The canonical assessment selection, not the candidate UI filter,
+            # determines which contracts contribute to the live report.
+            selected_candidates = {
+                row["candidate_id"] for row in evidence_projection["observations"]
+                if row.get("candidate_id") is not None
+            }
+            candidatos = db.query(WorkspaceCandidate).filter(
+                WorkspaceCandidate.workspace_id == workspace_id,
+                WorkspaceCandidate.id.in_(selected_candidates),
+            ).all()
         return self._compile_price_evidence_report(
             candidatos,
             evidence_projection,
@@ -226,6 +237,7 @@ class ReportService:
                 "evidence_status": assessment.get("comparability_status", "unassessed"),
                 "report_visibility": assessment.get("report_visibility", "hidden"),
                 "comparability_score": assessment.get("score"),
+                "qualitative_comparability": assessment.get("qualitative"),
                 "mismatches": assessment.get("mismatches", []),
                 "price_basis_relation": assessment.get("price_basis_relation", "same_basis"),
                 "methodological_group": item.get("methodological_group"),
@@ -307,12 +319,12 @@ class ReportService:
         description: str, statistics: Dict[str, Any], limitation: Optional[str],
     ) -> Dict[str, Any]:
         count = statistics.get("quantidade_amostras", 0)
-        value = float(statistics.get("referencia_recomendada") or 0)
+        value = statistics.get("referencia_recomendada")
         metric = statistics.get("metrica_referencia", "mediana")
         status = limitation or "A meta de coleta é avaliada no quadro de acompanhamento da amostra."
         calculation = (
             f"O cálculo unitário da amostra resulta em R$ {value:,.2f} ({metric})."
-            if count else "A amostra ainda não possui observações para cálculo de referência."
+            if count and value is not None else "A amostra ainda não possui observações para cálculo de referência."
         )
         return {
             "sintese_executiva": (
@@ -648,7 +660,7 @@ class ReportService:
                 value=(
                     float(comparability_score)
                     if comparability_score is not None
-                    else None
+                    else (item.get("qualitative_comparability") or {}).get("grau")
                 ),
             )
             c_score.number_format = '0.0"%"'
@@ -992,7 +1004,7 @@ class ReportService:
                         )
                     )
                     score = item.get("comparability_score")
-                    score_fmt = f"{float(score):.1f}%" if score is not None else "N/I"
+                    score_fmt = f"{float(score):.1f}%" if score is not None else (item.get("qualitative_comparability") or {}).get("grau", "N/I")
                     formula_reason = " — ".join(
                         part
                         for part in (
@@ -1048,7 +1060,7 @@ class ReportService:
                 collected_fmt = f"R$ {collected:,.2f}" if collected is not None else "N/I"
                 comparable_fmt = f"R$ {comparable:,.2f}" if comparable is not None else "N/I"
                 score = item.get("comparability_score")
-                score_fmt = f"{float(score):.1f}%" if score is not None else "N/I"
+                score_fmt = f"{float(score):.1f}%" if score is not None else (item.get("qualitative_comparability") or {}).get("grau", "N/I")
                 contract_text = "\n".join(
                     part
                     for part in (

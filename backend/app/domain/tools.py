@@ -193,6 +193,7 @@ def create_domain_tools(
     )
     if contract_catalog:
         from app.domain.maestro_acervo import create_acervo_tools
+        from app.domain.maestro_prices import create_price_contract_tools
         from app.domain.maestro_expansion import create_expansion_tool
         from app.domain.maestro_progress import create_progress_tools
         from app.procurement.acquisition import get_procurement_acquisition
@@ -202,6 +203,10 @@ def create_domain_tools(
         from app.procurement.document_sources import DocumentSourceStore
 
         browser = WorkspaceBrowserCases(workspace_core_svc, policy, get_procurement_acquisition())
+        price_research_cases = PriceResearchCases(
+            price_evidence_svc, policy, referentials,
+            document_sources=document_source_store or DocumentSourceStore(),
+        )
         return create_acervo_tools(
             db, workspace_id, tool_context, policy, browser,
             referentials, referential_revision,
@@ -217,7 +222,9 @@ def create_domain_tools(
             db, workspace_id, tool_context, policy, browser, workspace_core_svc,
             procurement_discovery, referentials, referential_revision,
             investigation_context.trigger_ref if investigation_context else None,
-        )]
+        )] + create_price_contract_tools(
+            db, workspace_id, tool_context, price_research_cases, referentials, referential_revision,
+        )
     document_extraction_cache: Dict[tuple[int, str, str], Dict[str, Any]] = {}
 
     def document_sources():

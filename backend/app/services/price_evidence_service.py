@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Optional, Sequence
@@ -318,12 +319,12 @@ class PriceEvidenceService:
         self,
         db: Session,
         workspace_id: str,
-        candidate_id: int,
+        candidate_id: Optional[int],
         *,
         source_identity: str,
         item_key: str,
         description: str,
-        unit: str,
+        unit: Optional[str],
         evidence_quote: str,
         price_basis: str = "homologated",
         source_kind: Optional[str] = None,
@@ -345,11 +346,13 @@ class PriceEvidenceService:
         discovery_referential_revision: Optional[str] = None,
         price_origin: str = "source_document",
         admission_operation_id: Optional[str] = None,
+        allow_incomplete_source: bool = False,
     ) -> PriceObservation:
         """Record one explicit item/lot fact; there is intentionally no update API."""
 
         self._workspace(db, workspace_id)
-        self._candidate(db, workspace_id, candidate_id)
+        if candidate_id is not None or not allow_incomplete_source:
+            self._candidate(db, workspace_id, candidate_id)
         operation_id = _clean_text(admission_operation_id)
         if operation_id is not None:
             if len(operation_id) > 200:
@@ -400,7 +403,7 @@ class PriceEvidenceService:
             raise ValueError("verification_state inválido")
         unit_value = _positive_number(unit_price, "unit_price")
         total_value = _positive_number(total_price, "total_price")
-        if unit_value is None and total_value is None:
+        if unit_value is None and total_value is None and not allow_incomplete_source:
             raise ValueError("unit_price ou total_price é obrigatório")
         clean_quote = _clean_text(evidence_quote, required=True, field="evidence_quote")
         if evidence_page is not None:
@@ -426,7 +429,7 @@ class PriceEvidenceService:
             item_key=key,
             description=_clean_text(description, required=True, field="description"),
             quantity=_positive_number(quantity, "quantity"),
-            unit=_clean_text(unit, required=True, field="unit"),
+            unit=_clean_text(unit, required=not allow_incomplete_source, field="unit"),
             unit_price=unit_value,
             total_price=total_value,
             observed_at=_clean_text(observed_at),
@@ -591,7 +594,7 @@ class PriceEvidenceService:
             outside_scope = [
                 ref
                 for ref in evidence_ids
-                if int(observations_by_id[ref].candidate_id) not in allowed_candidate_ids
+                if observations_by_id[ref].candidate_id not in allowed_candidate_ids
             ]
             if outside_scope:
                 raise ValueError(
@@ -604,7 +607,7 @@ class PriceEvidenceService:
             mismatched = [
                 ref
                 for ref in evidence_ids
-                if int(observations_by_id[ref].candidate_id) != int(candidate_id)
+                if observations_by_id[ref].candidate_id != int(candidate_id)
             ]
             if mismatched:
                 raise ValueError(
@@ -894,6 +897,54 @@ class PriceEvidenceService:
             reference_target_key=reference_target_key,
         )
 
+    def assess_qualitative(
+        self, db: Session, workspace_id: str, observation_id: str, *,
+        referential_revision: str, reference_target_key: str,
+        evaluation: dict[str, Any], supersedes: Optional[str],
+    ) -> PriceComparabilityAssessment:
+        """Persist the explicit judgment and requested use without a numeric proxy."""
+        observation = self._observation(db, workspace_id, observation_id)
+        self._require_reference_target(db, workspace_id, referential_revision, reference_target_key)
+        relation = _price_basis_relation({
+            "mesma_base": "same_basis", "derivada_global": "derived_from_global",
+            "convertida": "converted_basis", "incerta": "unclear",
+        }[evaluation["relacao_base"]])
+        rows = self.list_assessments(
+            db, workspace_id, observation_id, referential_revision=referential_revision,
+            reference_target_key=reference_target_key,
+        )
+        payload = {**evaluation, "substitui": supersedes}
+        current = next((row for row in reversed(rows) if row.qualitative_json), None)
+        if current and _loads(current.qualitative_json, {}) == payload:
+            return current
+        if current and current.id != supersedes:
+            raise ValueError("Informe em substitui a avaliação qualitativa corrente.")
+        if supersedes and (current is None or current.id != supersedes):
+            raise ValueError("A avaliação a substituir não é a avaliação corrente deste alvo.")
+        requested_use = evaluation["uso"]
+        evidence_ok = observation.verification_state == "verified"
+        unit_ok = evaluation["unidade_compreendida"] and bool(observation.unit)
+        direct = requested_use == "principal"
+        status = {"principal": "direct", "complementar": "partial", "fora": "incompatible"}[requested_use]
+        assessment = PriceComparabilityAssessment(
+            workspace_id=workspace_id, observation_id=observation_id,
+            referential_revision=referential_revision, reference_target_key=reference_target_key,
+            score=None, qualitative_json=_json(payload, {}),
+            comparability_status=status,
+            report_visibility={"principal": "primary", "complementar": "partial", "fora": "hidden"}[requested_use],
+            eligible_for_statistics=bool(direct and evidence_ok and unit_ok
+                                         and relation == "same_basis" and observation.unit_price),
+            evidence_satisfied=evidence_ok, unit_understood=evaluation["unidade_compreendida"],
+            price_basis_accepted=relation == "same_basis", price_basis_relation=relation,
+            dimension_scores_json="{}", mismatches_json=_json(evaluation["diferencas"], []),
+            rationale=evaluation["justificativa"],
+            created_at=self._timestamp(after=rows[-1].created_at if rows else None),
+        )
+        db.add(assessment)
+        db.commit()
+        db.refresh(assessment)
+        return assessment
+
     def list_assessments(
         self,
         db: Session,
@@ -1036,6 +1087,7 @@ class PriceEvidenceService:
                     "name": _clean_text(raw.get("name"), required=True, field="divisor.name"),
                     "value": _positive_number(raw.get("value"), "divisor.value", required=True),
                     "unit": _clean_text(raw.get("unit")),
+                    **({"support": raw["support"]} if "support" in raw else {}),
                     "evidence": {
                         "quote": _clean_text(
                             evidence.get("quote"),
@@ -1085,7 +1137,7 @@ class PriceEvidenceService:
                 seen.add(key)
 
         previous = (
-            db.query(PriceBasisTransformation.created_at)
+            db.query(PriceBasisTransformation)
             .filter(
                 PriceBasisTransformation.workspace_id == workspace_id,
                 PriceBasisTransformation.assessment_id == assessment.id,
@@ -1093,6 +1145,17 @@ class PriceEvidenceService:
             .order_by(PriceBasisTransformation.created_at.desc())
             .first()
         )
+        if not math.isfinite(result) or result <= 0:
+            raise ValueError("Resultado da transformação deve ser finito e positivo")
+        if provenance == "maestro_contract" and previous and (
+            previous.relation == normalized_relation
+            and previous.source_basis == source_basis.strip()
+            and previous.target_basis == target_basis.strip()
+            and previous.source_value_field == field
+            and _loads(previous.divisors_json, []) == clean_divisors
+            and previous.rationale == rationale.strip()
+        ):
+            return previous
         transformation = PriceBasisTransformation(
             workspace_id=workspace_id,
             candidate_id=observation.candidate_id,
@@ -1113,7 +1176,7 @@ class PriceEvidenceService:
             statistical_admission_state=(
                 "automatic" if normalized_relation == "derived_from_global" else "pending"
             ),
-            created_at=self._timestamp(after=previous[0] if previous else None),
+            created_at=self._timestamp(after=previous.created_at if previous else None),
         )
         db.add(transformation)
         db.commit()
@@ -1252,6 +1315,13 @@ class PriceEvidenceService:
         require_primary_eligibility: bool = True,
     ) -> Optional[float]:
         status = assessment.get("comparability_status")
+        qualitative = assessment.get("qualitative")
+        if qualitative and (
+            not assessment.get("evidence_satisfied")
+            or not assessment.get("unit_understood")
+            or (require_primary_eligibility and qualitative["uso"] != "principal")
+        ):
+            return None
         if require_primary_eligibility:
             if status != "direct":
                 return None
@@ -1259,6 +1329,8 @@ class PriceEvidenceService:
             return None
         relation = assessment.get("price_basis_relation") or "same_basis"
         if relation == "same_basis":
+            if qualitative and not observation.get("unit"):
+                return None
             if require_primary_eligibility and not assessment.get("eligible_for_statistics"):
                 return None
             value = observation.get("unit_price")
@@ -1349,6 +1421,7 @@ class PriceEvidenceService:
         assessment_ids: Optional[Sequence[str]] = None,
         exclusion_reasons: Optional[dict[str, str]] = None,
         reference_target_key: Optional[str] = None,
+        qualitative: Optional[bool] = None,
     ) -> dict[str, Any]:
         """Build the one canonical comparable unit-price population.
 
@@ -1366,15 +1439,25 @@ class PriceEvidenceService:
         transformations = self._latest_transformations(db, workspace_id, revision)
         reasons = exclusion_reasons or {}
 
+        if qualitative is None:
+            qualitative = db.query(PriceComparabilityAssessment.id).filter(
+                PriceComparabilityAssessment.workspace_id == workspace_id,
+                PriceComparabilityAssessment.referential_revision == revision,
+                PriceComparabilityAssessment.qualitative_json.isnot(None),
+            ).first() is not None
         records: list[dict[str, Any]] = []
         if assessment_ids is None:
-            latest = self._latest_assessments(
-                db, workspace_id, revision, reference_target_key=reference_target_key
-            )
+            latest = {}
+            for row in reversed(self.list_assessments(
+                db, workspace_id, referential_revision=revision,
+                reference_target_key=reference_target_key,
+            )):
+                if bool(row.qualitative_json) == qualitative:
+                    latest.setdefault(row.observation_id, row)
             observations = {
                 observation.id: observation
                 for observation in self.list_observations(db, workspace_id)
-                if candidate_ids is None or observation.candidate_id in candidate_ids
+                if qualitative or candidate_ids is None or observation.candidate_id in candidate_ids
             }
             assessment_rows = [
                 assessment
@@ -1455,6 +1538,31 @@ class PriceEvidenceService:
         selected_records: list[dict[str, Any]] = []
         exclusion_by_observation: dict[str, Optional[str]] = {}
         explicit_sample = assessment_ids is not None
+        intended = [
+            record for record in records
+            if record["assessment"].get("qualitative", {}).get("uso") == "principal"
+        ] if qualitative else []
+        blockers = []
+        if qualitative:
+            source_counts = {}
+            for record in intended:
+                source = record["observation_obj"].source_identity
+                source_counts[source] = source_counts.get(source, 0) + 1
+            for record in intended:
+                observation = record["observation_obj"]
+                reason = None
+                if source_counts[observation.source_identity] > 1:
+                    reason = "duplicate_source"
+                elif record["primary_statistical_value"] is None:
+                    reason = ("acceptance_pending" if (record.get("transformation") or {}).get("statistical_admission_state") == "pending" else "no_target_basis_unit_value")
+                elif observation.price_basis == "estimated" and (
+                    self.policy.estimated_requires_explicit_supplementation
+                    and not estimated_supplement_authorized
+                ):
+                    reason = "estimated_before_explicit_supplementation"
+                if reason:
+                    blockers.append({"observation_id": observation.id, "assessment_id": record["assessment_id"], "reason": reason})
+        blocked_by_id = {row["observation_id"]: row["reason"] for row in blockers}
 
         for record in selection_records:
             observation = record["observation_obj"]
@@ -1463,6 +1571,15 @@ class PriceEvidenceService:
             reason = record.get("exclusion_reason")
             primary_value = record.get("primary_statistical_value")
             eligible = bool(record.get("included")) and primary_value is not None
+
+            if qualitative:
+                use = record["assessment"].get("qualitative", {}).get("uso")
+                if use != "principal":
+                    eligible = False
+                    reason = "outside_primary_sample"
+                elif blockers:
+                    eligible = False
+                    reason = blocked_by_id.get(observation_id, "primary_population_blocked")
 
             if eligible and (
                 not explicit_sample
@@ -1504,7 +1621,7 @@ class PriceEvidenceService:
                 for record in records
                 if record["assessment_obj"].report_visibility in {"primary", "partial"}
                 and not (
-                    record["observation_obj"].price_basis == "estimated"
+                    not qualitative and record["observation_obj"].price_basis == "estimated"
                     and self.policy.estimated_requires_explicit_supplementation
                     and not estimated_supplement_authorized
                 )
@@ -1581,6 +1698,10 @@ class PriceEvidenceService:
             "selected_primary_entries": selected_primary_entries,
             "partial_entries": partial_entries,
             "estimated_entries": estimated_entries,
+            "qualitative": qualitative,
+            "primary_blockers": blockers,
+            "intended_primary_observation_ids": [row["observation_id"] for row in intended],
+            "intended_primary_assessment_ids": [row["assessment_id"] for row in intended],
         }
 
     def _population_record(
@@ -1817,6 +1938,7 @@ class PriceEvidenceService:
             "referential_revision": assessment.referential_revision,
             "reference_target_key": assessment.reference_target_key,
             "score": assessment.score,
+            **({"qualitative": _loads(assessment.qualitative_json, {})} if assessment.qualitative_json else {}),
             "comparability_status": assessment.comparability_status,
             "report_visibility": assessment.report_visibility,
             "eligible_for_statistics": assessment.eligible_for_statistics,
@@ -1935,6 +2057,7 @@ class PriceEvidenceService:
         candidate_ids: Optional[set[int]] = None,
         research_quantity: Any = None,
         reference_target_key: Optional[str] = None,
+        qualitative: Optional[bool] = None,
     ) -> dict[str, Any]:
         """Return report-safe rows and policy status without legacy promotion."""
         self._workspace(db, workspace_id)
@@ -1947,6 +2070,7 @@ class PriceEvidenceService:
             estimated_supplement_authorized=estimated_supplement_authorized,
             candidate_ids=candidate_ids,
             reference_target_key=reference_target_key,
+            qualitative=qualitative,
         )
         status = self._collection_status_from_population(
             population,
@@ -1969,19 +2093,22 @@ class PriceEvidenceService:
             estimator=estimator,
             primary_statistics=primary_statistics,
         )
-        recommended_estimate = float(primary_statistics.get(estimator, 0.0))
+        recommended_estimate = (
+            None if population["qualitative"] and not primary_values
+            else float(primary_statistics.get(estimator, 0.0))
+        )
         normalized_research_quantity = _positive_number(
             research_quantity,
             "research_quantity",
         )
         estimated_total = (
             recommended_estimate * normalized_research_quantity
-            if normalized_research_quantity is not None
+            if normalized_research_quantity is not None and recommended_estimate is not None
             else None
         )
         objective_interval = (
             [float(primary_statistics["p25"]), float(primary_statistics["p75"])]
-            if normalized_objective == "bounded"
+            if normalized_objective == "bounded" and recommended_estimate is not None
             else None
         )
         limitation = None
@@ -1995,12 +2122,22 @@ class PriceEvidenceService:
                 f"A amostra contém {status['direct_observations']} observações diretamente válidas "
                 f"de fontes distintas, abaixo da meta de {status['target_direct_observations']}."
             )
+        if population["primary_blockers"]:
+            limitation = "A seleção principal contém impedimentos; cálculo bloqueado."
+        if population["qualitative"] and not primary_values:
+            for key in (
+                "media", "mean", "mediana", "median", "p25", "percentil_25", "p75",
+                "percentil_75", "desvio_padrao", "standard_deviation",
+                "coeficiente_variacao", "coefficient_of_variation", "minimo", "maximo",
+                "referencia_recomendada",
+            ):
+                primary_statistics[key] = None
         visible_records = [
             record
             for record in population["records"]
             if record["assessment_obj"].report_visibility in {"primary", "partial"}
             and not (
-                record["observation_obj"].price_basis == "estimated"
+                not population["qualitative"] and record["observation_obj"].price_basis == "estimated"
                 and self.policy.estimated_requires_explicit_supplementation
                 and not estimated_supplement_authorized
             )
@@ -2041,6 +2178,10 @@ class PriceEvidenceService:
                 for key, label in PRICE_METHODOLOGICAL_GROUP_LABELS.items()
             ],
             "primary_values": [float(value) for value in primary_values],
+            "primary_blockers": population["primary_blockers"],
+            "intended_primary_observation_ids": population["intended_primary_observation_ids"],
+            "intended_primary_assessment_ids": population["intended_primary_assessment_ids"],
+            "qualitative": population["qualitative"],
             "primary_statistics": primary_statistics,
             "primary_values_by_basis": primary_values_by_basis,
             "primary_statistics_by_basis": primary_statistics_by_basis,
@@ -2066,7 +2207,7 @@ class PriceEvidenceService:
             "contrary_evidence_preserved": True,
             "methodology": {
                 "validity": "verified_evidence_and_revisioned_comparability",
-                "primary_sample": "direct_only_distinct_sources_capped_at_target",
+                "primary_sample": ("explicit_qualitative_selection" if population["qualitative"] else "direct_only_distinct_sources_capped_at_target"),
                 "partial_visibility": "visible_outside_primary_statistics",
                 "price_basis": status["search_policy"],
                 "objective_effect": "search_priority_and_estimator_only",
@@ -2093,6 +2234,7 @@ class PriceEvidenceService:
         limitation: Optional[str] = None,
         research_quantity: Any = None,
         reference_target_key: Optional[str] = None,
+        estimated_supplement_authorized: bool = False,
     ) -> FrozenReport:
         self._workspace(db, workspace_id)
         revision = _clean_text(referential_revision, required=True, field="referential_revision")
@@ -2111,10 +2253,25 @@ class PriceEvidenceService:
             db,
             workspace_id,
             revision,
-            assessment_ids=assessment_ids,
-            exclusion_reasons=reasons,
+            estimated_supplement_authorized=estimated_supplement_authorized,
             reference_target_key=reference_target_key,
         )
+        if population["qualitative"]:
+            intended = set(population["intended_primary_assessment_ids"])
+            supplied = set(assessment_ids)
+            current = {row["assessment_id"] for row in population["records"]}
+            if (not intended or not intended.issubset(supplied)
+                or not supplied.issubset(current) or intended.intersection(reasons)
+                or len(supplied) != len(assessment_ids)):
+                raise ValueError("O congelamento exige a seleção principal vigente e integral do alvo.")
+            if population["primary_blockers"]:
+                raise ValueError("Corrija os impedimentos da seleção principal antes de congelar.")
+        else:
+            population = self.build_statistical_population(
+                db, workspace_id, revision, assessment_ids=assessment_ids,
+                exclusion_reasons=reasons, reference_target_key=reference_target_key,
+                qualitative=False,
+            )
         entries: list[dict[str, Any]] = []
         for position, record in enumerate(population["records"]):
             entries.append(
@@ -2139,6 +2296,10 @@ class PriceEvidenceService:
             metric=estimator,
         )
         statistics_result["reference_target_key"] = reference_target_key
+        if population["qualitative"]:
+            statistics_result["qualitative"] = True
+            statistics_result["intended_primary_observation_ids"] = population["intended_primary_observation_ids"]
+            statistics_result["intended_primary_assessment_ids"] = population["intended_primary_assessment_ids"]
         normalized_research_quantity = _positive_number(
             research_quantity,
             "research_quantity",
@@ -2318,6 +2479,10 @@ class PriceEvidenceService:
         count = len(included_ids)
         return {
             "reference_target_key": statistics_result.get("reference_target_key"),
+            "qualitative": bool(statistics_result.get("qualitative")),
+            "primary_blockers": [],
+            "intended_primary_observation_ids": statistics_result.get("intended_primary_observation_ids", []),
+            "intended_primary_assessment_ids": statistics_result.get("intended_primary_assessment_ids", []),
             "observations": projected_observations,
             "methodological_groups": [
                 {

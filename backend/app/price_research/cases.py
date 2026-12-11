@@ -218,13 +218,15 @@ class PriceResearchCases:
         workspace_id: str,
         **fields: Any,
     ) -> dict[str, Any]:
-        candidate_id = int(fields["candidate_id"])
+        candidate_id = fields["candidate_id"]
+        if candidate_id is not None:
+            candidate_id = int(candidate_id)
         self._authorize(
             context,
             action="price_research.observation.create",
             workspace_id=workspace_id,
-            resource_kind="candidate",
-            resource_id=str(candidate_id),
+            resource_kind="candidate" if candidate_id is not None else "document",
+            resource_id=str(candidate_id) if candidate_id is not None else fields.get("source_document_id"),
         )
         discovery_revision = fields.get("discovery_referential_revision")
         if discovery_revision:
@@ -233,6 +235,21 @@ class PriceResearchCases:
             )
         observation = self._evidence.create_observation(db, workspace_id, **fields)
         return self._evidence.observation_payload(observation)
+
+    def _authorize_document_proof(
+        self, db: Session, context: ExecutionContext, workspace_id: str,
+        metadata: dict[str, Any], *, action: str,
+    ) -> None:
+        candidate_id = metadata["candidate_id"]
+        self._authorize(
+            context, action=action, workspace_id=workspace_id,
+            resource_kind="candidate" if candidate_id is not None else "document",
+            resource_id=str(candidate_id) if candidate_id is not None else str(metadata["arquivo_id"]),
+        )
+        if candidate_id is not None:
+            candidate = self._evidence._candidate(db, workspace_id, int(candidate_id))
+            if str(candidate.numero_controle_pncp) != str(metadata["numero_controle_pncp"]):
+                raise ValueError("Fonte não pertence à contratação autorizada.")
 
     def admit_source_observation(
         self,
@@ -244,6 +261,8 @@ class PriceResearchCases:
         proposal: PriceObservationProposal | dict[str, Any],
         referential_revision: Optional[str] = None,
         document_sources: Optional[Any] = None,
+        contract_fact: bool = False,
+        observed_at: Optional[str] = None,
     ) -> dict[str, Any]:
         """Admit an agent interpretation against server-owned document evidence."""
         self.revalidate_scope(
@@ -270,6 +289,12 @@ class PriceResearchCases:
         from app.procurement.document_sources import DocumentSourceError
 
         try:
+            metadata = sources.describe(source_ref, workspace_id=workspace_id)
+            self._authorize_document_proof(
+                db, context, workspace_id, metadata, action="price_research.observation.create",
+            )
+            if db.in_transaction():
+                db.rollback()
             source = sources.resolve(
                 source_ref, workspace_id=workspace_id,
                 passage_ids=proposed.passage_ids,
@@ -286,16 +311,24 @@ class PriceResearchCases:
             action="price_research.observation.admit",
             referential_revision=revision,
         )
-        candidate_id = int(source["candidate_id"])
-        candidate = self._evidence._candidate(db, workspace_id, candidate_id)
-        if str(candidate.numero_controle_pncp) != str(source["numero_controle_pncp"]):
+        self._authorize_document_proof(
+            db, context, workspace_id, source, action="price_research.observation.create",
+        )
+        candidate_id = source["candidate_id"]
+        candidate = (
+            self._evidence._candidate(db, workspace_id, int(candidate_id))
+            if candidate_id is not None else None
+        )
+        if candidate is None and not contract_fact:
+            return {"status": "rejected", "code": "source_candidate_mismatch"}
+        if candidate is not None and str(candidate.numero_controle_pncp) != str(source["numero_controle_pncp"]):
             return {"status": "rejected", "code": "source_candidate_mismatch"}
         pending = []
         if not proposed.unit:
             pending.append("unit")
         if proposed.unit_price is None and proposed.total_price is None:
             pending.append("unit_price_or_total_price")
-        if pending:
+        if pending and not contract_fact:
             return {
                 "status": "needs_more_evidence",
                 "source_ref": source_ref,
@@ -315,6 +348,8 @@ class PriceResearchCases:
                 "observation_id": None,
             }
         facts = proposed.model_dump(exclude={"passage_ids"})
+        if contract_fact:
+            facts["observed_at"] = observed_at
         identity = json.dumps(
             {"source_ref": source_ref, "facts": facts,
              "passage_ids": sorted(set(proposed.passage_ids))},
@@ -327,6 +362,12 @@ class PriceResearchCases:
                 source_identity=source["source_identity"],
             ) if item.admission_operation_id == operation_id
         ), None)
+        if not contract_fact:
+            facts["observed_at"] = (
+                candidate.data_publicacao.isoformat()
+                if hasattr(candidate.data_publicacao, "isoformat")
+                else str(candidate.data_publicacao) if candidate.data_publicacao else None
+            )
         result = self.create_observation(
             db, context, workspace_id,
             candidate_id=candidate_id,
@@ -343,12 +384,10 @@ class PriceResearchCases:
             evidence_pdf_path=source.get("pdf_path"),
             verification_state="verified",
             verification_reason=verification.details,
-            observed_at=(candidate.data_publicacao.isoformat()
-                         if hasattr(candidate.data_publicacao, "isoformat")
-                         else str(candidate.data_publicacao) if candidate.data_publicacao else None),
             discovery_referential_revision=revision,
             price_origin="source_document",
             admission_operation_id=operation_id,
+            allow_incomplete_source=contract_fact,
             **facts,
         )
         return {
@@ -825,6 +864,28 @@ class PriceResearchCases:
         )
         return self._evidence.assessment_payload(assessment)
 
+    def assess_qualitative(
+        self, db: Session, context: ExecutionContext, workspace_id: str, *,
+        revision: str, target_key: str, evaluation: dict[str, Any],
+        supersedes: Optional[str],
+    ) -> dict[str, Any]:
+        self._authorize(
+            context, action="price_research.assessment.create", workspace_id=workspace_id,
+            resource_kind="price_observation", resource_id=evaluation["observacao"],
+        )
+        self.require_active_revision(db, context, workspace_id, revision)
+        self._referentials.require_target(db, workspace_id, revision, target_key)
+        scale = self._referentials.comparability_scale(db, workspace_id, revision)
+        if evaluation["escala"] != scale["referencia"] or evaluation["grau"] not in {
+            category["rotulo"] for category in scale["categorias"]
+        }:
+            raise ValueError("Avaliação deve utilizar uma categoria da escala vigente.")
+        row = self._evidence.assess_qualitative(
+            db, workspace_id, evaluation["observacao"], referential_revision=revision,
+            reference_target_key=target_key, evaluation=evaluation, supersedes=supersedes,
+        )
+        return self._evidence.assessment_payload(row)
+
     def list_assessments(
         self,
         db: Session,
@@ -915,10 +976,16 @@ class PriceResearchCases:
             assessment.referential_revision,
         )
         verified_fields = dict(fields)
-        verified_fields["divisors"] = self._verify_transformation_divisors(
-            observation,
-            fields.get("divisors") or [],
-        )
+        if assessment.qualitative_json:
+            verified_fields["divisors"] = self._verify_contract_divisors(
+                db, context, workspace_id, observation, fields.get("divisors") or [],
+                relation=fields["relation"],
+            )
+        else:
+            verified_fields["divisors"] = self._verify_transformation_divisors(
+                observation,
+                fields.get("divisors") or [],
+            )
         transformation = self._evidence.create_price_basis_transformation(
             db,
             workspace_id,
@@ -927,6 +994,52 @@ class PriceResearchCases:
             **verified_fields,
         )
         return self._evidence.transformation_payload(transformation)
+
+    def _verify_contract_divisors(
+        self, db: Session, context: ExecutionContext, workspace_id: str,
+        observation: Any, divisors: Sequence[dict[str, Any]],
+        *, relation: str,
+    ) -> list[dict[str, Any]]:
+        """Resolve opaque proof references; never trust model-supplied quotes."""
+        from app.procurement.document_sources import DocumentSourceStore
+        import re
+        from decimal import Decimal, InvalidOperation
+
+        source = json.loads(observation.evidence_locator or "{}")
+        store = self._document_sources or DocumentSourceStore()
+        verified = []
+        for divisor in divisors:
+            supports = divisor["support"]
+            proofs = []
+            for support in supports:
+                if relation == "derived_from_global" and support["documento"] != source.get("source_ref"):
+                    raise ValueError("A derivação global exige divisores comprovados no documento observado.")
+                metadata = store.describe(support["documento"], workspace_id=workspace_id)
+                self._authorize_document_proof(
+                    db, context, workspace_id, metadata, action="price_research.transformation.create",
+                )
+                proofs.append(store.resolve(
+                    support["documento"], workspace_id=workspace_id, passage_ids=support["trechos"],
+                ))
+            quote = "\n".join(proof["evidence_quote"] for proof in proofs)
+            values = set()
+            for match in re.findall(r"(?<![\w.,])\d+(?:[.,]\d+)*(?![\w.,])", quote):
+                for normalized in {match.replace(".", "").replace(",", "."), match.replace(",", "")}:
+                    try:
+                        values.add(Decimal(normalized))
+                    except InvalidOperation:
+                        pass
+            if Decimal(str(divisor["value"])) not in values:
+                raise ValueError("O valor do divisor não foi localizado nos trechos comprovados.")
+            verified.append({
+                **divisor, "evidence": {
+                    "quote": quote,
+                    "locator": json.dumps(supports, ensure_ascii=False),
+                    "verification_state": "verified",
+                    "verification_details": "document source proof",
+                },
+            })
+        return verified
 
     @staticmethod
     def _verify_transformation_divisors(
@@ -1164,6 +1277,11 @@ class PriceResearchCases:
         if not target.get("included", True):
             raise ValueError("O alvo não participa da pesquisa confirmada")
         kwargs["research_quantity"] = target.get("quantity")
+        from app.price_research.search_state import PriceSearchState
+
+        kwargs["estimated_supplement_authorized"] = PriceSearchState.estimated_supplement_authorized(
+            db, workspace_id, revision, target_key,
+        )
         report = self._evidence.freeze_sample(
             db,
             workspace_id,

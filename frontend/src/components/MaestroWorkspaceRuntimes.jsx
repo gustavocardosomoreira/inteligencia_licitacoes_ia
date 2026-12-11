@@ -1,11 +1,19 @@
-import React, { Activity, useState } from 'react';
-import { AssistantRuntimeProvider } from '@assistant-ui/react';
+import React, { Activity, useMemo, useState } from 'react';
+import { AssistantRuntimeProvider, useAssistantTool } from '@assistant-ui/react';
 import { useMaestroAgUiRuntimeAdapter } from '../adapters/MaestroAgUiRuntimeAdapter';
+import { createInterfaceNavegarTool } from '../adapters/interfaceNavegar';
+
+function InterfaceNavigationTool({ workspaceId, runtime }) {
+  const tool = useMemo(() => createInterfaceNavegarTool(workspaceId, runtime), [workspaceId, runtime]);
+  useAssistantTool(tool);
+  return null;
+}
 
 function WorkspaceRuntime({ workspaceId, apiBase, visible, children }) {
   const adapter = useMaestroAgUiRuntimeAdapter({ workspaceId, apiBase });
   return (
     <AssistantRuntimeProvider runtime={adapter.runtime}>
+      <InterfaceNavigationTool workspaceId={workspaceId} runtime={adapter.runtime} />
       <Activity mode={visible ? 'visible' : 'hidden'}>
         {children(adapter, workspaceId)}
       </Activity>
