@@ -423,6 +423,18 @@ class ProcurementAcquisition:
 
         attempted_at = self._clock()
         try:
+            # Another owner may have finished after our initial cache read
+            # but before we acquired the claim.
+            refreshed = store.read(numero_controle_pncp, ref)
+            result = self._cached_result(ref, refreshed, self._clock())
+            if result is not None and result.state in {ResourceState.FRESH, ResourceState.EMPTY}:
+                return self._observe_result(
+                    result,
+                    execution_class=execution_class,
+                    cache_outcome="coalesced",
+                    correlation_id=correlation_id,
+                    started=observation_started,
+                )
             if claim is not None:
                 claim.renew()
             with bind_pncp_observation(

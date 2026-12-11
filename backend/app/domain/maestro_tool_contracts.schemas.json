@@ -1,0 +1,4894 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.invalid/maestro/tool-contracts/2026-12-07",
+  "title": "Contratos planejados das ferramentas do Maestro",
+  "$comment": "Schema aprovado em bf8b3edf, publicado via ToolWithSchema. A expansão permite referências locais nulas na consulta sem incorporação e conserva resultados por origem mesmo na falha total, conforme a spec.",
+  "$defs": {
+    "Paginacao": {
+      "type": "object",
+      "properties": {
+        "limite": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 50
+        },
+        "continuacao": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "limite",
+        "continuacao"
+      ],
+      "additionalProperties": false
+    },
+    "Colecao": {
+      "type": "object",
+      "properties": {
+        "total": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "retornados": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "continuacao": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "cobertura": {
+          "type": "string",
+          "enum": [
+            "completa",
+            "parcial",
+            "desconhecida"
+          ]
+        }
+      },
+      "required": [
+        "total",
+        "retornados",
+        "continuacao",
+        "cobertura"
+      ],
+      "additionalProperties": false
+    },
+    "Escopo": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "tipo": {
+              "const": "pesquisa_precos"
+            }
+          },
+          "required": [
+            "tipo"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "tipo": {
+              "const": "pergunta"
+            },
+            "pergunta": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "tipo",
+            "pergunta"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "Suporte": {
+      "type": "object",
+      "properties": {
+        "documento": {
+          "type": "string",
+          "minLength": 1
+        },
+        "trechos": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 1
+        }
+      },
+      "required": [
+        "documento",
+        "trechos"
+      ],
+      "additionalProperties": false
+    },
+    "Impedimento": {
+      "type": "object",
+      "properties": {
+        "codigo": {
+          "type": "string",
+          "minLength": 1
+        },
+        "mensagem": {
+          "type": "string",
+          "minLength": 1
+        },
+        "campos": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 0
+        },
+        "recuperacao": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "codigo",
+        "mensagem",
+        "campos",
+        "recuperacao"
+      ],
+      "additionalProperties": false
+    },
+    "Recibo": {
+      "type": "object",
+      "properties": {
+        "operacao": {
+          "type": "string",
+          "minLength": 1
+        },
+        "criados": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 0
+        },
+        "atualizados": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 0
+        },
+        "ja_existentes": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 0
+        },
+        "falhas": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Impedimento"
+          },
+          "minItems": 0
+        }
+      },
+      "required": [
+        "operacao",
+        "criados",
+        "atualizados",
+        "ja_existentes",
+        "falhas"
+      ],
+      "additionalProperties": false
+    },
+    "Contratacao": {
+      "type": "object",
+      "properties": {
+        "referencia": {
+          "type": "string",
+          "minLength": 1
+        },
+        "numero_pncp": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "objeto": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "orgao": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "uf": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "valor_estimado": {
+          "anyOf": [
+            {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "valor_homologado": {
+          "anyOf": [
+            {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "referencia",
+        "numero_pncp",
+        "objeto",
+        "orgao",
+        "uf",
+        "valor_estimado",
+        "valor_homologado"
+      ],
+      "additionalProperties": false
+    },
+    "Ata": {
+      "type": "object",
+      "properties": {
+        "referencia": {
+          "type": "string",
+          "minLength": 1
+        },
+        "contratacao": {
+          "type": "string",
+          "minLength": 1
+        },
+        "numero": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "orgao": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "objeto": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "referencia",
+        "contratacao",
+        "numero",
+        "orgao",
+        "objeto"
+      ],
+      "additionalProperties": false
+    },
+    "ItemReferencia": {
+      "type": "object",
+      "properties": {
+        "referencia": {
+          "type": "string",
+          "minLength": 1
+        },
+        "identificador_original": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "descricao": {
+          "type": "string",
+          "minLength": 1
+        },
+        "unidade": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "quantidade": {
+          "anyOf": [
+            {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "incluido_na_pesquisa": {
+          "type": "boolean",
+          "default": true
+        },
+        "natureza": {
+          "type": "string",
+          "enum": [
+            "item",
+            "lote",
+            "conjunto_integrado"
+          ]
+        }
+      },
+      "required": [
+        "referencia",
+        "identificador_original",
+        "descricao",
+        "unidade",
+        "quantidade",
+        "incluido_na_pesquisa",
+        "natureza"
+      ],
+      "additionalProperties": false
+    },
+    "Documento": {
+      "type": "object",
+      "properties": {
+        "referencia": {
+          "type": "string",
+          "minLength": 1
+        },
+        "nome": {
+          "type": "string",
+          "minLength": 1
+        },
+        "tipo": {
+          "type": "string",
+          "minLength": 1
+        },
+        "origem": {
+          "type": "string",
+          "enum": [
+            "referencia",
+            "contratacao",
+            "ata",
+            "contrato"
+          ]
+        },
+        "contratacao": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "disponibilidade": {
+          "type": "string",
+          "enum": [
+            "disponivel",
+            "indisponivel",
+            "parcial",
+            "desconhecida"
+          ]
+        },
+        "membro_de": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "referencia",
+        "nome",
+        "tipo",
+        "origem",
+        "contratacao",
+        "disponibilidade",
+        "membro_de"
+      ],
+      "additionalProperties": false
+    },
+    "Trecho": {
+      "type": "object",
+      "properties": {
+        "referencia": {
+          "type": "string",
+          "minLength": 1
+        },
+        "texto": {
+          "type": "string"
+        },
+        "pagina": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "referencia",
+        "texto",
+        "pagina"
+      ],
+      "additionalProperties": false
+    },
+    "Achado": {
+      "type": "object",
+      "properties": {
+        "referencia": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "substitui": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "texto": {
+          "type": "string",
+          "minLength": 1
+        },
+        "contratacoes": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 0
+        },
+        "alvos": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 0
+        },
+        "suporte": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Suporte"
+          },
+          "minItems": 0
+        },
+        "observacoes_preco": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 0
+        },
+        "avaliacoes_preco": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 0
+        },
+        "natureza": {
+          "type": "string",
+          "enum": [
+            "factual",
+            "comparativa",
+            "estatistica"
+          ]
+        }
+      },
+      "required": [
+        "referencia",
+        "substitui",
+        "texto",
+        "contratacoes",
+        "alvos",
+        "suporte",
+        "observacoes_preco",
+        "avaliacoes_preco",
+        "natureza"
+      ],
+      "additionalProperties": false
+    },
+    "CoberturaEntrada": {
+      "type": "object",
+      "properties": {
+        "populacao": {
+          "type": "string",
+          "minLength": 1
+        },
+        "resultados": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "contratacao": {
+                "type": "string",
+                "minLength": 1
+              },
+              "estado": {
+                "type": "string",
+                "enum": [
+                  "resolvida",
+                  "pendente",
+                  "excluida",
+                  "contraditoria"
+                ]
+              },
+              "observacao": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "contratacao",
+              "estado",
+              "observacao"
+            ],
+            "additionalProperties": false
+          },
+          "minItems": 1
+        }
+      },
+      "required": [
+        "populacao",
+        "resultados"
+      ],
+      "additionalProperties": false
+    },
+    "CoberturaSaida": {
+      "type": "object",
+      "properties": {
+        "populacao": {
+          "type": "string",
+          "minLength": 1
+        },
+        "quantidade": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "avaliadas": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "pendentes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "incompleta": {
+          "type": "boolean",
+          "default": true
+        },
+        "contradicoes": {
+          "type": "boolean",
+          "default": true
+        },
+        "resultados": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "contratacao": {
+                "type": "string",
+                "minLength": 1
+              },
+              "estado": {
+                "type": "string",
+                "enum": [
+                  "resolvida",
+                  "pendente",
+                  "excluida",
+                  "contraditoria"
+                ]
+              },
+              "observacao": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "contratacao",
+              "estado",
+              "observacao"
+            ],
+            "additionalProperties": false
+          },
+          "minItems": 0
+        },
+        "colecao_resultados": {
+          "$ref": "#/$defs/Colecao"
+        }
+      },
+      "required": [
+        "populacao",
+        "quantidade",
+        "avaliadas",
+        "pendentes",
+        "incompleta",
+        "contradicoes",
+        "resultados",
+        "colecao_resultados"
+      ],
+      "additionalProperties": false
+    },
+    "Comparabilidade": {
+      "type": "object",
+      "properties": {
+        "observacao": {
+          "type": "string",
+          "minLength": 1
+        },
+        "alvo": {
+          "type": "string",
+          "minLength": 1
+        },
+        "grau": {
+          "type": "string",
+          "minLength": 1
+        },
+        "justificativa": {
+          "type": "string",
+          "minLength": 1
+        },
+        "uso": {
+          "type": "string",
+          "enum": [
+            "principal",
+            "complementar",
+            "fora"
+          ]
+        },
+        "justificativa_uso": {
+          "type": "string",
+          "minLength": 1
+        },
+        "dimensoes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "aspecto": {
+                "type": "string",
+                "minLength": 1
+              },
+              "avaliacao": {
+                "type": "string",
+                "minLength": 1
+              },
+              "justificativa": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "aspecto",
+              "avaliacao",
+              "justificativa"
+            ],
+            "additionalProperties": false
+          },
+          "minItems": 0
+        },
+        "diferencas": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 0
+        },
+        "unidade_compreendida": {
+          "type": "boolean",
+          "default": true
+        },
+        "relacao_base": {
+          "type": "string",
+          "enum": [
+            "mesma_base",
+            "derivada_global",
+            "convertida",
+            "incerta"
+          ]
+        },
+        "escala": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "observacao",
+        "alvo",
+        "grau",
+        "justificativa",
+        "uso",
+        "justificativa_uso",
+        "dimensoes",
+        "diferencas",
+        "unidade_compreendida",
+        "relacao_base",
+        "escala"
+      ],
+      "additionalProperties": false
+    },
+    "ObservacaoPreco": {
+      "type": "object",
+      "properties": {
+        "referencia": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "documento": {
+          "type": "string",
+          "minLength": 1
+        },
+        "trechos": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 1
+        },
+        "item_fonte": {
+          "type": "string",
+          "minLength": 1
+        },
+        "nivel": {
+          "type": "string",
+          "enum": [
+            "item",
+            "lote"
+          ]
+        },
+        "descricao": {
+          "type": "string",
+          "minLength": 1
+        },
+        "base_preco": {
+          "type": "string",
+          "enum": [
+            "homologado",
+            "estimado_publicado"
+          ]
+        },
+        "unidade": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "quantidade": {
+          "anyOf": [
+            {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "preco_unitario": {
+          "anyOf": [
+            {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "preco_total": {
+          "anyOf": [
+            {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "data_preco": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "date"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "referencia",
+        "documento",
+        "trechos",
+        "item_fonte",
+        "nivel",
+        "descricao",
+        "base_preco",
+        "unidade",
+        "quantidade",
+        "preco_unitario",
+        "preco_total",
+        "data_preco"
+      ],
+      "additionalProperties": false
+    },
+    "AlvoEstado": {
+      "type": "object",
+      "properties": {
+        "alvo": {
+          "type": "string",
+          "minLength": 1
+        },
+        "validas": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "fontes_distintas": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "meta": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "minimo": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "estado": {
+          "type": "string",
+          "enum": [
+            "pendente",
+            "satisfeito",
+            "bloqueado"
+          ]
+        },
+        "limitacoes": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 0
+        }
+      },
+      "required": [
+        "alvo",
+        "validas",
+        "fontes_distintas",
+        "meta",
+        "minimo",
+        "estado",
+        "limitacoes"
+      ],
+      "additionalProperties": false
+    },
+    "Estatisticas": {
+      "type": "object",
+      "properties": {
+        "quantidade": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "media": {
+          "anyOf": [
+            {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "mediana": {
+          "anyOf": [
+            {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "p25": {
+          "anyOf": [
+            {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "p75": {
+          "anyOf": [
+            {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "desvio_padrao": {
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "coeficiente_variacao": {
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "preco_referencia": {
+          "anyOf": [
+            {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "metodo": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "quantidade",
+        "media",
+        "mediana",
+        "p25",
+        "p75",
+        "desvio_padrao",
+        "coeficiente_variacao",
+        "preco_referencia",
+        "metodo"
+      ],
+      "additionalProperties": false
+    },
+    "RelatorioAlvo": {
+      "type": "object",
+      "properties": {
+        "alvo": {
+          "type": "string",
+          "minLength": 1
+        },
+        "observacoes_incluidas": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 0
+        },
+        "avaliacoes_utilizadas": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 0
+        },
+        "exclusoes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "observacao": {
+                "type": "string",
+                "minLength": 1
+              },
+              "motivo": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "observacao",
+              "motivo"
+            ],
+            "additionalProperties": false
+          },
+          "minItems": 0
+        },
+        "estatisticas": {
+          "$ref": "#/$defs/Estatisticas"
+        },
+        "limitacoes": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 0
+        },
+        "transformacoes": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 0
+        },
+        "quantidade_confirmada": {
+          "anyOf": [
+            {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "total_estimado": {
+          "anyOf": [
+            {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "versao_metodo": {
+          "type": "string",
+          "minLength": 1
+        },
+        "populacao_calculo": {
+          "type": "string",
+          "minLength": 1
+        },
+        "bases": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "base_preco": {
+                "type": "string",
+                "enum": [
+                  "homologado",
+                  "estimado_publicado"
+                ]
+              },
+              "quantidade": {
+                "type": "integer",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "base_preco",
+              "quantidade"
+            ],
+            "additionalProperties": false
+          },
+          "minItems": 0
+        }
+      },
+      "required": [
+        "alvo",
+        "observacoes_incluidas",
+        "avaliacoes_utilizadas",
+        "exclusoes",
+        "estatisticas",
+        "limitacoes",
+        "transformacoes",
+        "quantidade_confirmada",
+        "total_estimado",
+        "versao_metodo",
+        "populacao_calculo",
+        "bases"
+      ],
+      "additionalProperties": false
+    },
+    "Escala": {
+      "type": "object",
+      "properties": {
+        "referencia": {
+          "type": "string",
+          "minLength": 1
+        },
+        "nome": {
+          "type": "string",
+          "minLength": 1
+        },
+        "categorias": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "rotulo": {
+                "type": "string",
+                "minLength": 1
+              },
+              "significado": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "rotulo",
+              "significado"
+            ],
+            "additionalProperties": false
+          },
+          "minItems": 1
+        }
+      },
+      "required": [
+        "referencia",
+        "nome",
+        "categorias"
+      ],
+      "additionalProperties": false
+    },
+    "ObservacaoPrecoEntrada": {
+      "type": "object",
+      "properties": {
+        "documento": {
+          "type": "string",
+          "minLength": 1
+        },
+        "trechos": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 1
+        },
+        "item_fonte": {
+          "type": "string",
+          "minLength": 1
+        },
+        "nivel": {
+          "type": "string",
+          "enum": [
+            "item",
+            "lote"
+          ]
+        },
+        "descricao": {
+          "type": "string",
+          "minLength": 1
+        },
+        "base_preco": {
+          "type": "string",
+          "enum": [
+            "homologado",
+            "estimado_publicado"
+          ]
+        },
+        "unidade": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "quantidade": {
+          "anyOf": [
+            {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "preco_unitario": {
+          "anyOf": [
+            {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "preco_total": {
+          "anyOf": [
+            {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "data_preco": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "date"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "documento",
+        "trechos",
+        "item_fonte",
+        "nivel",
+        "descricao",
+        "base_preco",
+        "unidade",
+        "quantidade",
+        "preco_unitario",
+        "preco_total",
+        "data_preco"
+      ],
+      "additionalProperties": false
+    },
+    "AchadoEntrada": {
+      "type": "object",
+      "properties": {
+        "substitui": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "texto": {
+          "type": "string",
+          "minLength": 1
+        },
+        "contratacoes": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 0
+        },
+        "alvos": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 0
+        },
+        "suporte": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Suporte"
+          },
+          "minItems": 0
+        },
+        "observacoes_preco": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 0
+        },
+        "avaliacoes_preco": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 0
+        },
+        "natureza": {
+          "type": "string",
+          "enum": [
+            "factual",
+            "comparativa",
+            "estatistica"
+          ]
+        }
+      },
+      "required": [
+        "substitui",
+        "texto",
+        "contratacoes",
+        "alvos",
+        "suporte",
+        "observacoes_preco",
+        "avaliacoes_preco",
+        "natureza"
+      ],
+      "additionalProperties": false,
+      "anyOf": [
+        {
+          "properties": {
+            "suporte": {
+              "minItems": 1
+            }
+          }
+        },
+        {
+          "properties": {
+            "observacoes_preco": {
+              "minItems": 1
+            }
+          }
+        },
+        {
+          "properties": {
+            "avaliacoes_preco": {
+              "minItems": 1
+            }
+          }
+        }
+      ]
+    },
+    "Transformacao": {
+      "type": "object",
+      "properties": {
+        "referencia": {
+          "type": "string",
+          "minLength": 1
+        },
+        "observacao": {
+          "type": "string",
+          "minLength": 1
+        },
+        "avaliacao": {
+          "type": "string",
+          "minLength": 1
+        },
+        "relacao": {
+          "type": "string",
+          "enum": [
+            "derivada_global",
+            "convertida"
+          ]
+        },
+        "base_origem": {
+          "type": "string",
+          "minLength": 1
+        },
+        "base_destino": {
+          "type": "string",
+          "minLength": 1
+        },
+        "valor_original": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "divisores": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "nome": {
+                "type": "string",
+                "minLength": 1
+              },
+              "valor": {
+                "type": "number",
+                "exclusiveMinimum": 0
+              },
+              "suporte": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/Suporte"
+                },
+                "minItems": 1
+              }
+            },
+            "required": [
+              "nome",
+              "valor",
+              "suporte"
+            ],
+            "additionalProperties": false
+          },
+          "minItems": 1
+        },
+        "formula": {
+          "type": "string",
+          "minLength": 1
+        },
+        "valor_resultante": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "justificativa": {
+          "type": "string",
+          "minLength": 1
+        },
+        "aceite": {
+          "type": "string",
+          "enum": [
+            "dispensado",
+            "pendente",
+            "aceito"
+          ]
+        },
+        "apta_ao_calculo": {
+          "type": "boolean",
+          "default": true
+        }
+      },
+      "required": [
+        "referencia",
+        "observacao",
+        "avaliacao",
+        "relacao",
+        "base_origem",
+        "base_destino",
+        "valor_original",
+        "divisores",
+        "formula",
+        "valor_resultante",
+        "justificativa",
+        "aceite",
+        "apta_ao_calculo"
+      ],
+      "additionalProperties": false
+    },
+    "FalhaFerramenta": {
+      "type": "object",
+      "properties": {
+        "estado": {
+          "type": "string",
+          "enum": [
+            "rejeitado",
+            "nao_implementado",
+            "conflito",
+            "resultado_desconhecido",
+            "erro"
+          ]
+        },
+        "dados": {
+          "type": "null"
+        },
+        "impedimentos": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Impedimento"
+          },
+          "minItems": 0
+        },
+        "recibo": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Recibo"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "estado",
+        "dados",
+        "impedimentos",
+        "recibo"
+      ],
+      "additionalProperties": false
+    },
+    "contratacoes_listar_input": {
+      "type": "object",
+      "properties": {
+        "visao": {
+          "type": "string",
+          "enum": [
+            "contratacoes",
+            "atas"
+          ]
+        },
+        "busca": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "filtros": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "ufs": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "minItems": 0
+                },
+                "orgaos": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "minItems": 0
+                },
+                "modalidades": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "minItems": 0
+                },
+                "publicacao_inicio": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "format": "date"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "publicacao_fim": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "format": "date"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "ufs",
+                "orgaos",
+                "modalidades",
+                "publicacao_inicio",
+                "publicacao_fim"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "pagina": {
+          "$ref": "#/$defs/Paginacao"
+        }
+      },
+      "required": [
+        "visao",
+        "busca",
+        "filtros",
+        "pagina"
+      ],
+      "additionalProperties": false
+    },
+    "contratacoes_listar_output": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "estado": {
+              "type": "string",
+              "enum": [
+                "sucesso",
+                "vazio",
+                "parcial"
+              ]
+            },
+            "dados": {
+              "type": "object",
+              "properties": {
+                "itens": {
+                  "type": "array",
+                  "items": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/$defs/Contratacao"
+                      },
+                      {
+                        "$ref": "#/$defs/Ata"
+                      }
+                    ]
+                  },
+                  "minItems": 0
+                },
+                "colecao": {
+                  "$ref": "#/$defs/Colecao"
+                },
+                "populacao": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "itens",
+                "colecao",
+                "populacao"
+              ],
+              "additionalProperties": false
+            },
+            "impedimentos": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Impedimento"
+              },
+              "minItems": 0
+            },
+            "recibo": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Recibo"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "estado",
+            "dados",
+            "impedimentos",
+            "recibo"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "$ref": "#/$defs/FalhaFerramenta"
+        }
+      ]
+    },
+    "contratacao_detalhes_input": {
+      "type": "object",
+      "properties": {
+        "contratacao": {
+          "type": "string",
+          "minLength": 1
+        },
+        "continuacao_itens": {
+          "description": "Primeira página: null JSON (sem aspas). Próxima página: copie exatamente cobertura_itens.continuacao retornada pela ferramenta.",
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "contratacao",
+        "continuacao_itens"
+      ],
+      "additionalProperties": false
+    },
+    "contratacao_detalhes_output": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "estado": {
+              "type": "string",
+              "enum": [
+                "sucesso",
+                "vazio",
+                "parcial"
+              ]
+            },
+            "dados": {
+              "type": "object",
+              "properties": {
+                "contratacao": {
+                  "$ref": "#/$defs/Contratacao"
+                },
+                "itens": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "referencia": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "descricao": {
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "unidade": {
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "quantidade": {
+                        "anyOf": [
+                          {
+                            "type": "number",
+                            "exclusiveMinimum": 0
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      }
+                    },
+                    "required": [
+                      "referencia",
+                      "descricao",
+                      "unidade",
+                      "quantidade"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "minItems": 0
+                },
+                "documentos": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/Documento"
+                  },
+                  "minItems": 0
+                },
+                "analises_historicas": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "referencia": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "texto": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "referencia",
+                      "texto"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "minItems": 0
+                },
+                "cobertura_itens": {
+                  "$ref": "#/$defs/Colecao"
+                },
+                "cobertura_documentos": {
+                  "$ref": "#/$defs/Colecao"
+                },
+                "avisos": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "minItems": 0
+                }
+              },
+              "required": [
+                "contratacao",
+                "itens",
+                "documentos",
+                "analises_historicas",
+                "cobertura_itens",
+                "cobertura_documentos",
+                "avisos"
+              ],
+              "additionalProperties": false
+            },
+            "impedimentos": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Impedimento"
+              },
+              "minItems": 0
+            },
+            "recibo": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Recibo"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "estado",
+            "dados",
+            "impedimentos",
+            "recibo"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "$ref": "#/$defs/FalhaFerramenta"
+        }
+      ]
+    },
+    "itens_referencia_listar_input": {
+      "type": "object",
+      "properties": {
+        "busca": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "referencias": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "minItems": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "pagina": {
+          "$ref": "#/$defs/Paginacao"
+        },
+        "incluir_orientacoes": {
+          "type": "boolean",
+          "default": true
+        }
+      },
+      "required": [
+        "busca",
+        "referencias",
+        "pagina",
+        "incluir_orientacoes"
+      ],
+      "additionalProperties": false
+    },
+    "itens_referencia_listar_output": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "estado": {
+              "type": "string",
+              "enum": [
+                "sucesso",
+                "vazio",
+                "parcial"
+              ]
+            },
+            "dados": {
+              "type": "object",
+              "properties": {
+                "itens": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/ItemReferencia"
+                  },
+                  "minItems": 0
+                },
+                "colecao": {
+                  "$ref": "#/$defs/Colecao"
+                },
+                "orientacoes": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "objeto": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "objetivo_inicial": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "termos_busca": {
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "minItems": 0
+                        },
+                        "pontos_para_conferir": {
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "minItems": 0
+                        }
+                      },
+                      "required": [
+                        "objeto",
+                        "objetivo_inicial",
+                        "termos_busca",
+                        "pontos_para_conferir"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "itens",
+                "colecao",
+                "orientacoes"
+              ],
+              "additionalProperties": false
+            },
+            "impedimentos": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Impedimento"
+              },
+              "minItems": 0
+            },
+            "recibo": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Recibo"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "estado",
+            "dados",
+            "impedimentos",
+            "recibo"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "$ref": "#/$defs/FalhaFerramenta"
+        }
+      ]
+    },
+    "documentos_listar_input": {
+      "type": "object",
+      "properties": {
+        "origem": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "tipo": {
+                  "const": "referencia"
+                }
+              },
+              "required": [
+                "tipo"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "tipo": {
+                  "const": "contratacao"
+                },
+                "contratacao": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "tipo",
+                "contratacao"
+              ],
+              "additionalProperties": false
+            }
+          ]
+        },
+        "busca": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "arquivo_pai": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "pagina": {
+          "$ref": "#/$defs/Paginacao"
+        }
+      },
+      "required": [
+        "origem",
+        "busca",
+        "arquivo_pai",
+        "pagina"
+      ],
+      "additionalProperties": false
+    },
+    "documentos_listar_output": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "estado": {
+              "type": "string",
+              "enum": [
+                "sucesso",
+                "vazio",
+                "parcial"
+              ]
+            },
+            "dados": {
+              "type": "object",
+              "properties": {
+                "documentos": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/Documento"
+                  },
+                  "minItems": 0
+                },
+                "colecao": {
+                  "$ref": "#/$defs/Colecao"
+                }
+              },
+              "required": [
+                "documentos",
+                "colecao"
+              ],
+              "additionalProperties": false
+            },
+            "impedimentos": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Impedimento"
+              },
+              "minItems": 0
+            },
+            "recibo": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Recibo"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "estado",
+            "dados",
+            "impedimentos",
+            "recibo"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "$ref": "#/$defs/FalhaFerramenta"
+        }
+      ]
+    },
+    "documento_ler_input": {
+      "type": "object",
+      "properties": {
+        "documento": {
+          "type": "string",
+          "minLength": 1
+        },
+        "selecao": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "tipo": {
+                  "const": "inicio"
+                }
+              },
+              "required": [
+                "tipo"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "tipo": {
+                  "const": "paginas"
+                },
+                "paginas": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "minItems": 1
+                }
+              },
+              "required": [
+                "tipo",
+                "paginas"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "tipo": {
+                  "const": "busca_literal"
+                },
+                "texto": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "tipo",
+                "texto"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "tipo": {
+                  "const": "continuacao"
+                },
+                "continuacao": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "tipo",
+                "continuacao"
+              ],
+              "additionalProperties": false
+            }
+          ]
+        }
+      },
+      "required": [
+        "documento",
+        "selecao"
+      ],
+      "additionalProperties": false
+    },
+    "documento_ler_output": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "estado": {
+              "type": "string",
+              "enum": [
+                "sucesso",
+                "vazio",
+                "parcial"
+              ]
+            },
+            "dados": {
+              "type": "object",
+              "properties": {
+                "documento": {
+                  "$ref": "#/$defs/Documento"
+                },
+                "trechos": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/Trecho"
+                  },
+                  "minItems": 0
+                },
+                "cobertura": {
+                  "$ref": "#/$defs/Colecao"
+                },
+                "avisos": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "minItems": 0
+                },
+                "documento_lido": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "documento",
+                "trechos",
+                "cobertura",
+                "avisos",
+                "documento_lido"
+              ],
+              "additionalProperties": false
+            },
+            "impedimentos": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Impedimento"
+              },
+              "minItems": 0
+            },
+            "recibo": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Recibo"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "estado",
+            "dados",
+            "impedimentos",
+            "recibo"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "$ref": "#/$defs/FalhaFerramenta"
+        }
+      ]
+    },
+    "pncp_expandir_input": {
+      "type": "object",
+      "properties": {
+        "consulta": {
+          "type": "string",
+          "minLength": 1
+        },
+        "origem": {
+          "type": "string",
+          "enum": [
+            "contratacoes",
+            "atas",
+            "ambas"
+          ]
+        },
+        "valor_informado": {
+          "type": "string",
+          "enum": [
+            "homologado",
+            "estimado",
+            "sem_restricao"
+          ]
+        },
+        "pagina": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "tamanho_pagina": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 50
+        },
+        "incorporar": {
+          "type": "boolean",
+          "default": true
+        },
+        "alvo": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "filtros": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "situacao_contratacao": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "enum": [
+                        "todos",
+                        "encerradas"
+                      ]
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "vigencia_ata": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "enum": [
+                        "vigentes",
+                        "todas"
+                      ]
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "situacao_contratacao",
+                "vigencia_ata"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "consulta",
+        "origem",
+        "valor_informado",
+        "pagina",
+        "tamanho_pagina",
+        "incorporar",
+        "alvo",
+        "filtros"
+      ],
+      "additionalProperties": false
+    },
+    "pncp_expandir_output": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "estado": {
+              "type": "string",
+              "enum": [
+                "sucesso",
+                "vazio",
+                "parcial",
+                "erro"
+              ]
+            },
+            "dados": {
+              "type": "object",
+              "properties": {
+                "consultados": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "incorporados": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "ja_existentes": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "referencias": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "minItems": 0
+                },
+                "resultados": {
+                  "type": "array",
+                  "items": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/$defs/ResultadoExpansaoContratacao"
+                      },
+                      {
+                        "$ref": "#/$defs/ResultadoExpansaoAta"
+                      }
+                    ]
+                  },
+                  "minItems": 0
+                },
+                "proxima_pagina": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "workspace_alterado": {
+                  "type": "boolean",
+                  "default": true
+                },
+                "consulta_registrada": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "fontes": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "origem": {
+                        "type": "string",
+                        "enum": [
+                          "contratacoes",
+                          "atas"
+                        ]
+                      },
+                      "estado": {
+                        "type": "string",
+                        "enum": [
+                          "sucesso",
+                          "vazio",
+                          "parcial",
+                          "erro"
+                        ]
+                      },
+                      "consulta": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "valor_informado": {
+                        "type": "string",
+                        "enum": [
+                          "homologado",
+                          "estimado",
+                          "sem_restricao"
+                        ]
+                      },
+                      "consultados": {
+                        "type": "integer",
+                        "minimum": 0
+                      },
+                      "incorporados": {
+                        "type": "integer",
+                        "minimum": 0
+                      },
+                      "ja_existentes": {
+                        "type": "integer",
+                        "minimum": 0
+                      },
+                      "continuacao": {
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "impedimentos": {
+                        "type": "array",
+                        "items": {
+                          "$ref": "#/$defs/Impedimento"
+                        },
+                        "minItems": 0
+                      }
+                    },
+                    "required": [
+                      "origem",
+                      "estado",
+                      "consulta",
+                      "valor_informado",
+                      "consultados",
+                      "incorporados",
+                      "ja_existentes",
+                      "continuacao",
+                      "impedimentos"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "minItems": 1
+                }
+              },
+              "required": [
+                "consultados",
+                "incorporados",
+                "ja_existentes",
+                "referencias",
+                "resultados",
+                "proxima_pagina",
+                "workspace_alterado",
+                "consulta_registrada",
+                "fontes"
+              ],
+              "additionalProperties": false
+            },
+            "impedimentos": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Impedimento"
+              },
+              "minItems": 0
+            },
+            "recibo": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Recibo"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "estado",
+            "dados",
+            "impedimentos",
+            "recibo"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "$ref": "#/$defs/FalhaFerramenta"
+        }
+      ]
+    },
+    "aprendizado_propor_input": {
+      "type": "object",
+      "properties": {
+        "proposta": {
+          "type": "string",
+          "minLength": 1
+        },
+        "justificativa": {
+          "type": "string",
+          "minLength": 1
+        },
+        "achados": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 1
+        }
+      },
+      "required": [
+        "proposta",
+        "justificativa",
+        "achados"
+      ],
+      "additionalProperties": false
+    },
+    "aprendizado_propor_output": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "estado": {
+              "type": "string",
+              "enum": [
+                "sucesso",
+                "vazio",
+                "parcial"
+              ]
+            },
+            "dados": {
+              "type": "object",
+              "properties": {
+                "proposta": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "estado_curadoria": {
+                  "const": "pendente"
+                }
+              },
+              "required": [
+                "proposta",
+                "estado_curadoria"
+              ],
+              "additionalProperties": false
+            },
+            "impedimentos": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Impedimento"
+              },
+              "minItems": 0
+            },
+            "recibo": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Recibo"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "estado",
+            "dados",
+            "impedimentos",
+            "recibo"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "$ref": "#/$defs/FalhaFerramenta"
+        }
+      ]
+    },
+    "pergunta_iniciar_input": {
+      "type": "object",
+      "properties": {
+        "pergunta": {
+          "type": "string",
+          "minLength": 1
+        },
+        "finalidade": {
+          "type": "string",
+          "enum": [
+            "benchmarking",
+            "pesquisa_precos"
+          ]
+        },
+        "contratacoes": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 0
+        },
+        "alvos": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 0
+        }
+      },
+      "required": [
+        "pergunta",
+        "finalidade",
+        "contratacoes",
+        "alvos"
+      ],
+      "additionalProperties": false
+    },
+    "pergunta_iniciar_output": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "estado": {
+              "type": "string",
+              "enum": [
+                "sucesso",
+                "vazio",
+                "parcial"
+              ]
+            },
+            "dados": {
+              "type": "object",
+              "properties": {
+                "pergunta": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "estado_pergunta": {
+                  "const": "aberta"
+                },
+                "base_progresso": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "pergunta",
+                "estado_pergunta",
+                "base_progresso"
+              ],
+              "additionalProperties": false
+            },
+            "impedimentos": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Impedimento"
+              },
+              "minItems": 0
+            },
+            "recibo": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Recibo"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "estado",
+            "dados",
+            "impedimentos",
+            "recibo"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "$ref": "#/$defs/FalhaFerramenta"
+        }
+      ]
+    },
+    "progresso_consultar_input": {
+      "type": "object",
+      "properties": {
+        "escopo": {
+          "$ref": "#/$defs/Escopo"
+        },
+        "contratacoes": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "minItems": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "pagina": {
+          "$ref": "#/$defs/Paginacao"
+        },
+        "populacao": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "visao": {
+          "type": "string",
+          "enum": [
+            "resumo",
+            "cobertura",
+            "achados"
+          ]
+        }
+      },
+      "required": [
+        "escopo",
+        "contratacoes",
+        "pagina",
+        "populacao",
+        "visao"
+      ],
+      "additionalProperties": false
+    },
+    "progresso_consultar_output": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "estado": {
+              "type": "string",
+              "enum": [
+                "sucesso",
+                "vazio",
+                "parcial"
+              ]
+            },
+            "dados": {
+              "type": "object",
+              "properties": {
+                "escopo": {
+                  "$ref": "#/$defs/Escopo"
+                },
+                "base_progresso": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "populacao_disponivel": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "anotacao": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "pendencias": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "minItems": 0
+                },
+                "cobertura": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/CoberturaSaida"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "achados": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/Achado"
+                  },
+                  "minItems": 0
+                },
+                "colecao_achados": {
+                  "$ref": "#/$defs/Colecao"
+                }
+              },
+              "required": [
+                "escopo",
+                "base_progresso",
+                "populacao_disponivel",
+                "anotacao",
+                "pendencias",
+                "cobertura",
+                "achados",
+                "colecao_achados"
+              ],
+              "additionalProperties": false
+            },
+            "impedimentos": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Impedimento"
+              },
+              "minItems": 0
+            },
+            "recibo": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Recibo"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "estado",
+            "dados",
+            "impedimentos",
+            "recibo"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "$ref": "#/$defs/FalhaFerramenta"
+        }
+      ]
+    },
+    "progresso_registrar_input": {
+      "type": "object",
+      "properties": {
+        "escopo": {
+          "$ref": "#/$defs/Escopo"
+        },
+        "base_progresso": {
+          "type": "string",
+          "minLength": 1
+        },
+        "anotacao": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "pendencias": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "minItems": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "cobertura": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CoberturaEntrada"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "achados": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AchadoEntrada"
+          },
+          "minItems": 0
+        }
+      },
+      "required": [
+        "escopo",
+        "base_progresso",
+        "anotacao",
+        "pendencias",
+        "cobertura",
+        "achados"
+      ],
+      "additionalProperties": false
+    },
+    "progresso_registrar_output": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "estado": {
+              "type": "string",
+              "enum": [
+                "sucesso",
+                "vazio",
+                "parcial"
+              ]
+            },
+            "dados": {
+              "type": "object",
+              "properties": {
+                "escopo": {
+                  "$ref": "#/$defs/Escopo"
+                },
+                "base_progresso": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "populacao_disponivel": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "anotacao": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "pendencias": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "minItems": 0
+                },
+                "cobertura": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/CoberturaSaida"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "achados": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/Achado"
+                  },
+                  "minItems": 0
+                },
+                "colecao_achados": {
+                  "$ref": "#/$defs/Colecao"
+                }
+              },
+              "required": [
+                "escopo",
+                "base_progresso",
+                "populacao_disponivel",
+                "anotacao",
+                "pendencias",
+                "cobertura",
+                "achados",
+                "colecao_achados"
+              ],
+              "additionalProperties": false
+            },
+            "impedimentos": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Impedimento"
+              },
+              "minItems": 0
+            },
+            "recibo": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Recibo"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "estado",
+            "dados",
+            "impedimentos",
+            "recibo"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "$ref": "#/$defs/FalhaFerramenta"
+        }
+      ]
+    },
+    "pergunta_concluir_input": {
+      "type": "object",
+      "properties": {
+        "pergunta": {
+          "type": "string",
+          "minLength": 1
+        },
+        "resultado": {
+          "type": "string",
+          "enum": [
+            "concluida",
+            "concluida_com_limitacoes",
+            "cancelada"
+          ]
+        },
+        "justificativa": {
+          "type": "string",
+          "minLength": 1
+        },
+        "achados": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 0
+        }
+      },
+      "required": [
+        "pergunta",
+        "resultado",
+        "justificativa",
+        "achados"
+      ],
+      "additionalProperties": false
+    },
+    "pergunta_concluir_output": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "estado": {
+              "type": "string",
+              "enum": [
+                "sucesso",
+                "vazio",
+                "parcial"
+              ]
+            },
+            "dados": {
+              "type": "object",
+              "properties": {
+                "pergunta": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "estado_pergunta": {
+                  "type": "string",
+                  "enum": [
+                    "concluida",
+                    "concluida_com_limitacoes",
+                    "cancelada"
+                  ]
+                },
+                "achados": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "minItems": 0
+                }
+              },
+              "required": [
+                "pergunta",
+                "estado_pergunta",
+                "achados"
+              ],
+              "additionalProperties": false
+            },
+            "impedimentos": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Impedimento"
+              },
+              "minItems": 0
+            },
+            "recibo": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Recibo"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "estado",
+            "dados",
+            "impedimentos",
+            "recibo"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "$ref": "#/$defs/FalhaFerramenta"
+        }
+      ]
+    },
+    "interface_navegar_input": {
+      "type": "object",
+      "properties": {
+        "destino": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "acao": {
+                  "const": "abrir_contratacao"
+                },
+                "contratacao": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "acao",
+                "contratacao"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "acao": {
+                  "const": "destacar_contratacao"
+                },
+                "contratacao": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "acao",
+                "contratacao"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "acao": {
+                  "const": "filtrar_acervo"
+                },
+                "busca": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "contratacoes": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "minItems": 0
+                }
+              },
+              "required": [
+                "acao",
+                "busca",
+                "contratacoes"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "acao": {
+                  "const": "restaurar_acervo"
+                }
+              },
+              "required": [
+                "acao"
+              ],
+              "additionalProperties": false
+            }
+          ]
+        }
+      },
+      "required": [
+        "destino"
+      ],
+      "additionalProperties": false
+    },
+    "interface_navegar_output": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "estado": {
+              "type": "string",
+              "enum": [
+                "sucesso",
+                "vazio",
+                "parcial"
+              ]
+            },
+            "dados": {
+              "type": "object",
+              "properties": {
+                "entrega": {
+                  "type": "string",
+                  "enum": [
+                    "aplicada",
+                    "emitida",
+                    "indisponivel"
+                  ]
+                },
+                "mensagem": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "entrega",
+                "mensagem"
+              ],
+              "additionalProperties": false
+            },
+            "impedimentos": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Impedimento"
+              },
+              "minItems": 0
+            },
+            "recibo": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Recibo"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "estado",
+            "dados",
+            "impedimentos",
+            "recibo"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "$ref": "#/$defs/FalhaFerramenta"
+        }
+      ]
+    },
+    "precos_consultar_input": {
+      "type": "object",
+      "properties": {
+        "visao": {
+          "type": "string",
+          "enum": [
+            "resumo",
+            "observacoes",
+            "amostra",
+            "relatorio"
+          ]
+        },
+        "alvos": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "minItems": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "contratacao": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "observacao": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "pagina": {
+          "$ref": "#/$defs/Paginacao"
+        },
+        "transformacao": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "incluir_historico": {
+          "type": "boolean",
+          "default": true
+        }
+      },
+      "required": [
+        "visao",
+        "alvos",
+        "contratacao",
+        "observacao",
+        "pagina",
+        "transformacao",
+        "incluir_historico"
+      ],
+      "additionalProperties": false
+    },
+    "precos_consultar_output": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "estado": {
+              "type": "string",
+              "enum": [
+                "sucesso",
+                "vazio",
+                "parcial"
+              ]
+            },
+            "dados": {
+              "type": "object",
+              "properties": {
+                "alvos": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/AlvoEstado"
+                  },
+                  "minItems": 0
+                },
+                "observacoes": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/ObservacaoPreco"
+                  },
+                  "minItems": 0
+                },
+                "avaliacoes": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "referencia": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "avaliacao": {
+                        "$ref": "#/$defs/Comparabilidade"
+                      }
+                    },
+                    "required": [
+                      "referencia",
+                      "avaliacao"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "minItems": 0
+                },
+                "relatorios": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/RelatorioAlvo"
+                  },
+                  "minItems": 0
+                },
+                "colecao": {
+                  "$ref": "#/$defs/Colecao"
+                },
+                "avisos": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "minItems": 0
+                },
+                "transformacoes": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/Transformacao"
+                  },
+                  "minItems": 0
+                },
+                "escala_ativa": {
+                  "$ref": "#/$defs/Escala"
+                },
+                "avaliacoes_historicas": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "referencia": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "observacao": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "alvo": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "metodo": {
+                        "const": "percentual"
+                      },
+                      "percentual": {
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 100
+                      },
+                      "justificativa": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "base_atual": {
+                        "type": "boolean",
+                        "default": true
+                      }
+                    },
+                    "required": [
+                      "referencia",
+                      "observacao",
+                      "alvo",
+                      "metodo",
+                      "percentual",
+                      "justificativa",
+                      "base_atual"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "minItems": 0
+                }
+              },
+              "required": [
+                "alvos",
+                "observacoes",
+                "avaliacoes",
+                "relatorios",
+                "colecao",
+                "avisos",
+                "transformacoes",
+                "escala_ativa",
+                "avaliacoes_historicas"
+              ],
+              "additionalProperties": false
+            },
+            "impedimentos": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Impedimento"
+              },
+              "minItems": 0
+            },
+            "recibo": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Recibo"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "estado",
+            "dados",
+            "impedimentos",
+            "recibo"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "$ref": "#/$defs/FalhaFerramenta"
+        }
+      ]
+    },
+    "precos_observacao_registrar_input": {
+      "type": "object",
+      "properties": {
+        "observacao": {
+          "$ref": "#/$defs/ObservacaoPrecoEntrada"
+        }
+      },
+      "required": [
+        "observacao"
+      ],
+      "additionalProperties": false
+    },
+    "precos_observacao_registrar_output": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "estado": {
+              "type": "string",
+              "enum": [
+                "sucesso",
+                "vazio",
+                "parcial"
+              ]
+            },
+            "dados": {
+              "type": "object",
+              "properties": {
+                "observacao": {
+                  "$ref": "#/$defs/ObservacaoPreco"
+                },
+                "admissao": {
+                  "type": "string",
+                  "enum": [
+                    "admitida",
+                    "pendente"
+                  ]
+                },
+                "campos_pendentes": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "minItems": 0
+                }
+              },
+              "required": [
+                "observacao",
+                "admissao",
+                "campos_pendentes"
+              ],
+              "additionalProperties": false
+            },
+            "impedimentos": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Impedimento"
+              },
+              "minItems": 0
+            },
+            "recibo": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Recibo"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "estado",
+            "dados",
+            "impedimentos",
+            "recibo"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "$ref": "#/$defs/FalhaFerramenta"
+        }
+      ]
+    },
+    "precos_comparabilidade_registrar_input": {
+      "type": "object",
+      "properties": {
+        "avaliacao": {
+          "$ref": "#/$defs/Comparabilidade"
+        },
+        "substitui": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "avaliacao",
+        "substitui"
+      ],
+      "additionalProperties": false
+    },
+    "precos_comparabilidade_registrar_output": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "estado": {
+              "type": "string",
+              "enum": [
+                "sucesso",
+                "vazio",
+                "parcial"
+              ]
+            },
+            "dados": {
+              "type": "object",
+              "properties": {
+                "avaliacao": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "uso_solicitado": {
+                  "type": "string",
+                  "enum": [
+                    "principal",
+                    "complementar",
+                    "fora"
+                  ]
+                },
+                "apta_ao_calculo": {
+                  "type": "boolean",
+                  "default": true
+                },
+                "impedimentos_calculo": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/Impedimento"
+                  },
+                  "minItems": 0
+                }
+              },
+              "required": [
+                "avaliacao",
+                "uso_solicitado",
+                "apta_ao_calculo",
+                "impedimentos_calculo"
+              ],
+              "additionalProperties": false
+            },
+            "impedimentos": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Impedimento"
+              },
+              "minItems": 0
+            },
+            "recibo": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Recibo"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "estado",
+            "dados",
+            "impedimentos",
+            "recibo"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "$ref": "#/$defs/FalhaFerramenta"
+        }
+      ]
+    },
+    "precos_base_transformar_input": {
+      "type": "object",
+      "properties": {
+        "observacao": {
+          "type": "string",
+          "minLength": 1
+        },
+        "avaliacao": {
+          "type": "string",
+          "minLength": 1
+        },
+        "relacao": {
+          "type": "string",
+          "enum": [
+            "derivada_global",
+            "convertida"
+          ]
+        },
+        "base_origem": {
+          "type": "string",
+          "minLength": 1
+        },
+        "base_destino": {
+          "type": "string",
+          "minLength": 1
+        },
+        "campo_valor": {
+          "type": "string",
+          "enum": [
+            "unitario",
+            "total"
+          ]
+        },
+        "divisores": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "nome": {
+                "type": "string",
+                "minLength": 1
+              },
+              "valor": {
+                "type": "number",
+                "exclusiveMinimum": 0
+              },
+              "suporte": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/Suporte"
+                },
+                "minItems": 1
+              }
+            },
+            "required": [
+              "nome",
+              "valor",
+              "suporte"
+            ],
+            "additionalProperties": false
+          },
+          "minItems": 1
+        },
+        "justificativa": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "observacao",
+        "avaliacao",
+        "relacao",
+        "base_origem",
+        "base_destino",
+        "campo_valor",
+        "divisores",
+        "justificativa"
+      ],
+      "additionalProperties": false
+    },
+    "precos_base_transformar_output": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "estado": {
+              "type": "string",
+              "enum": [
+                "sucesso",
+                "vazio",
+                "parcial"
+              ]
+            },
+            "dados": {
+              "type": "object",
+              "properties": {
+                "transformacao": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "valor_original": {
+                  "type": "number",
+                  "exclusiveMinimum": 0
+                },
+                "valor_resultante": {
+                  "type": "number",
+                  "exclusiveMinimum": 0
+                },
+                "formula": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "aceite": {
+                  "type": "string",
+                  "enum": [
+                    "dispensado",
+                    "pendente",
+                    "aceito"
+                  ]
+                },
+                "apta_ao_calculo": {
+                  "type": "boolean",
+                  "default": true
+                }
+              },
+              "required": [
+                "transformacao",
+                "valor_original",
+                "valor_resultante",
+                "formula",
+                "aceite",
+                "apta_ao_calculo"
+              ],
+              "additionalProperties": false
+            },
+            "impedimentos": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Impedimento"
+              },
+              "minItems": 0
+            },
+            "recibo": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Recibo"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "estado",
+            "dados",
+            "impedimentos",
+            "recibo"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "$ref": "#/$defs/FalhaFerramenta"
+        }
+      ]
+    },
+    "ToolRequest": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "ferramenta": {
+              "const": "contratacoes_listar"
+            },
+            "argumentos": {
+              "$ref": "#/$defs/contratacoes_listar_input"
+            }
+          },
+          "required": [
+            "ferramenta",
+            "argumentos"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "ferramenta": {
+              "const": "contratacao_detalhes"
+            },
+            "argumentos": {
+              "$ref": "#/$defs/contratacao_detalhes_input"
+            }
+          },
+          "required": [
+            "ferramenta",
+            "argumentos"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "ferramenta": {
+              "const": "itens_referencia_listar"
+            },
+            "argumentos": {
+              "$ref": "#/$defs/itens_referencia_listar_input"
+            }
+          },
+          "required": [
+            "ferramenta",
+            "argumentos"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "ferramenta": {
+              "const": "documentos_listar"
+            },
+            "argumentos": {
+              "$ref": "#/$defs/documentos_listar_input"
+            }
+          },
+          "required": [
+            "ferramenta",
+            "argumentos"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "ferramenta": {
+              "const": "documento_ler"
+            },
+            "argumentos": {
+              "$ref": "#/$defs/documento_ler_input"
+            }
+          },
+          "required": [
+            "ferramenta",
+            "argumentos"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "ferramenta": {
+              "const": "pncp_expandir"
+            },
+            "argumentos": {
+              "$ref": "#/$defs/pncp_expandir_input"
+            }
+          },
+          "required": [
+            "ferramenta",
+            "argumentos"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "ferramenta": {
+              "const": "aprendizado_propor"
+            },
+            "argumentos": {
+              "$ref": "#/$defs/aprendizado_propor_input"
+            }
+          },
+          "required": [
+            "ferramenta",
+            "argumentos"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "ferramenta": {
+              "const": "pergunta_iniciar"
+            },
+            "argumentos": {
+              "$ref": "#/$defs/pergunta_iniciar_input"
+            }
+          },
+          "required": [
+            "ferramenta",
+            "argumentos"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "ferramenta": {
+              "const": "progresso_consultar"
+            },
+            "argumentos": {
+              "$ref": "#/$defs/progresso_consultar_input"
+            }
+          },
+          "required": [
+            "ferramenta",
+            "argumentos"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "ferramenta": {
+              "const": "progresso_registrar"
+            },
+            "argumentos": {
+              "$ref": "#/$defs/progresso_registrar_input"
+            }
+          },
+          "required": [
+            "ferramenta",
+            "argumentos"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "ferramenta": {
+              "const": "pergunta_concluir"
+            },
+            "argumentos": {
+              "$ref": "#/$defs/pergunta_concluir_input"
+            }
+          },
+          "required": [
+            "ferramenta",
+            "argumentos"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "ferramenta": {
+              "const": "interface_navegar"
+            },
+            "argumentos": {
+              "$ref": "#/$defs/interface_navegar_input"
+            }
+          },
+          "required": [
+            "ferramenta",
+            "argumentos"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "ferramenta": {
+              "const": "precos_consultar"
+            },
+            "argumentos": {
+              "$ref": "#/$defs/precos_consultar_input"
+            }
+          },
+          "required": [
+            "ferramenta",
+            "argumentos"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "ferramenta": {
+              "const": "precos_observacao_registrar"
+            },
+            "argumentos": {
+              "$ref": "#/$defs/precos_observacao_registrar_input"
+            }
+          },
+          "required": [
+            "ferramenta",
+            "argumentos"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "ferramenta": {
+              "const": "precos_comparabilidade_registrar"
+            },
+            "argumentos": {
+              "$ref": "#/$defs/precos_comparabilidade_registrar_input"
+            }
+          },
+          "required": [
+            "ferramenta",
+            "argumentos"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "ferramenta": {
+              "const": "precos_base_transformar"
+            },
+            "argumentos": {
+              "$ref": "#/$defs/precos_base_transformar_input"
+            }
+          },
+          "required": [
+            "ferramenta",
+            "argumentos"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "ToolResponse": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "ferramenta": {
+              "const": "contratacoes_listar"
+            },
+            "resultado": {
+              "$ref": "#/$defs/contratacoes_listar_output"
+            }
+          },
+          "required": [
+            "ferramenta",
+            "resultado"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "ferramenta": {
+              "const": "contratacao_detalhes"
+            },
+            "resultado": {
+              "$ref": "#/$defs/contratacao_detalhes_output"
+            }
+          },
+          "required": [
+            "ferramenta",
+            "resultado"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "ferramenta": {
+              "const": "itens_referencia_listar"
+            },
+            "resultado": {
+              "$ref": "#/$defs/itens_referencia_listar_output"
+            }
+          },
+          "required": [
+            "ferramenta",
+            "resultado"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "ferramenta": {
+              "const": "documentos_listar"
+            },
+            "resultado": {
+              "$ref": "#/$defs/documentos_listar_output"
+            }
+          },
+          "required": [
+            "ferramenta",
+            "resultado"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "ferramenta": {
+              "const": "documento_ler"
+            },
+            "resultado": {
+              "$ref": "#/$defs/documento_ler_output"
+            }
+          },
+          "required": [
+            "ferramenta",
+            "resultado"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "ferramenta": {
+              "const": "pncp_expandir"
+            },
+            "resultado": {
+              "$ref": "#/$defs/pncp_expandir_output"
+            }
+          },
+          "required": [
+            "ferramenta",
+            "resultado"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "ferramenta": {
+              "const": "aprendizado_propor"
+            },
+            "resultado": {
+              "$ref": "#/$defs/aprendizado_propor_output"
+            }
+          },
+          "required": [
+            "ferramenta",
+            "resultado"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "ferramenta": {
+              "const": "pergunta_iniciar"
+            },
+            "resultado": {
+              "$ref": "#/$defs/pergunta_iniciar_output"
+            }
+          },
+          "required": [
+            "ferramenta",
+            "resultado"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "ferramenta": {
+              "const": "progresso_consultar"
+            },
+            "resultado": {
+              "$ref": "#/$defs/progresso_consultar_output"
+            }
+          },
+          "required": [
+            "ferramenta",
+            "resultado"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "ferramenta": {
+              "const": "progresso_registrar"
+            },
+            "resultado": {
+              "$ref": "#/$defs/progresso_registrar_output"
+            }
+          },
+          "required": [
+            "ferramenta",
+            "resultado"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "ferramenta": {
+              "const": "pergunta_concluir"
+            },
+            "resultado": {
+              "$ref": "#/$defs/pergunta_concluir_output"
+            }
+          },
+          "required": [
+            "ferramenta",
+            "resultado"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "ferramenta": {
+              "const": "interface_navegar"
+            },
+            "resultado": {
+              "$ref": "#/$defs/interface_navegar_output"
+            }
+          },
+          "required": [
+            "ferramenta",
+            "resultado"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "ferramenta": {
+              "const": "precos_consultar"
+            },
+            "resultado": {
+              "$ref": "#/$defs/precos_consultar_output"
+            }
+          },
+          "required": [
+            "ferramenta",
+            "resultado"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "ferramenta": {
+              "const": "precos_observacao_registrar"
+            },
+            "resultado": {
+              "$ref": "#/$defs/precos_observacao_registrar_output"
+            }
+          },
+          "required": [
+            "ferramenta",
+            "resultado"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "ferramenta": {
+              "const": "precos_comparabilidade_registrar"
+            },
+            "resultado": {
+              "$ref": "#/$defs/precos_comparabilidade_registrar_output"
+            }
+          },
+          "required": [
+            "ferramenta",
+            "resultado"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "ferramenta": {
+              "const": "precos_base_transformar"
+            },
+            "resultado": {
+              "$ref": "#/$defs/precos_base_transformar_output"
+            }
+          },
+          "required": [
+            "ferramenta",
+            "resultado"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "ResultadoExpansaoContratacao": {
+      "type": "object",
+      "properties": {
+        "referencia": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "numero_pncp": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "objeto": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "orgao": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "uf": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "valor_estimado": {
+          "anyOf": [
+            {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "valor_homologado": {
+          "anyOf": [
+            {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "referencia",
+        "numero_pncp",
+        "objeto",
+        "orgao",
+        "uf",
+        "valor_estimado",
+        "valor_homologado"
+      ],
+      "additionalProperties": false
+    },
+    "ResultadoExpansaoAta": {
+      "type": "object",
+      "properties": {
+        "referencia": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "contratacao": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "numero": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "orgao": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "objeto": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "referencia",
+        "contratacao",
+        "numero",
+        "orgao",
+        "objeto"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "$ref": "#/$defs/ToolRequest",
+  "x-tool-descriptions": {
+    "contratacoes_listar": "Lista, filtra, conta e pagina o acervo incorporado. A visão atas retorna atas e a referência de sua contratação-pai.",
+    "contratacao_detalhes": "Consulta dados, itens, documentos, análises históricas e disponibilidade de uma contratação autorizada.",
+    "itens_referencia_listar": "Consulta itens confirmados da necessidade, inclusive os fora da pesquisa. Disponível em ambos os modos.",
+    "documentos_listar": "Localiza documentos da necessidade ou de uma contratação e continua índices limitados. Use documento_ler diretamente quando já conhecer a referência.",
+    "documento_ler": "Lê trechos verificáveis de uma versão documental. Pode baixar e extrair o documento em cache. Preserve cobertura e referências de trechos.",
+    "pncp_expandir": "Recupera registros PNCP e normalmente os incorpora com deduplicação. Retorna recibo para posterior exame de itens e documentos. Os filtros refletem capacidades reais do provedor.",
+    "aprendizado_propor": "Registra proposta de aprendizado para curadoria humana com referências aos achados que a motivam.",
+    "pergunta_iniciar": "Abre explicitamente uma linha durável de investigação. Pode coordenar vários alvos de preços ou uma pergunta principal de Benchmarking com subperguntas.",
+    "progresso_consultar": "Recupera anotação, pendências, cobertura e achados. Consulta não inicia pergunta. Contagens de preços são calculadas a partir dos registros próprios.",
+    "progresso_registrar": "Atualiza partes explícitas do progresso usando a base retornada pela consulta. Anotação e pendências nulas preservam o conteúdo existente. Cobertura e achados usam referências verificáveis.",
+    "pergunta_concluir": "Encerra explicitamente uma pergunta e registra suas limitações. Uma resposta parcial pode ser registrada em progresso sem encerrar a pergunta.",
+    "interface_navegar": "Muda a apresentação reversível da interface para abrir, destacar, filtrar ou restaurar dados.",
+    "precos_consultar": "Consulta resumo, observações, amostra ou relatório calculado dos alvos informados. Preserva a população exata das estatísticas.",
+    "precos_observacao_registrar": "Admite um fato de preço sustentado por documento e trechos reais. Valores, quantidades ou unidades desconhecidos permanecem nulos.",
+    "precos_comparabilidade_registrar": "Registra a avaliação qualitativa e o uso principal, complementar ou fora da amostra, com justificativa. A escala é a ativa para o trabalho.",
+    "precos_base_transformar": "Executa a divisão do valor observado por operandos comprovados para a base de comparação. Preserva o original e o estado de aceite da conversão."
+  }
+}

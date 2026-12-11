@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import re
+from dataclasses import dataclass
 from typing import Any, Callable, Sequence
 
 from app.integrations.pncp import canonicalizar_numero_controle_compra
@@ -11,6 +12,14 @@ from app.services.ingestion import IngestionService
 
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class DiscoveryPage:
+    records: list[dict[str, Any]]
+    raw_count: int
+    filtered_count: int
+    has_more: bool | None
 
 
 class ProcurementDiscovery:
@@ -156,30 +165,39 @@ class ProcurementDiscovery:
         page_size: int,
         status: str = "todos",
     ) -> tuple[list[dict[str, Any]], int]:
+        result = self.contracts_page(term=term, page=page, page_size=page_size, status=status)
+        return result.records, result.raw_count
+
+    def contracts_page(
+        self,
+        *,
+        term: str,
+        page: int,
+        page_size: int,
+        status: str = "todos",
+    ) -> DiscoveryPage:
         result = self._ingestion.buscar_pagina_contratacoes(
             term,
             pagina=page,
             tamanho_pagina=page_size,
             status=status,
         )
-        if isinstance(result, dict):
-            records = result.get("items", [])
-            raw_count = int(result.get("raw_count", len(records)))
-            positions = result.get("item_positions")
-            if not isinstance(positions, list) or len(positions) != len(records):
-                positions = list(range(1, len(records) + 1))
-        else:
+        if not isinstance(result, dict):
             records, raw_count = result
-            positions = list(range(1, len(records) + 1))
-        return [
+            result = {"items": records, "raw_count": raw_count}
+        projected, raw_count, _ = self._project_page_result(
+            result, projector=self._edital_payload, source_type="edital",
+        )
+        rows = [
             self._payload_with_occurrence(
-                self._edital_payload(record),
-                term=term,
-                source_rank=(page - 1) * page_size + int(raw_position),
+                payload, term=term,
+                source_rank=(page - 1) * page_size + raw_position,
                 status=status,
             )
-            for record, raw_position in zip(records, positions)
-        ], raw_count
+            for payload, raw_position in projected
+        ]
+        return DiscoveryPage(rows, raw_count, raw_count, self._expansion_continuation(result, raw_count))
+
 
     def search_atas(
         self,
@@ -212,31 +230,48 @@ class ProcurementDiscovery:
         page_size: int,
         only_current: bool,
     ) -> tuple[list[dict[str, Any]], int, int]:
+        result = self.atas_page(term=term, page=page, page_size=page_size, only_current=only_current)
+        return result.records, result.raw_count, result.filtered_count
+
+    def atas_page(
+        self,
+        *,
+        term: str,
+        page: int,
+        page_size: int,
+        only_current: bool,
+    ) -> DiscoveryPage:
         result = self._ingestion.buscar_pagina_atas_rp(
             palavra_chave=term,
             pagina=page,
             tamanho_pagina=page_size,
             somente_vigentes=only_current,
         )
-        if isinstance(result, dict):
-            records = result.get("items", [])
-            raw_count = int(result.get("raw_count", len(records)))
-            filtered_count = int(result.get("filtered_count", len(records)))
-            positions = result.get("item_positions")
-            if not isinstance(positions, list) or len(positions) != len(records):
-                positions = list(range(1, len(records) + 1))
-        else:
+        if not isinstance(result, dict):
             records, raw_count, filtered_count = result
-            positions = list(range(1, len(records) + 1))
-        return [
+            result = {"items": records, "raw_count": raw_count, "filtered_count": filtered_count}
+        projected, raw_count, _ = self._project_page_result(
+            result, projector=self._ata_payload, source_type="ata",
+        )
+        filtered_count = int(result.get("filtered_count", len(result.get("items", []))))
+        rows = [
             self._payload_with_occurrence(
-                self._ata_payload(record),
-                term=term,
-                source_rank=(page - 1) * page_size + int(raw_position),
+                payload, term=term,
+                source_rank=(page - 1) * int(result.get("page_size", page_size)) + raw_position,
                 status="vigentes" if only_current else "todos",
             )
-            for record, raw_position in zip(records, positions)
-        ], raw_count, filtered_count
+            for payload, raw_position in projected
+        ]
+        return DiscoveryPage(rows, raw_count, filtered_count, self._expansion_continuation(result, raw_count))
+
+    @staticmethod
+    def _expansion_continuation(result: dict[str, Any], raw_count: int) -> bool | None:
+        """A short nonempty page without a provider total has unknown coverage."""
+        has_more = result.get("has_more")
+        if has_more is False and result.get("total") is None and raw_count:
+            return None
+        return has_more
+
 
     @staticmethod
     def _record_occurrence(

@@ -132,6 +132,7 @@ def create_domain_tools(
     authorization_policy: Optional[AuthorizationPolicy] = None,
     investigation_context: Optional[InvestigationToolContext] = None,
     document_source_store: Optional[Any] = None,
+    contract_catalog: bool = False,
 ) -> List[Any]:
     """
     Factory that returns domain tools bound to a specific database session and workspace_id.
@@ -190,6 +191,28 @@ def create_domain_tools(
         decision_cases=decision_cases,
         price_research_cases=price_research_cases,
     )
+    if contract_catalog:
+        from app.domain.maestro_acervo import create_acervo_tools
+        from app.domain.maestro_expansion import create_expansion_tool
+        from app.procurement.acquisition import get_procurement_acquisition
+        from app.workspace_core import WorkspaceBrowserCases
+
+        from app.domain.maestro_documents import create_document_index_tools
+        from app.procurement.document_sources import DocumentSourceStore
+
+        browser = WorkspaceBrowserCases(workspace_core_svc, policy, get_procurement_acquisition())
+        return create_acervo_tools(
+            db, workspace_id, tool_context, policy, browser,
+            referentials, referential_revision,
+        ) + create_document_index_tools(
+            db, workspace_id, tool_context, candidate_dossier_cases,
+            referential_sources, referential_revision, workspace_cases,
+            procurement_documents, document_source_store or DocumentSourceStore(),
+        ) + [create_expansion_tool(
+            db, workspace_id, tool_context, policy, browser, workspace_core_svc,
+            procurement_discovery, referentials, referential_revision,
+            investigation_context.trigger_ref if investigation_context else None,
+        )]
     document_extraction_cache: Dict[tuple[int, str, str], Dict[str, Any]] = {}
 
     def document_sources():
@@ -1982,6 +2005,7 @@ def create_scoped_domain_tools(
     authorization_policy: Optional[AuthorizationPolicy] = None,
     investigation_context: Optional[InvestigationToolContext] = None,
     document_source_store: Optional[Any] = None,
+    contract_catalog: bool = False,
 ) -> List[Any]:
     """Return AGY callables whose every invocation owns one short ORM session.
 
@@ -1997,6 +2021,9 @@ def create_scoped_domain_tools(
         raise ValueError("ExecutionContext não corresponde ao workspace solicitado")
     policy = authorization_policy or PermitAllAuthorizationPolicy()
     investigation_context = investigation_context or InvestigationToolContext()
+    if contract_catalog and not investigation_context.trigger_ref:
+        from uuid import uuid4
+        investigation_context = replace(investigation_context, trigger_ref=uuid4().hex)
     investigation_state = {
         "id": str(investigation_context.investigation_id or "").strip() or None,
     }
@@ -2027,6 +2054,7 @@ def create_scoped_domain_tools(
             authorization_policy=policy,
             investigation_context=current_investigation_context(),
             document_source_store=document_source_store,
+            contract_catalog=contract_catalog,
         )
         tool_names = [
             name
@@ -2062,6 +2090,7 @@ def create_scoped_domain_tools(
                     authorization_policy=policy,
                     investigation_context=current_investigation_context(),
                     document_source_store=document_source_store,
+                    contract_catalog=contract_catalog,
                 )
                 target = next(
                     (
@@ -2077,6 +2106,11 @@ def create_scoped_domain_tools(
             finally:
                 db.close()
 
-        scoped_tools.append(scoped_tool)
+        if contract_catalog:
+            from app.domain.maestro_tool_schema import publish_tool
+
+            scoped_tools.append(publish_tool(scoped_tool))
+        else:
+            scoped_tools.append(scoped_tool)
 
     return scoped_tools

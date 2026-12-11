@@ -579,11 +579,12 @@ class ArchiveManifestInspector:
             raise ArchiveMemberRejected("symlink extraction target rejected")
 
         with zipfile.ZipFile(source, "r") as archive:
-            info = next(
-                (item for item in archive.infolist() if item.filename == member_name), None
-            )
-            if info is None:
+            matches = [item for item in archive.infolist() if item.filename == member_name]
+            if not matches:
                 raise KeyError(member_name)
+            if len(matches) != 1:
+                raise ArchiveMemberRejected("ambiguous duplicate archive member")
+            info = matches[0]
             if info.is_dir():
                 raise ArchiveMemberRejected("directories cannot be extracted as files")
             rejection = _zip_rejection(info)
