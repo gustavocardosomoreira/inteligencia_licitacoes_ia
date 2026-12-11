@@ -194,6 +194,7 @@ def create_domain_tools(
     if contract_catalog:
         from app.domain.maestro_acervo import create_acervo_tools
         from app.domain.maestro_expansion import create_expansion_tool
+        from app.domain.maestro_progress import create_progress_tools
         from app.procurement.acquisition import get_procurement_acquisition
         from app.workspace_core import WorkspaceBrowserCases
 
@@ -208,6 +209,10 @@ def create_domain_tools(
             db, workspace_id, tool_context, candidate_dossier_cases,
             referential_sources, referential_revision, workspace_cases,
             procurement_documents, document_source_store or DocumentSourceStore(),
+        ) + create_progress_tools(
+            db, workspace_id, tool_context, policy, browser, referentials,
+            referential_revision, document_source_store or DocumentSourceStore(),
+            investigation_context.trigger_ref if investigation_context else None,
         ) + [create_expansion_tool(
             db, workspace_id, tool_context, policy, browser, workspace_core_svc,
             procurement_discovery, referentials, referential_revision,
