@@ -1,4 +1,4 @@
-"""Publish the approved Maestro contracts through AGY's explicit schema seam."""
+"""Prepare and validate transport-independent Maestro tool contracts."""
 
 import inspect
 import json
@@ -32,8 +32,19 @@ def tool_schema(name, direction="input"):
     return resolve(definitions[f"{name}_{direction}"])
 
 
-def publish_tool(fn):
-    from google.antigravity.tools.tool_runner import ToolWithSchema
+def _normalize_json_numbers(value):
+    # JSON Schema treats integral floats as integers. The SDK may deliver
+    # all JSON numbers as floats, including page limits and page numbers.
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    if isinstance(value, dict):
+        return {key: _normalize_json_numbers(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_normalize_json_numbers(item) for item in value]
+    return value
+
+
+def prepare_tool(fn):
     from jsonschema import Draft202012Validator
 
     schema = tool_schema(fn.__name__)
@@ -89,6 +100,9 @@ def publish_tool(fn):
         if error is not None:
             field = ".".join(str(part) for part in error.absolute_path)
             return falha("entrada_invalida", "Valor incompatível com o contrato da ferramenta.", [field] if field else [])
+        for name, value in bound.arguments.items():
+            bound.arguments[name] = _normalize_json_numbers(value)
         return fn(*bound.args, **bound.kwargs)
 
-    return ToolWithSchema(validated, public_schema)
+    validated.input_schema = public_schema
+    return validated

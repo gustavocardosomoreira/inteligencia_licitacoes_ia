@@ -1642,52 +1642,8 @@ class _DuplicateLocalToolAttemptRouter:
         }
 
 
-class _PriceResearchTerminalSynthesisRouter:
-    """Provider double for a price-research obligation already active at turn start."""
-
-    def __init__(self):
-        self.calls = []
-
-    async def astream_raw(self, messages, **_kwargs):
-        self.calls.append(messages)
-        if len(self.calls) == 1:
-            yield {
-                "choices": [
-                    {
-                        "delta": {
-                            "role": "assistant",
-                            "tool_calls": [
-                                {
-                                    "index": 0,
-                                    "id": "call-price-terminal-synthesis",
-                                    "type": "function",
-                                    "function": {
-                                        "name": "registrar_sintese_pesquisa_precos",
-                                        "arguments": "{}",
-                                    },
-                                }
-                            ],
-                        },
-                        "finish_reason": "tool_calls",
-                    }
-                ]
-            }
-            return
-        yield {
-            "choices": [
-                {
-                    "delta": {
-                        "role": "assistant",
-                        "content": "PESQUISA DE PREÇOS CONCLUÍDA",
-                    },
-                    "finish_reason": "stop",
-                }
-            ]
-        }
-
-
 class _PriceResearchTerminalBoundaryRouter:
-    """Provider resumes evidence work after an incomplete terminal attempt."""
+    """Shared fixture for scripted provider tool-call chunks."""
 
     def __init__(self):
         self.calls = []
@@ -1716,48 +1672,6 @@ class _PriceResearchTerminalBoundaryRouter:
             ]
         }
 
-    async def astream_raw(self, messages, **_kwargs):
-        self.calls.append(messages)
-        call_number = len(self.calls)
-        if call_number == 1:
-            yield {
-                "choices": [
-                    {
-                        "delta": {
-                            "role": "assistant",
-                            "content": "Tentando encerrar antes da síntese canônica.",
-                        },
-                        "finish_reason": "stop",
-                    }
-                ]
-            }
-            return
-        if call_number == 2:
-            yield self._tool_chunk(
-                "call-reopen-price-state",
-                "consultar_pesquisa_precos",
-            )
-            return
-        if call_number == 3:
-            yield self._tool_chunk("call-resumed-document", "ler_documento")
-            return
-        if call_number == 4:
-            yield self._tool_chunk(
-                "call-terminal-price-synthesis",
-                "registrar_sintese_pesquisa_precos",
-            )
-            return
-        yield {
-            "choices": [
-                {
-                    "delta": {
-                        "role": "assistant",
-                        "content": "PESQUISA DE PREÇOS CONCLUÍDA",
-                    },
-                    "finish_reason": "stop",
-                }
-            ]
-        }
 
 
 class _ReasoningAcrossToolRouter:
@@ -2481,280 +2395,6 @@ async def test_real_agy_choice_can_continue_through_tool_and_different_checkpoin
 
 
 @pytest.mark.asyncio
-async def test_real_agy_does_not_treat_user_prompt_as_terminal_price_research_response(
-    tmp_path, monkeypatch
-):
-    monkeypatch.setattr(
-        "app.services.maestro_agent.settings.AGY_STORAGE_DIR", str(tmp_path / "agy")
-    )
-    monkeypatch.setattr("app.services.maestro_agent.settings.DATABASE_URL", "sqlite://")
-    monkeypatch.setattr("app.services.maestro_agent.SYNTHESIS_CONTINUATION_LIMIT", 1)
-    router = _PriceResearchTerminalSynthesisRouter()
-    runtime = WorkspaceAgentRuntime(router)
-    syntheses = []
-    cancel_calls = []
-
-    original_cancel = AgyConversation.cancel
-
-    async def record_cancel(conversation):
-        cancel_calls.append(conversation)
-        await original_cancel(conversation)
-
-    monkeypatch.setattr(AgyConversation, "cancel", record_cancel)
-
-    def registrar_sintese_pesquisa_precos() -> dict:
-        """Persist the terminal synthesis required by price research."""
-        syntheses.append("done")
-        context.metadata["investigation_synthesis_record"] = {
-            "checkpoint_id": "saved-checkpoint", "finding_ids": [],
-        }
-        return {"canonical_finding_ids": []}
-
-    context = AgentInputContext(
-        workspace_id="harness-price-research-terminal-source",
-        workspace_type="pesquisa_precos",
-        descricao_necessidade="objeto",
-        criterios={},
-        maestro_instructions="",
-        user_message="Conclua a pesquisa de preços.",
-        tools=[registrar_sintese_pesquisa_precos],
-        metadata={
-            "system_prompt": "Conclua a pesquisa usando a ferramenta canônica.",
-            "investigation_id": "investigation-price-terminal-source",
-            "investigation_primary_capability": "pesquisa_precos",
-            "deep_analysis_enabled": False,
-        },
-    )
-    control = TurnControl(
-        context.workspace_id,
-        "turn-price-research-terminal-source",
-    )
-
-    events = [
-        event
-        async for event in runtime.stream_run(context, turn_control=control)
-    ]
-
-    assert len(router.calls) == 2
-    assert syntheses == ["done"]
-    assert cancel_calls == []
-    assert any(
-        event.event_type is AgentEventType.MESSAGE
-        and event.payload.get("text") == "PESQUISA DE PREÇOS CONCLUÍDA"
-        for event in events
-    )
-    assert any(
-        event.event_type is AgentEventType.PIPELINE_STEP
-        and event.payload == {"step": "agent_run", "status": "completed"}
-        for event in events
-    )
-
-
-@pytest.mark.asyncio
-async def test_real_agy_explicit_terminal_continuation_does_not_cancel_completed_turn(
-    tmp_path, monkeypatch
-):
-    monkeypatch.setattr(
-        "app.services.maestro_agent.settings.AGY_STORAGE_DIR", str(tmp_path / "agy")
-    )
-    monkeypatch.setattr("app.services.maestro_agent.settings.DATABASE_URL", "sqlite://")
-
-    class PrematureTerminalRouter:
-        def __init__(self):
-            self.calls = []
-
-        async def astream_raw(self, messages, **_kwargs):
-            self.calls.append(messages)
-            if len(self.calls) == 1:
-                yield {
-                    "choices": [
-                        {
-                            "delta": {
-                                "role": "assistant",
-                                "content": "Encerrando cedo sem registrar a síntese.",
-                            },
-                            "finish_reason": "stop",
-                        }
-                    ]
-                }
-                return
-            if len(self.calls) == 2:
-                yield {
-                    "choices": [
-                        {
-                            "delta": {
-                                "role": "assistant",
-                                "tool_calls": [
-                                    {
-                                        "index": 0,
-                                        "id": "call-summary-after-continuation",
-                                        "type": "function",
-                                        "function": {
-                                            "name": "registrar_sintese_pesquisa_precos",
-                                            "arguments": "{}",
-                                        },
-                                    }
-                                ],
-                            },
-                            "finish_reason": "tool_calls",
-                        }
-                    ]
-                }
-                return
-            yield {
-                "choices": [
-                    {
-                        "delta": {
-                            "role": "assistant",
-                            "content": "Pesquisa concluída.",
-                        },
-                        "finish_reason": "stop",
-                    }
-                ]
-            }
-
-    router = PrematureTerminalRouter()
-    runtime = WorkspaceAgentRuntime(router)
-    chats = []
-    receivers = []
-    original_chat = maestro_agent_module.Agent.chat
-    original_receive = AgyConversation.receive_steps
-
-    async def record_chat(agent, *args, **kwargs):
-        chats.append(agent)
-        return await original_chat(agent, *args, **kwargs)
-
-    async def record_receive(conversation, *args, **kwargs):
-        receivers.append(conversation)
-        async for step in original_receive(conversation, *args, **kwargs):
-            yield step
-
-    monkeypatch.setattr(maestro_agent_module.Agent, "chat", record_chat)
-    monkeypatch.setattr(AgyConversation, "receive_steps", record_receive)
-    syntheses = []
-    cancel_calls = []
-    original_cancel = AgyConversation.cancel
-
-    async def record_cancel(conversation):
-        cancel_calls.append(conversation)
-        await original_cancel(conversation)
-
-    monkeypatch.setattr(AgyConversation, "cancel", record_cancel)
-
-    def registrar_sintese_pesquisa_precos() -> dict:
-        syntheses.append("done")
-        context.metadata["investigation_synthesis_record"] = {
-            "checkpoint_id": "saved-checkpoint", "finding_ids": [],
-        }
-        return {"canonical_finding_ids": []}
-
-    context = AgentInputContext(
-        workspace_id="harness-price-research-explicit-continuation",
-        workspace_type="pesquisa_precos",
-        descricao_necessidade="objeto",
-        criterios={},
-        maestro_instructions="",
-        user_message="Conclua a pesquisa de preços.",
-        tools=[registrar_sintese_pesquisa_precos],
-        metadata={
-            "system_prompt": "Conclua a pesquisa usando a ferramenta canônica.",
-            "investigation_id": "investigation-price-explicit-continuation",
-            "investigation_primary_capability": "pesquisa_precos",
-            "deep_analysis_enabled": False,
-        },
-    )
-    control = TurnControl(
-        context.workspace_id,
-        "turn-price-research-explicit-continuation",
-    )
-
-    events = [
-        event
-        async for event in runtime.stream_run(context, turn_control=control)
-    ]
-
-    assert len(router.calls) == 3
-    assert len(chats) == len(receivers) == 1
-    assert not any(
-        event.event_type is AgentEventType.MESSAGE
-        and "Encerrando cedo" in event.payload.get("text", "")
-        for event in events
-    )
-    assert syntheses == ["done"]
-    assert cancel_calls == []
-    assert any(
-        event.event_type is AgentEventType.MESSAGE
-        and event.payload.get("text") == "Pesquisa concluída."
-        for event in events
-    )
-
-
-@pytest.mark.asyncio
-async def test_price_research_premature_terminal_allows_research_before_synthesis(
-    tmp_path, monkeypatch
-):
-    monkeypatch.setattr(
-        "app.services.maestro_agent.settings.AGY_STORAGE_DIR", str(tmp_path / "agy")
-    )
-    monkeypatch.setattr("app.services.maestro_agent.settings.DATABASE_URL", "sqlite://")
-    router = _PriceResearchTerminalBoundaryRouter()
-    runtime = WorkspaceAgentRuntime(router)
-    state_reads = []
-    document_reads = []
-    syntheses = []
-
-    def consultar_pesquisa_precos() -> dict:
-        state_reads.append("read")
-        return {"status": "sucesso"}
-
-    def registrar_sintese_pesquisa_precos() -> dict:
-        assert document_reads == ["read"]
-        syntheses.append("done")
-        context.metadata["investigation_synthesis_record"] = {
-            "checkpoint_id": "saved-checkpoint", "finding_ids": [],
-        }
-        return {"canonical_finding_ids": []}
-
-    def ler_documento() -> dict:
-        document_reads.append("read")
-        return {"status": "sucesso", "text": "Evidência documental para avaliar."}
-
-    context = AgentInputContext(
-        workspace_id="harness-price-terminal-boundary",
-        workspace_type="pesquisa_precos",
-        descricao_necessidade="objeto",
-        criterios={},
-        maestro_instructions="",
-        user_message="Conclua a pesquisa de preços com evidência defensável.",
-        tools=[consultar_pesquisa_precos, ler_documento, registrar_sintese_pesquisa_precos],
-        metadata={
-            "system_prompt": "Conclua a pesquisa usando a ferramenta canônica.",
-            "investigation_id": "investigation-price-terminal-boundary",
-            "investigation_primary_capability": "pesquisa_precos",
-            "deep_analysis_enabled": False,
-        },
-    )
-    control = TurnControl(context.workspace_id, "turn-price-terminal-boundary")
-
-    events = [
-        event
-        async for event in runtime.stream_run(context, turn_control=control)
-    ]
-
-    assert state_reads == ["read"]
-    assert document_reads == ["read"]
-    assert syntheses == ["done"]
-    assert len(router.calls) == 5
-    continuation_prompt = getattr(router.calls[1][-1], "content", "")
-    assert "Do not call any other tool before it" not in continuation_prompt
-    assert any(
-        event.event_type is AgentEventType.MESSAGE
-        and event.payload.get("text") == "PESQUISA DE PREÇOS CONCLUÍDA"
-        for event in events
-    )
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("user_request", "expected_calls"),
     [
@@ -3016,8 +2656,8 @@ class _PromptDirectedDeepAnalysisRouter:
                         },
                     )
                     return
-                self.decisions.append("listar_candidatos")
-                yield self._tool_chunk("listar_candidatos", "call-parent-list", {})
+                self.decisions.append("contratacoes_listar")
+                yield self._tool_chunk("contratacoes_listar", "call-parent-list", {})
                 return
 
             if "<SYSTEM_MESSAGE>" not in last_content:
@@ -3047,10 +2687,10 @@ class _PromptDirectedDeepAnalysisRouter:
             yield self._text_chunk("FINAL: análise profunda concluída com citação ata.pdf p.2")
             return
 
-        if "ler_documento" in tool_names:
-            if "Tool response for ler_documento:" not in last_content:
-                self.decisions.append("ler_documento")
-                yield self._tool_chunk("ler_documento", "call-child-read", {})
+        if "documento_ler" in tool_names:
+            if "Tool response for documento_ler:" not in last_content:
+                self.decisions.append("documento_ler")
+                yield self._tool_chunk("documento_ler", "call-child-read", {})
                 return
             self.decisions.append("child_final")
             yield self._text_chunk("Achado: preço verificado em ata.pdf p.2")
@@ -3083,14 +2723,14 @@ class _CandidateSelectingDeepAnalysisRouter(_PromptDirectedDeepAnalysisRouter):
         prompt_text = "\n".join(str(getattr(message, "content", "")) for message in messages)
 
         if "invoke_subagent" in tool_names and not self.subagent_launched:
-            if "Tool response for listar_candidatos:" not in prompt_text:
-                self.decisions.append("listar_candidatos")
-                yield self._tool_chunk("listar_candidatos", "call-parent-list", {})
+            if "Tool response for contratacoes_listar:" not in prompt_text:
+                self.decisions.append("contratacoes_listar")
+                yield self._tool_chunk("contratacoes_listar", "call-parent-list", {})
                 return
-            if "Tool response for obter_detalhes_candidato:" not in prompt_text:
-                self.decisions.append("obter_detalhes_candidato")
+            if "Tool response for contratacao_detalhes:" not in prompt_text:
+                self.decisions.append("contratacao_detalhes")
                 yield self._tool_chunk(
-                    "obter_detalhes_candidato", "call-parent-detail", {"candidate_id": "cand-1"}
+                    "contratacao_detalhes", "call-parent-detail", {"candidate_id": "cand-1"}
                 )
                 return
 
@@ -3135,11 +2775,11 @@ class _ParentChildSessionOverlapRouter:
             )
             return
 
-        if "ler_documento" in tool_names:
+        if "documento_ler" in tool_names:
             if not self.child_tool_requested:
                 self.child_tool_requested = True
                 yield _PromptDirectedDeepAnalysisRouter._tool_chunk(
-                    "ler_documento", "call-child-save", {}
+                    "documento_ler", "call-child-save", {}
                 )
                 return
             yield _PromptDirectedDeepAnalysisRouter._text_chunk("achado filho")
@@ -3202,7 +2842,7 @@ async def test_real_agy_parent_events_do_not_share_the_child_tool_database_sessi
     def fake_create_scoped_domain_tools(session_factory, *_args, **_kwargs):
         # Use an admitted child tool. The old fixture executed a filtered-out
         # parent tool in 0.1.8, which is not available to the child in 0.1.23.
-        def ler_documento():
+        def documento_ler():
             db = session_factory()
             created_sessions.append(db)
             db.execute(text("SELECT 1"))
@@ -3210,7 +2850,7 @@ async def test_real_agy_parent_events_do_not_share_the_child_tool_database_sessi
             db.commit()
             return {"status": "salvo"}
 
-        return [ler_documento]
+        return [documento_ler]
 
     monkeypatch.setattr(
         "app.services.maestro_agent.create_scoped_domain_tools",
@@ -3274,13 +2914,13 @@ async def test_real_agy_case12_child_is_attributed_after_parent_candidate_select
     monkeypatch.setattr("app.services.maestro_agent.settings.DATABASE_URL", "sqlite://")
     router = _CandidateSelectingDeepAnalysisRouter()
 
-    def listar_candidatos():
+    def contratacoes_listar():
         return [{"id": "cand-1", "potencial": 0.95}]
 
-    def obter_detalhes_candidato(candidate_id: str):
+    def contratacao_detalhes(candidate_id: str):
         return {"id": candidate_id, "arquivos": ["ata.pdf"]}
 
-    def ler_documento():
+    def documento_ler():
         return {"arquivo": "ata.pdf", "pagina": 2, "texto": "Preço unitário: R$ 10,00"}
 
     context = AgentInputContext(
@@ -3290,7 +2930,7 @@ async def test_real_agy_case12_child_is_attributed_after_parent_candidate_select
         criterios={},
         maestro_instructions="",
         user_message="Faça análise profunda de um candidato e mostre o progresso da trajetória filha.",
-        tools=[listar_candidatos, obter_detalhes_candidato, ler_documento],
+        tools=[contratacoes_listar, contratacao_detalhes, documento_ler],
     )
     context.metadata["system_prompt"] = MaestroAgentService(router).build_system_prompt(context)
 
@@ -3299,8 +2939,8 @@ async def test_real_agy_case12_child_is_attributed_after_parent_candidate_select
     )
 
     assert router.decisions[:3] == [
-        "listar_candidatos",
-        "obter_detalhes_candidato",
+        "contratacoes_listar",
+        "contratacao_detalhes",
         "invoke_subagent",
     ]
     child_events = [
@@ -3327,13 +2967,13 @@ async def test_real_agy_explicit_deep_analysis_delegates_before_parent_tool_expa
     monkeypatch.setattr("app.services.maestro_agent.settings.DATABASE_URL", "sqlite://")
     router = _PromptDirectedDeepAnalysisRouter()
 
-    def listar_candidatos():
+    def contratacoes_listar():
         return [{"id": "cand-1", "potencial": 0.95}]
 
-    def obter_detalhes_candidato():
+    def contratacao_detalhes():
         return {"id": "cand-1", "arquivos": ["ata.pdf"]}
 
-    def ler_documento():
+    def documento_ler():
         return {"arquivo": "ata.pdf", "pagina": 2, "texto": "Preço unitário: R$ 10,00"}
 
     context = AgentInputContext(
@@ -3346,7 +2986,7 @@ async def test_real_agy_explicit_deep_analysis_delegates_before_parent_tool_expa
             "Faça análise profunda de um candidato promissor nesta conversa "
             "e apresente o resultado final com citações."
         ),
-        tools=[listar_candidatos, obter_detalhes_candidato, ler_documento],
+        tools=[contratacoes_listar, contratacao_detalhes, documento_ler],
     )
     context.metadata["system_prompt"] = MaestroAgentService(router).build_system_prompt(context)
     runtime = WorkspaceAgentRuntime(router)
@@ -3360,8 +3000,8 @@ async def test_real_agy_explicit_deep_analysis_delegates_before_parent_tool_expa
     }
     assert router.decisions[0] == "invoke_subagent"
     assert router.decisions.count("invoke_subagent") == 1
-    assert not any(name == "listar_candidatos" for name, _ in logical_tool_calls)
-    assert any(name == "ler_documento" for name, _ in logical_tool_calls)
+    assert not any(name == "contratacoes_listar" for name, _ in logical_tool_calls)
+    assert any(name == "documento_ler" for name, _ in logical_tool_calls)
     assert any(
         event.event_type is AgentEventType.MESSAGE
         and "FINAL: análise profunda concluída" in event.payload.get("text", "")
@@ -3379,13 +3019,13 @@ async def test_real_agy_explicit_deep_analysis_leaves_parent_strategy_choice_ada
     monkeypatch.setattr("app.services.maestro_agent.settings.DATABASE_URL", "sqlite://")
     router = _ForcedDelegationProbeRouter()
 
-    def listar_candidatos():
+    def contratacoes_listar():
         return [{"id": "cand-1", "potencial": 0.95}]
 
-    def obter_detalhes_candidato(candidate_id: str = "cand-1"):
+    def contratacao_detalhes(candidate_id: str = "cand-1"):
         return {"id": candidate_id, "arquivos": ["ata.pdf"]}
 
-    def ler_documento():
+    def documento_ler():
         return {"arquivo": "ata.pdf", "pagina": 2, "texto": "Preço unitário: R$ 10,00"}
 
     context = AgentInputContext(
@@ -3395,7 +3035,7 @@ async def test_real_agy_explicit_deep_analysis_leaves_parent_strategy_choice_ada
         criterios={},
         maestro_instructions="",
         user_message="Faça análise profunda de um candidato e mostre o progresso da trajetória filha.",
-        tools=[listar_candidatos, obter_detalhes_candidato, ler_documento],
+        tools=[contratacoes_listar, contratacao_detalhes, documento_ler],
         metadata={
             "workspace_context": {
                 "directory": [{"id": "cand-1", "potencial": 0.95}],
@@ -3428,13 +3068,13 @@ async def test_real_agy_model_can_launch_second_focused_trajectory_without_app_b
     monkeypatch.setattr("app.services.maestro_agent.settings.DATABASE_URL", "sqlite://")
     router = _PromptDirectedDeepAnalysisRouter(relaunch_after_child=True)
 
-    def listar_candidatos():
+    def contratacoes_listar():
         return [{"id": "cand-1", "potencial": 0.95}]
 
-    def obter_detalhes_candidato():
+    def contratacao_detalhes():
         return {"id": "cand-1", "arquivos": ["ata.pdf"]}
 
-    def ler_documento():
+    def documento_ler():
         return {"arquivo": "ata.pdf", "pagina": 2, "texto": "Preço unitário: R$ 10,00"}
 
     context = AgentInputContext(
@@ -3447,7 +3087,7 @@ async def test_real_agy_model_can_launch_second_focused_trajectory_without_app_b
             "Faça análise profunda de um candidato promissor nesta conversa "
             "e apresente o resultado final com citações."
         ),
-        tools=[listar_candidatos, obter_detalhes_candidato, ler_documento],
+        tools=[contratacoes_listar, contratacao_detalhes, documento_ler],
     )
     context.metadata["system_prompt"] = MaestroAgentService(router).build_system_prompt(context)
     runtime = WorkspaceAgentRuntime(router)
@@ -3458,7 +3098,7 @@ async def test_real_agy_model_can_launch_second_focused_trajectory_without_app_b
         event
         for event in events
         if event.event_type is AgentEventType.TOOL_CALL
-        and event.payload.get("tool_name") == "ler_documento"
+        and event.payload.get("tool_name") == "documento_ler"
     ]
     assert router.decisions.count("invoke_subagent") == 2
     assert len(child_read_calls) == 2
@@ -3483,12 +3123,12 @@ class _ExpansionFirstDeepAnalysisRouter(_PromptDirectedDeepAnalysisRouter):
 
     async def astream_raw(self, messages, **kwargs):
         tool_names = self._tool_names(kwargs)
-        if ("invoke_subagent" in tool_names and "ler_documento" in tool_names
+        if ("invoke_subagent" in tool_names and "documento_ler" in tool_names
                 and not self.subagent_launched):
             self.parent_lookup_attempts += 1
             if self.parent_lookup_attempts <= 2:
                 self.decisions.append("parent_read_attempt")
-                yield self._tool_chunk("ler_documento", f"parent-read-{self.parent_lookup_attempts}", {})
+                yield self._tool_chunk("documento_ler", f"parent-read-{self.parent_lookup_attempts}", {})
                 return
             yield self._text_chunk("PARENT_ONLY: continuing document research without a child")
             return
@@ -3508,10 +3148,10 @@ async def test_real_agy_explicit_deep_analysis_can_finish_with_bounded_parent_re
     monkeypatch.setattr("app.services.maestro_agent.settings.DATABASE_URL", "sqlite://")
     router = _ExpansionFirstDeepAnalysisRouter()
 
-    def listar_candidatos():
+    def contratacoes_listar():
         return [{"id": "cand-1", "arquivos": ["ata.pdf"]}]
 
-    def ler_documento():
+    def documento_ler():
         return {"arquivo": "ata.pdf", "pagina": 2, "texto": "Preço unitário: R$ 10,00"}
 
     context = AgentInputContext(
@@ -3521,7 +3161,7 @@ async def test_real_agy_explicit_deep_analysis_can_finish_with_bounded_parent_re
         criterios={},
         maestro_instructions="",
         user_message=user_message,
-        tools=[listar_candidatos, ler_documento],
+        tools=[contratacoes_listar, documento_ler],
     )
     context.metadata["system_prompt"] = MaestroAgentService(router).build_system_prompt(context)
     events = await asyncio.wait_for(_collect(WorkspaceAgentRuntime(router).stream_run(context)), timeout=15)
@@ -3531,7 +3171,7 @@ async def test_real_agy_explicit_deep_analysis_can_finish_with_bounded_parent_re
         1
         for event in events
         if event.event_type is AgentEventType.TOOL_CALL
-        and event.payload.get("tool_name") == "ler_documento"
+        and event.payload.get("tool_name") == "documento_ler"
     ) == 2
     assert any(
         event.event_type is AgentEventType.MESSAGE
@@ -3554,7 +3194,7 @@ async def test_real_agy_document_read_without_deep_request_stays_in_parent(
     monkeypatch.setattr("app.services.maestro_agent.settings.DATABASE_URL", "sqlite://")
     router = _ExpansionFirstDeepAnalysisRouter()
 
-    def ler_documento():
+    def documento_ler():
         return {"arquivo": "ata.pdf", "pagina": 2, "texto": "Preço unitário: R$ 10,00"}
 
     context = AgentInputContext(
@@ -3564,7 +3204,7 @@ async def test_real_agy_document_read_without_deep_request_stays_in_parent(
         criterios={},
         maestro_instructions="",
         user_message=user_message,
-        tools=[ler_documento],
+        tools=[documento_ler],
     )
     context.metadata["system_prompt"] = MaestroAgentService(router).build_system_prompt(context)
     events = await asyncio.wait_for(_collect(WorkspaceAgentRuntime(router).stream_run(context)), timeout=15)

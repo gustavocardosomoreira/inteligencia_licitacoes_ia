@@ -11,6 +11,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.db.models import Base
+from app.db.model_registry import register_all_models
 from app.db.workspace_models import Workspace, WorkspaceCandidate
 from app.services.report_service import ReportService
 from app.services.candidate_decision_service import CandidateDecisionService
@@ -30,13 +31,10 @@ def override_get_db():
 
 @pytest.fixture(autouse=True)
 def setup_db():
-    from main import app
-    app.dependency_overrides[get_db] = override_get_db
+    register_all_models()
     Base.metadata.create_all(bind=test_engine)
     yield
     Base.metadata.drop_all(bind=test_engine)
-    from main import app
-    app.dependency_overrides.pop(get_db, None)
 
 def test_excel_generation_three_tabs():
     service = ReportService()
@@ -81,7 +79,10 @@ def test_excel_generation_three_tabs():
                 "unidade_comparavel": "un",
                 "preco_coletado": 5000.0,
                 "preco_comparavel": 5000.0,
-                "comparability_score": 92.0,
+                "qualitative_comparability": {
+                    "grau": "Alta",
+                    "uso": "principal",
+                },
             }
         ],
         "evidencias_citacoes": [
@@ -93,7 +94,6 @@ def test_excel_generation_three_tabs():
                 "documento_nome": "EDITAL - 12345678000199-1-000001/2026",
                 "trecho_citacao": "Desktop i7 32GB RAM",
                 "justificativa_compatibilidade": "Atende a todas as especificações mínimas",
-                "similaridade_pct": 92.0
             }
         ]
     }
@@ -119,7 +119,8 @@ def test_excel_generation_three_tabs():
     assert ws2.cell(row=2, column=7).value == "un"
     assert ws2.cell(row=2, column=9).value == 5000.0
     assert ws2.cell(row=2, column=10).value == 5000.0
-    assert ws2.cell(row=2, column=11).value == 92.0
+    assert ws2.cell(row=1, column=11).value == "Comparabilidade"
+    assert ws2.cell(row=2, column=11).value == "Alta"
     assert ws2.cell(row=4, column=1).value == "REFERÊNCIAS E NOTAS"
     assert "Desktop i7 32GB RAM" in ws2.cell(row=5, column=1).value
 
@@ -139,7 +140,10 @@ def test_excel_price_evidence_is_split_into_three_methodological_sections():
         "unidade_comparavel": "UN",
         "numero_item_original": "1",
         "descricao_item": "Objeto",
-        "comparability_score": 95.0,
+        "qualitative_comparability": {
+            "grau": "Alta",
+            "uso": "principal",
+        },
         "primary_sample": True,
     }
     report = {
@@ -256,7 +260,10 @@ def test_pdf_price_table_does_not_truncate_after_fifteen_rows():
             "unidade_comparavel": "UN",
             "preco_coletado": float(index),
             "preco_comparavel": float(index),
-            "comparability_score": 90.0,
+            "qualitative_comparability": {
+                "grau": "Alta",
+                "uso": "principal",
+            },
             "methodological_group": "same_basis",
             "price_basis_relation": "same_basis",
         }
@@ -293,7 +300,9 @@ def test_pdf_price_table_does_not_truncate_after_fifteen_rows():
     assert 17 in table_row_counts  # header + all 16 evidence rows
 
 
-def test_default_report_omits_new_user_exclusions_but_explicit_sample_can_include_them():
+def test_live_report_uses_recorded_qualitative_selection_independent_of_ui_filter(qualitative_assessment):
+    from inspect import signature
+
     db = TestingSessionLocal()
     try:
         ws = Workspace(
@@ -372,42 +381,56 @@ def test_default_report_omits_new_user_exclusions_but_explicit_sample_can_includ
                 evidence_quote=f"{candidate.title}: R$ {value:.2f}",
                 verification_state="verified",
             )
-            evidence.assess_comparability(
-                db,
-                ws.id,
-                observation.id,
-                referential_revision="rev-1",
-                score=95,
-                rationale="Mesmo objeto e unidade.",
-                reference_target_key=target_key,
+            qualitative_assessment(
+                evidence, db, ws.id, observation.id, "rev-1", target_key,
+                use="fora" if candidate.id == excluded.id else "principal",
             )
 
         report_service = ReportService(price_evidence_service=evidence)
         default_sample = report_service.compilar_dados_candidatos(
             db, ws.id, reference_target_key=target_key,
         )
-        assert [candidate.id for candidate in default_sample["candidatos"]] == [
-            kept.id,
-            other_candidate.id,
-        ]
-
-        explicit_sample = report_service.compilar_dados_candidatos(
-            db, ws.id, candidate_ids=[excluded.id], reference_target_key=target_key,
+        assert default_sample["price_evidence"]["primary_values"] == [100.0, 300.0]
+        assert {row["candidate_id"] for row in default_sample["itens_tabela"]} == {
+            kept.id, excluded.id, other_candidate.id,
+        }
+        rows = {row["candidate_id"]: row["observation_id"] for row in default_sample["itens_tabela"]}
+        manual = report_service.compilar_dados_candidatos(
+            db, ws.id, reference_target_key=target_key,
+            report_observation_ids=[rows[other_candidate.id]],
         )
-        assert [candidate.id for candidate in explicit_sample["candidatos"]] == [excluded.id]
-
-        frozen = CandidateDecisionService().freeze_report_sample(
-            db, ws.id, [kept.id], referential_revision="rev-1"
+        assert manual["price_evidence"]["primary_values"] == [300.0]
+        assert manual["price_evidence"]["collection"]["direct_observations"] == 1
+        assert manual["price_evidence"]["report_observation_ids"] == [rows[other_candidate.id]]
+        assert {row["observation_id"] for row in manual["itens_tabela"] if row["primary_sample"]} == {rows[other_candidate.id]}
+        empty = report_service.compilar_dados_candidatos(
+            db, ws.id, reference_target_key=target_key, report_observation_ids=[],
         )
-        with pytest.raises(ValueError, match="congelado de preços não encontrado"):
+        assert empty["price_evidence"]["primary_values"] == []
+        assert empty["price_evidence"]["recommended_estimate"] is None
+        with pytest.raises(ValueError, match="fora da amostra principal"):
             report_service.compilar_dados_candidatos(
-                db, ws.id, frozen_report_id=frozen.id
+                db, ws.id, reference_target_key=target_key,
+                report_observation_ids=[rows[excluded.id]],
             )
+        with pytest.raises(ValueError, match="fora da amostra principal"):
+            report_service.compilar_dados_candidatos(
+                db, ws.id, reference_target_key=target_key,
+                report_observation_ids=["foreign-observation"],
+            )
+        assert report_service.compilar_dados_candidatos(
+            db, ws.id, reference_target_key=target_key,
+        )["price_evidence"]["primary_values"] == [100.0, 300.0]
+        assert "candidate_ids" not in signature(
+            report_service.compilar_dados_candidatos
+        ).parameters
     finally:
         db.close()
 
-def test_report_endpoints():
+def test_report_endpoints(qualitative_assessment, monkeypatch, tmp_path):
+    monkeypatch.setattr("app.services.issued_report_service.default_issued_report_storage_dir", lambda ws: str(tmp_path / ws))
     from main import app
+    app.dependency_overrides[get_db] = override_get_db
     client = TestClient(app)
     db = TestingSessionLocal()
     try:
@@ -467,14 +490,8 @@ def test_report_endpoints():
             evidence_page=1,
             verification_state="verified",
         )
-        evidence.assess_comparability(
-            db,
-            ws.id,
-            observation.id,
-            referential_revision="rev-report-test",
-            score=95,
-            rationale="Item e unidade compatíveis com a necessidade.",
-            reference_target_key=target_key,
+        qualitative_assessment(
+            evidence, db, ws.id, observation.id, "rev-report-test", target_key,
         )
 
         # 1. Test Preview Endpoint
@@ -511,6 +528,49 @@ def test_report_endpoints():
         assert resp_pdf.status_code == 200
         assert resp_pdf.headers["content-type"] == "application/pdf"
         assert resp_pdf.content.startswith(b"%PDF")
+        report_id = resp_pdf.headers["X-Issued-Report-Id"]
+        history = client.get(f"/api/workspace/{ws.id}/relatorio/pdfs-emitidos")
+        assert history.status_code == 200
+        assert [row["id"] for row in history.json()] == [report_id]
+        assert history.json()[0]["workspace_id"] == ws.id
+        assert history.json()[0]["context"]["primary_observation_ids"] == [observation.id]
+        manual_query = {"reference_target_key": target_key, "report_observation_ids": []}
+        manual_preview = client.post(f"/api/workspace/{ws.id}/relatorio/preview", json=manual_query)
+        assert manual_preview.status_code == 200
+        assert manual_preview.json()["estatisticas"]["quantidade_amostras"] == 0
+        assert manual_preview.json()["itens_tabela"][0]["primary_sample"] is False
+        manual_excel = client.post(f"/api/workspace/{ws.id}/relatorio/export", json={**manual_query, "format": "excel"})
+        assert manual_excel.status_code == 200
+        workbook = load_workbook(io.BytesIO(manual_excel.content))
+        assert workbook["Detalhamento dos Preços"].cell(row=3, column=14).value == "fora da amostra primária"
+        manual_pdf = client.post(f"/api/workspace/{ws.id}/relatorio/export", json={**manual_query, "format": "pdf"})
+        assert manual_pdf.status_code == 200
+        manual_id = manual_pdf.headers["X-Issued-Report-Id"]
+        manual_entry = next(row for row in client.get(f"/api/workspace/{ws.id}/relatorio/pdfs-emitidos").json() if row["id"] == manual_id)
+        assert manual_entry["query"]["report_observation_ids"] == []
+        assert manual_entry["context"]["primary_observation_ids"] == []
+        import pdfplumber
+        with pdfplumber.open(io.BytesIO(manual_pdf.content)) as pdf:
+            assert "Fora" in "\n".join(page.extract_text() or "" for page in pdf.pages)
+        observation.unit_price = 200.0
+        db.commit()
+        revised = client.post(
+            f"/api/workspace/{ws.id}/relatorio/preview",
+            json={"reference_target_key": target_key},
+        )
+        assert revised.json()["estatisticas"]["referencia_recomendada"] == 200.0
+        downloaded = client.get(
+            f"/api/workspace/{ws.id}/relatorio/pdfs-emitidos/{report_id}/download"
+        )
+        assert downloaded.status_code == 200
+        assert downloaded.content == resp_pdf.content
+        foreign = Workspace(descricao_necessidade="Outro workspace", criterios_json="{}", status="ready")
+        db.add(foreign)
+        db.commit()
+        assert client.get(
+            f"/api/workspace/{foreign.id}/relatorio/pdfs-emitidos/{report_id}/download"
+        ).status_code == 404
+
 
         # 4. Test Export JSON Endpoint
         resp_json = client.post(
@@ -525,3 +585,4 @@ def test_report_endpoints():
 
     finally:
         db.close()
+        app.dependency_overrides.pop(get_db, None)

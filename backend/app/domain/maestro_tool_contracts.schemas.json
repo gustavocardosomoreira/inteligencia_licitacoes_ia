@@ -828,6 +828,17 @@
         "escala": {
           "type": "string",
           "minLength": 1
+        },
+        "conversao": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ConversaoPreco"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Informe os operandos comprovados quando a relação requer conversão ou derivação viável. Omita ou use null se não se aplica ou faltam provas."
         }
       },
       "required": [
@@ -937,6 +948,18 @@
             }
           ]
         },
+        "observacoes": {
+          "description": "Texto livre com ressalvas e o fundamento de campos inferidos dos trechos.",
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "data_preco": {
           "anyOf": [
             {
@@ -961,7 +984,8 @@
         "quantidade",
         "preco_unitario",
         "preco_total",
-        "data_preco"
+        "data_preco",
+        "observacoes"
       ],
       "additionalProperties": false
     },
@@ -1376,6 +1400,18 @@
             }
           ]
         },
+        "observacoes": {
+          "description": "Texto livre com ressalvas e o fundamento de campos inferidos dos trechos.",
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "data_preco": {
           "anyOf": [
             {
@@ -1580,14 +1616,6 @@
           "type": "string",
           "minLength": 1
         },
-        "aceite": {
-          "type": "string",
-          "enum": [
-            "dispensado",
-            "pendente",
-            "aceito"
-          ]
-        },
         "apta_ao_calculo": {
           "type": "boolean",
           "default": true
@@ -1605,7 +1633,6 @@
         "formula",
         "valor_resultante",
         "justificativa",
-        "aceite",
         "apta_ao_calculo"
       ],
       "additionalProperties": false
@@ -3707,11 +3734,16 @@
                       },
                       "avaliacao": {
                         "$ref": "#/$defs/Comparabilidade"
+                      },
+                      "revisao": {
+                        "type": "string",
+                        "minLength": 1
                       }
                     },
                     "required": [
                       "referencia",
-                      "avaliacao"
+                      "avaliacao",
+                      "revisao"
                     ],
                     "additionalProperties": false
                   },
@@ -3744,53 +3776,6 @@
                 },
                 "escala_ativa": {
                   "$ref": "#/$defs/Escala"
-                },
-                "avaliacoes_historicas": {
-                  "type": "array",
-                  "items": {
-                    "type": "object",
-                    "properties": {
-                      "referencia": {
-                        "type": "string",
-                        "minLength": 1
-                      },
-                      "observacao": {
-                        "type": "string",
-                        "minLength": 1
-                      },
-                      "alvo": {
-                        "type": "string",
-                        "minLength": 1
-                      },
-                      "metodo": {
-                        "const": "percentual"
-                      },
-                      "percentual": {
-                        "type": "number",
-                        "minimum": 0,
-                        "maximum": 100
-                      },
-                      "justificativa": {
-                        "type": "string",
-                        "minLength": 1
-                      },
-                      "base_atual": {
-                        "type": "boolean",
-                        "default": true
-                      }
-                    },
-                    "required": [
-                      "referencia",
-                      "observacao",
-                      "alvo",
-                      "metodo",
-                      "percentual",
-                      "justificativa",
-                      "base_atual"
-                    ],
-                    "additionalProperties": false
-                  },
-                  "minItems": 0
                 }
               },
               "required": [
@@ -3801,8 +3786,7 @@
                 "colecao",
                 "avisos",
                 "transformacoes",
-                "escala_ativa",
-                "avaliacoes_historicas"
+                "escala_ativa"
               ],
               "additionalProperties": false
             },
@@ -3837,19 +3821,46 @@
         }
       ]
     },
-    "precos_observacao_registrar_input": {
+    "precos_observacao_salvar_input": {
       "type": "object",
       "properties": {
         "observacao": {
           "$ref": "#/$defs/ObservacaoPrecoEntrada"
+        },
+        "substitui": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "avaliacoes": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Comparabilidade"
+              },
+              "minItems": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
-        "observacao"
+        "observacao",
+        "substitui",
+        "avaliacoes"
       ],
       "additionalProperties": false
     },
-    "precos_observacao_registrar_output": {
+    "precos_observacao_salvar_output": {
       "anyOf": [
         {
           "type": "object",
@@ -3984,6 +3995,16 @@
                     "$ref": "#/$defs/Impedimento"
                   },
                   "minItems": 0
+                },
+                "transformacao": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/Transformacao"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
                 }
               },
               "required": [
@@ -3991,172 +4012,6 @@
                 "uso_solicitado",
                 "apta_ao_calculo",
                 "impedimentos_calculo"
-              ],
-              "additionalProperties": false
-            },
-            "impedimentos": {
-              "type": "array",
-              "items": {
-                "$ref": "#/$defs/Impedimento"
-              },
-              "minItems": 0
-            },
-            "recibo": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/Recibo"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            }
-          },
-          "required": [
-            "estado",
-            "dados",
-            "impedimentos",
-            "recibo"
-          ],
-          "additionalProperties": false
-        },
-        {
-          "$ref": "#/$defs/FalhaFerramenta"
-        }
-      ]
-    },
-    "precos_base_transformar_input": {
-      "type": "object",
-      "properties": {
-        "observacao": {
-          "type": "string",
-          "minLength": 1
-        },
-        "avaliacao": {
-          "type": "string",
-          "minLength": 1
-        },
-        "relacao": {
-          "type": "string",
-          "enum": [
-            "derivada_global",
-            "convertida"
-          ]
-        },
-        "base_origem": {
-          "type": "string",
-          "minLength": 1
-        },
-        "base_destino": {
-          "type": "string",
-          "minLength": 1
-        },
-        "campo_valor": {
-          "type": "string",
-          "enum": [
-            "unitario",
-            "total"
-          ]
-        },
-        "divisores": {
-          "type": "array",
-          "items": {
-            "type": "object",
-            "properties": {
-              "nome": {
-                "type": "string",
-                "minLength": 1
-              },
-              "valor": {
-                "type": "number",
-                "exclusiveMinimum": 0
-              },
-              "suporte": {
-                "type": "array",
-                "items": {
-                  "$ref": "#/$defs/Suporte"
-                },
-                "minItems": 1
-              }
-            },
-            "required": [
-              "nome",
-              "valor",
-              "suporte"
-            ],
-            "additionalProperties": false
-          },
-          "minItems": 1
-        },
-        "justificativa": {
-          "type": "string",
-          "minLength": 1
-        }
-      },
-      "required": [
-        "observacao",
-        "avaliacao",
-        "relacao",
-        "base_origem",
-        "base_destino",
-        "campo_valor",
-        "divisores",
-        "justificativa"
-      ],
-      "additionalProperties": false
-    },
-    "precos_base_transformar_output": {
-      "anyOf": [
-        {
-          "type": "object",
-          "properties": {
-            "estado": {
-              "type": "string",
-              "enum": [
-                "sucesso",
-                "vazio",
-                "parcial"
-              ]
-            },
-            "dados": {
-              "type": "object",
-              "properties": {
-                "transformacao": {
-                  "type": "string",
-                  "minLength": 1
-                },
-                "valor_original": {
-                  "type": "number",
-                  "exclusiveMinimum": 0
-                },
-                "valor_resultante": {
-                  "type": "number",
-                  "exclusiveMinimum": 0
-                },
-                "formula": {
-                  "type": "string",
-                  "minLength": 1
-                },
-                "aceite": {
-                  "type": "string",
-                  "enum": [
-                    "dispensado",
-                    "pendente",
-                    "aceito"
-                  ]
-                },
-                "apta_ao_calculo": {
-                  "type": "boolean",
-                  "default": true
-                }
-              },
-              "required": [
-                "transformacao",
-                "valor_original",
-                "valor_resultante",
-                "formula",
-                "aceite",
-                "apta_ao_calculo"
               ],
               "additionalProperties": false
             },
@@ -4405,10 +4260,10 @@
           "type": "object",
           "properties": {
             "ferramenta": {
-              "const": "precos_observacao_registrar"
+              "const": "precos_observacao_salvar"
             },
             "argumentos": {
-              "$ref": "#/$defs/precos_observacao_registrar_input"
+              "$ref": "#/$defs/precos_observacao_salvar_input"
             }
           },
           "required": [
@@ -4437,10 +4292,10 @@
           "type": "object",
           "properties": {
             "ferramenta": {
-              "const": "precos_base_transformar"
+              "const": "precos_observacao_excluir_registro_indevido"
             },
             "argumentos": {
-              "$ref": "#/$defs/precos_base_transformar_input"
+              "$ref": "#/$defs/precos_observacao_excluir_registro_indevido_input"
             }
           },
           "required": [
@@ -4665,10 +4520,10 @@
           "type": "object",
           "properties": {
             "ferramenta": {
-              "const": "precos_observacao_registrar"
+              "const": "precos_observacao_salvar"
             },
             "resultado": {
-              "$ref": "#/$defs/precos_observacao_registrar_output"
+              "$ref": "#/$defs/precos_observacao_salvar_output"
             }
           },
           "required": [
@@ -4697,10 +4552,10 @@
           "type": "object",
           "properties": {
             "ferramenta": {
-              "const": "precos_base_transformar"
+              "const": "precos_observacao_excluir_registro_indevido"
             },
             "resultado": {
-              "$ref": "#/$defs/precos_base_transformar_output"
+              "$ref": "#/$defs/precos_observacao_excluir_registro_indevido_output"
             }
           },
           "required": [
@@ -4870,6 +4725,148 @@
         "objeto"
       ],
       "additionalProperties": false
+    },
+    "precos_observacao_excluir_registro_indevido_input": {
+      "type": "object",
+      "properties": {
+        "observacao": {
+          "type": "string",
+          "minLength": 1
+        },
+        "justificativa": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "observacao",
+        "justificativa"
+      ],
+      "additionalProperties": false
+    },
+    "precos_observacao_excluir_registro_indevido_output": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "estado": {
+              "type": "string",
+              "enum": [
+                "sucesso",
+                "vazio",
+                "parcial"
+              ]
+            },
+            "dados": {
+              "type": "object",
+              "properties": {
+                "observacao_excluida": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "justificativa": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "observacao_excluida",
+                "justificativa"
+              ],
+              "additionalProperties": false
+            },
+            "impedimentos": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Impedimento"
+              },
+              "minItems": 0
+            },
+            "recibo": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Recibo"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "estado",
+            "dados",
+            "impedimentos",
+            "recibo"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "$ref": "#/$defs/FalhaFerramenta"
+        }
+      ]
+    },
+    "ConversaoPreco": {
+      "type": "object",
+      "properties": {
+        "base_origem": {
+          "type": "string",
+          "minLength": 1
+        },
+        "base_destino": {
+          "type": "string",
+          "minLength": 1
+        },
+        "campo_valor": {
+          "type": "string",
+          "enum": [
+            "unitario",
+            "total"
+          ]
+        },
+        "divisores": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "nome": {
+                "type": "string",
+                "minLength": 1
+              },
+              "valor": {
+                "type": "number",
+                "exclusiveMinimum": 0
+              },
+              "suporte": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/Suporte"
+                },
+                "minItems": 1
+              }
+            },
+            "required": [
+              "nome",
+              "valor",
+              "suporte"
+            ],
+            "additionalProperties": false
+          },
+          "minItems": 1
+        },
+        "justificativa": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "base_origem",
+        "base_destino",
+        "campo_valor",
+        "divisores",
+        "justificativa"
+      ],
+      "additionalProperties": false
     }
   },
   "$ref": "#/$defs/ToolRequest",
@@ -4887,8 +4884,8 @@
     "pergunta_concluir": "Encerra explicitamente uma pergunta e registra suas limitações. Uma resposta parcial pode ser registrada em progresso sem encerrar a pergunta.",
     "interface_navegar": "Muda a apresentação reversível da interface para abrir, destacar, filtrar ou restaurar dados.",
     "precos_consultar": "Consulta resumo, observações, amostra ou relatório calculado dos alvos informados. Preserva a população exata das estatísticas.",
-    "precos_observacao_registrar": "Admite um fato de preço sustentado por documento e trechos reais. Valores, quantidades ou unidades desconhecidos permanecem nulos.",
-    "precos_comparabilidade_registrar": "Registra a avaliação qualitativa e o uso principal, complementar ou fora da amostra, com justificativa. A escala é a ativa para o trabalho.",
-    "precos_base_transformar": "Executa a divisão do valor observado por operandos comprovados para a base de comparação. Preserva o original e o estado de aceite da conversão."
+    "precos_observacao_salvar": "Salva um fato de preço sustentado por uma contratação e documento versionado. Corrige integralmente por referência explícita, com avaliações completas por alvo.",
+    "precos_comparabilidade_registrar": "Registra a avaliação qualitativa e o uso principal, complementar ou fora da amostra, com justificativa. A escala é a ativa para o trabalho. Decide a relação de base e a conversão aplicável na mesma operação.",
+    "precos_observacao_excluir_registro_indevido": "Exclui uma observação errada ou duplicada por referência exata e justificativa."
   }
 }

@@ -42,49 +42,41 @@ def test_price_research_catalog_admits_agent_interpretation_without_nested_infer
         source_workspace, "source-tools",
     )}
 
-    assert "registrar_observacao_preco" in tools
-    assert "consultar_pesquisa_precos" in tools
-    assert "extrair_tabela_de_precos" not in tools
-    assert "comparar_candidato" not in tools
-
-
-def test_price_state_read_bootstraps_investigation_for_terminal_synthesis(source_workspace):
-    published = {}
-    tools = {tool.__name__: tool for tool in create_scoped_domain_tools(
-        source_workspace,
-        "source-tools",
-        referential_revision="rev-source",
-        investigation_context=InvestigationToolContext(
-            trigger_ref="turn-new-price-research",
-            question="Continue a pesquisa de preços deste Workspace.",
-            investigation_id_callback=lambda value: published.__setitem__("id", value),
-            investigation_capability_callback=lambda value: published.__setitem__(
-                "capability", value
-            ),
-        ),
-    )}
-
-    overview = tools["consultar_pesquisa_precos"]()
-
-    assert overview["view"] == "summary"
-    assert published["id"]
-    assert published["capability"] == "pesquisa_precos"
-    synthesis = tools["registrar_sintese_pesquisa_precos"]([])
-    assert synthesis["investigation_id"] == published["id"]
-    assert synthesis["canonical_finding_ids"] == []
+    assert {
+        "precos_consultar",
+        "precos_observacao_salvar",
+        "precos_observacao_excluir_registro_indevido",
+        "precos_comparabilidade_registrar",
+    } <= set(tools)
+    assert {
+        "registrar_observacao_preco",
+        "consultar_pesquisa_precos",
+        "registrar_comparabilidade_preco",
+        "transformar_base_preco",
+        "precos_base_transformar",
+        "gerar_relatorio_art23",
+        "extrair_tabela_de_precos",
+        "comparar_candidato",
+    }.isdisjoint(tools)
 
 
 def test_native_child_receives_the_same_source_admission_and_resume_operations(source_workspace):
     from app.services.maestro_agent import WorkspaceAgentRuntime
 
-    parent_tools = create_scoped_domain_tools(source_workspace, "source-tools")
+    parent_tools = create_scoped_domain_tools(
+        source_workspace, "source-tools",
+    )
     child = WorkspaceAgentRuntime._deep_analysis_subagent(
         parent_tools, capability="pesquisa_precos",
     )
     names = {tool.__name__ for tool in child.tools}
 
-    assert {"ler_documento", "registrar_observacao_preco", "consultar_pesquisa_precos",
-            "registrar_comparabilidade_preco", "transformar_base_preco"} <= names
+    assert {
+        "documento_ler",
+        "precos_observacao_salvar",
+        "precos_consultar",
+        "precos_comparabilidade_registrar",
+    } <= names
 
 
 @pytest.fixture
@@ -127,20 +119,19 @@ def admitted_document(source_workspace, tmp_path):
 
         with_structured_output = invoke
 
-    def tools_for(store=sources, workspace="source-tools", contract_catalog=False):
+    def tools_for(store=sources, workspace="source-tools"):
         return {tool.__name__: tool for tool in create_scoped_domain_tools(
             source_workspace, workspace, referential_revision="rev-source",
             router_llm=InferenceMustNotRun(), document_source_store=store,
-            contract_catalog=contract_catalog,
         )}
 
-    read = tools_for()["ler_documento"](source_ref=snapshot["source_ref"])
+    read = tools_for()["documento_ler"](documento=snapshot["source_ref"], selecao={"tipo": "inicio"})["dados"]
     proposal = {
         "item_key": "monthly-maintenance", "observation_level": "lot",
         "description": "Serviço mensal para conjunto de dois elevadores",
         "price_basis": "homologated", "unit": "conjunto/mês",
         "quantity": None, "unit_price": None, "total_price": 3200,
-        "passage_ids": [part["passage_id"] for part in read["trechos_selecionados"]],
+        "passage_ids": [part["referencia"] for part in read["trechos"]],
     }
     return sources, snapshot["source_ref"], proposal, tools_for, tmp_path
 
@@ -150,7 +141,7 @@ def test_qualitative_price_contract_preserves_explicit_selection(admitted_docume
     from app.domain.maestro_tool_schema import tool_schema
 
     _, document, proposal, tools_for, _ = admitted_document
-    tools = tools_for(contract_catalog=True)
+    tools = tools_for()
 
     def call(name, **arguments):
         result = tools[name](**arguments)
@@ -172,11 +163,11 @@ def test_qualitative_price_contract_preserves_explicit_selection(admitted_docume
                 nivel="lote", descricao=proposal["description"], base_preco="homologado",
                 unidade="conjunto/mês", quantidade=None, preco_unitario=3200,
                 preco_total=None, data_preco=None)
-    rejected = call("precos_observacao_registrar", observacao={**fact, "trechos": ["inventado"]})
+    rejected = call("precos_observacao_salvar", observacao={**fact, "trechos": ["inventado"]})
     assert rejected["estado"] == "rejeitado"
-    rejected_target = call("precos_observacao_registrar", observacao={**fact, "item_fonte": target})
+    rejected_target = call("precos_observacao_salvar", observacao={**fact, "item_fonte": target})
     assert rejected_target["impedimentos"][0]["codigo"] == "item_fonte_invalido"
-    admitted = call("precos_observacao_registrar", observacao=fact)
+    admitted = call("precos_observacao_salvar", observacao=fact)
     assert admitted["estado"] == "parcial"
     observation = admitted["dados"]["observacao"]["referencia"]
     unassessed = call("precos_consultar", visao="observacoes", alvos=[target], contratacao=None,
@@ -184,7 +175,7 @@ def test_qualitative_price_contract_preserves_explicit_selection(admitted_docume
                       transformacao=None, incluir_historico=False)["dados"]
     assert unassessed["observacoes"][0]["referencia"] == observation
     assert unassessed["avaliacoes"] == []
-    assert call("precos_observacao_registrar", observacao=fact)["dados"]["observacao"]["referencia"] == observation
+    assert call("precos_observacao_salvar", observacao=fact)["dados"]["observacao"]["referencia"] == observation
     evaluation = dict(observacao=observation, alvo=target, grau="Alta", justificativa="Mesma manutenção mensal do conjunto.",
                       uso="complementar", justificativa_uso="Conferir a fonte.", dimensoes=[], diferencas=[],
                       unidade_compreendida=True, relacao_base="mesma_base", escala=initial["escala_ativa"]["referencia"])
@@ -210,29 +201,13 @@ def test_qualitative_price_contract_preserves_explicit_selection(admitted_docume
         assessed["dados"]["avaliacao"], revised["dados"]["avaliacao"],
     }
     with source_workspace() as db:
-        from app.services.price_evidence_service import PriceEvidenceService
         from app.services.report_service import ReportService
 
         report_service = ReportService()
         projection = report_service.compilar_dados_candidatos(
-            db, "source-tools", candidate_ids=[], reference_target_key="rev-source:scope",
+            db, "source-tools", reference_target_key="rev-source:scope",
         )["price_evidence"]
         assert projection["primary_statistics"]["median"] == 3200
-        evidence = PriceEvidenceService()
-        with pytest.raises(ValueError, match="seleção principal"):
-            evidence.freeze_sample(
-                db, "source-tools", [assessed["dados"]["avaliacao"]],
-                referential_revision="rev-source", reference_target_key="rev-source:scope",
-            )
-        frozen = evidence.freeze_sample(
-            db, "source-tools", [revised["dados"]["avaliacao"]],
-            referential_revision="rev-source", reference_target_key="rev-source:scope",
-            research_quantity=30,
-        )
-        snapshot = evidence.get_frozen_sample(db, "source-tools", frozen.id)["projection"]
-        assert snapshot["qualitative"] is True
-        assert snapshot["primary_statistics"]["median"] == 3200
-        assert snapshot["intended_primary_observation_ids"] == [observation]
         assert db.query(WorkspaceInvestigation).count() == 0
 
 
@@ -264,7 +239,7 @@ def test_qualitative_contract_uses_confirmed_custom_scale_and_independent_target
         )
     tools = {tool.__name__: tool for tool in create_scoped_domain_tools(
         source_workspace, "source-tools", referential_revision="rev-custom",
-        document_source_store=store, contract_catalog=True,
+        document_source_store=store,
     )}
 
     def consult():
@@ -277,12 +252,13 @@ def test_qualitative_contract_uses_confirmed_custom_scale_and_independent_target
     initial = consult()
     scale = initial["escala_ativa"]
     assert scale["nome"] == "Aderência ao escopo"
-    observation = tools["precos_observacao_registrar"](observacao=dict(
+    fact = dict(
         documento=document, trechos=proposal["passage_ids"], item_fonte=proposal["item_key"],
         nivel="lote", descricao=proposal["description"], base_preco="homologado",
         unidade="conjunto/mês", quantidade=None, preco_unitario=3200,
         preco_total=None, data_preco=None,
-    ))["dados"]["observacao"]["referencia"]
+    )
+    observation = tools["precos_observacao_salvar"](observacao=fact)["dados"]["observacao"]["referencia"]
     first, second = [row["alvo"] for row in initial["alvos"]]
     evaluation = dict(
         observacao=observation, alvo=first, grau="Correspondente",
@@ -306,15 +282,62 @@ def test_qualitative_contract_uses_confirmed_custom_scale_and_independent_target
     assert reports[second]["estatisticas"]["media"] is None
     assert reports[second]["exclusoes"] == [{"observacao": observation, "motivo": "Objeto distinto."}]
 
+    missing_reassessment = tools["precos_observacao_salvar"](
+        observacao={**fact, "quantidade": 1, "preco_unitario": 3300, "data_preco": "2026-11-02"},
+        substitui=observation,
+    )
+    assert missing_reassessment["estado"] == "rejeitado"
+    assert "todos os alvos" in missing_reassessment["impedimentos"][0]["mensagem"]
 
-@pytest.mark.parametrize("relation,expected_acceptance", [("derivada_global", "dispensado"), ("convertida", "pendente")])
-def test_qualitative_price_contract_transformations(admitted_document, source_workspace, relation, expected_acceptance):
+    original_assessment_ids = {row["referencia"] for row in result["avaliacoes"]}
+    invalid_correction = tools["precos_observacao_salvar"](
+        observacao={**fact, "preco_unitario": 9999},
+        substitui=observation,
+        avaliacoes=[evaluation, {**other, "escala": "inventada"}],
+    )
+    assert invalid_correction["estado"] == "rejeitado"
+    unchanged = consult()
+    assert {row["referencia"] for row in unchanged["avaliacoes"]} == original_assessment_ids
+    assert {row["alvo"]: row for row in unchanged["relatorios"]}[first]["estatisticas"]["mediana"] == 3200
+
+    corrected = tools["precos_observacao_salvar"](
+        observacao={**fact, "quantidade": 1, "preco_unitario": 3300, "data_preco": "2026-11-02"},
+        substitui=observation,
+        avaliacoes=[
+            {**evaluation, "justificativa": "Fato corrigido, mesma aderência ao primeiro alvo."},
+            {**other, "justificativa": "Fato corrigido continua fora do segundo alvo."},
+        ],
+    )
+    assert corrected["estado"] == "sucesso", corrected
+    assert corrected["dados"]["observacao"]["referencia"] == observation
+    assert corrected["recibo"]["atualizados"] == [observation]
+    corrected_state = consult()
+    corrected_reports = {row["alvo"]: row for row in corrected_state["relatorios"]}
+    assert corrected_reports[first]["estatisticas"]["mediana"] == 3300
+    assert corrected_reports[second]["estatisticas"]["quantidade"] == 0
+    assert {row["referencia"] for row in corrected_state["avaliacoes"]} == original_assessment_ids
+
+    invalid_delete = tools["precos_observacao_excluir_registro_indevido"](
+        observacao=observation, justificativa="",
+    )
+    assert invalid_delete["estado"] == "rejeitado"
+    deleted = tools["precos_observacao_excluir_registro_indevido"](
+        observacao=observation, justificativa="Registro duplicado identificado na conferência.",
+    )
+    assert deleted["estado"] == "sucesso"
+    after_delete = consult()
+    assert after_delete["observacoes"] == []
+    assert after_delete["avaliacoes"] == []
+    assert all(report["estatisticas"]["quantidade"] == 0 for report in after_delete["relatorios"])
+
+
+@pytest.mark.parametrize("relation", ["derivada_global", "convertida"])
+def test_qualitative_price_contract_transformations(admitted_document, source_workspace, relation):
     from jsonschema import Draft202012Validator
     from app.domain.maestro_tool_schema import tool_schema
-    from app.services.price_evidence_service import PriceEvidenceService
 
     _, document, proposal, tools_for, _ = admitted_document
-    tools = tools_for(contract_catalog=True)
+    tools = tools_for()
 
     def call(name, **arguments):
         result = tools[name](**arguments)
@@ -330,174 +353,93 @@ def test_qualitative_price_contract_transformations(admitted_document, source_wo
     fact = dict(documento=document, trechos=proposal["passage_ids"], item_fonte=proposal["item_key"],
                 nivel="lote", descricao=proposal["description"], base_preco="homologado",
                 unidade="GLOBAL", quantidade=None, preco_unitario=None, preco_total=96000, data_preco=None)
-    observation = call("precos_observacao_registrar", observacao=fact)["dados"]["observacao"]["referencia"]
-    assessment = call("precos_comparabilidade_registrar", avaliacao=dict(
+    observation = call("precos_observacao_salvar", observacao=fact)["dados"]["observacao"]["referencia"]
+    evaluation = dict(
         observacao=observation, alvo=initial["alvos"][0]["alvo"], grau="Alta",
         justificativa="Mesmo conjunto com base global.", uso="principal", justificativa_uso="Período comprovado.",
         dimensoes=[], diferencas=[], unidade_compreendida=True, relacao_base=relation,
-        escala=initial["escala_ativa"]["referencia"]), substitui=None)["dados"]["avaliacao"]
-    assert consult()["dados"]["relatorios"][0]["estatisticas"]["media"] is None
+        escala=initial["escala_ativa"]["referencia"])
     support = [{"documento": document, "trechos": proposal["passage_ids"]}]
-    args = dict(observacao=observation, avaliacao=assessment, relacao=relation,
-                base_origem="valor global", base_destino="conjunto/mês", campo_valor="total",
-                divisores=[{"nome": "período", "valor": 30, "suporte": support}],
-                justificativa="O valor global refere-se a 30 meses.")
-    rejected = call("precos_base_transformar", **{**args, "divisores": [{"nome": "período", "valor": 31, "suporte": support}]})
+    conversion = dict(base_origem="valor global", base_destino="conjunto/mês", campo_valor="total",
+                      divisores=[{"nome": "período", "valor": 30, "suporte": support}],
+                      justificativa="O valor global refere-se a 30 meses.")
+    invalid = {**conversion, "divisores": [{"nome": "período", "valor": 31, "suporte": support}]}
+    rejected = call("precos_comparabilidade_registrar", avaliacao={**evaluation, "conversao": invalid})
     assert rejected["estado"] == "rejeitado"
-    result = call("precos_base_transformar", **args)
-    assert result["dados"]["valor_resultante"] == 3200
-    assert result["dados"]["aceite"] == expected_acceptance
-    ref = result["dados"]["transformacao"]
-    assert call("precos_base_transformar", **args)["recibo"]["ja_existentes"] == [ref]
+    assert consult()["dados"]["avaliacoes"] == []
+    pending = call("precos_comparabilidade_registrar", avaliacao=evaluation)
+    assert pending["estado"] == "parcial"
+    assessment = pending["dados"]["avaliacao"]
+    assert consult()["dados"]["relatorios"][0]["estatisticas"]["media"] is None
+    result = call("precos_comparabilidade_registrar", avaliacao={**evaluation, "conversao": conversion},
+                  substitui=assessment)
+    assert result["dados"]["transformacao"]["valor_resultante"] == 3200
+    assert result["dados"]["transformacao"]["valor_original"] == 96000
+    assert result["dados"]["apta_ao_calculo"] is True
+    ref = result["dados"]["transformacao"]["referencia"]
+    assert call("precos_comparabilidade_registrar", avaliacao={**evaluation, "conversao": conversion})["dados"]["transformacao"]["referencia"] == ref
+    rejected = call("precos_comparabilidade_registrar", avaliacao={**evaluation, "conversao": invalid},
+                    substitui=assessment)
+    assert rejected["estado"] == "rejeitado"
+    assert consult(ref)["dados"]["relatorios"][0]["estatisticas"]["media"] == 3200
+    rejected = call("precos_observacao_salvar", observacao={**fact, "preco_total": 99000},
+                    substitui=observation, avaliacoes=[{**evaluation, "conversao": invalid}])
+    assert rejected["estado"] == "rejeitado"
+    assert consult(ref)["dados"]["observacoes"][0]["preco_total"] == 96000
+    assert consult(ref)["dados"]["relatorios"][0]["estatisticas"]["media"] == 3200
     details = consult(ref)["dados"]
     assert details["transformacoes"][0]["divisores"][0]["suporte"] == support
     assert details["transformacoes"][0]["valor_original"] == 96000
-    if relation == "convertida":
-        assert details["relatorios"][0]["estatisticas"]["media"] is None
-        with source_workspace() as db:
-            PriceEvidenceService().accept_price_basis_transformation(
-                db, "source-tools", ref, actor="test-user", rationale="Aceito a conversão.")
     assert consult(ref)["dados"]["relatorios"][0]["estatisticas"]["media"] == 3200
+    corrected = call("precos_observacao_salvar", observacao={**fact, "preco_total": 99000},
+                     substitui=observation, avaliacoes=[{**evaluation, "conversao": conversion}])
+    assert corrected["dados"]["observacao"]["referencia"] == observation
+    assert consult()["dados"]["relatorios"][0]["estatisticas"]["media"] == 3300
+    revised = call("precos_comparabilidade_registrar", avaliacao={**evaluation, "conversao": None},
+                   substitui=assessment)
+    assert revised["estado"] == "parcial"
+    assert consult()["dados"]["transformacoes"] == []
+    assert consult()["dados"]["relatorios"][0]["estatisticas"]["media"] is None
 
 
-def test_read_source_and_register_price_without_another_model_call(admitted_document):
-    _, source_ref, proposal, tools_for, _ = admitted_document
+def test_incomplete_contract_observation_is_preserved_and_excluded_from_statistics(
+    admitted_document,
+):
+    _, document, proposal, tools_for, _ = admitted_document
     tools = tools_for()
+    fact = {
+        "documento": document,
+        "trechos": proposal["passage_ids"],
+        "item_fonte": proposal["item_key"],
+        "nivel": "lote",
+        "descricao": proposal["description"],
+        "base_preco": "homologado",
+        "unidade": None,
+        "quantidade": None,
+        "preco_unitario": 3200,
+        "preco_total": None,
+        "data_preco": None,
+    }
 
-    recorded = tools["registrar_observacao_preco"](source_ref, proposal)
-
-    assert recorded["status"] == "recorded"
-    observation = recorded["observation"]
-    assert observation["total_price"] == 3200
-    assert observation["unit_price"] is None
-    assert observation["quantity"] is None
-    assert observation["source_document_id"] == "4"
-    assert "3.200,00" in observation["evidence_quote"]
-    progress = recorded["research_state"]
-    assert progress["targets"][0]["direct_valid_observations"] == 0
-    assert progress["targets"][0]["terminal_state"] == "open"
-    state = tools["consultar_pesquisa_precos"](include_observations=True)
-    assert [item["id"] for item in state["observations"]] == [recorded["observation_id"]]
-    assert state["targets"][0]["description"] == "Manutenção mensal de elevadores"
-    assert state["research_state"]["targets"][0]["terminal_state"] == "open"
-
-
-def test_price_research_overview_is_compact_until_observation_detail_is_requested(admitted_document):
-    _, source_ref, proposal, tools_for, _ = admitted_document
-    tools = tools_for()
-    recorded = tools["registrar_observacao_preco"](source_ref, proposal)
-
-    overview = tools["consultar_pesquisa_precos"]()
-
-    assert overview["view"] == "summary"
-    assert "observations" not in overview
-    assert "targets" not in overview
-    assert overview["research_state"]["targets"][0]["direct_valid_observations"] == 0
-
-    detail = tools["consultar_pesquisa_precos"](include_observations=True)
-
-    assert detail["view"] == "observations"
-    assert [item["id"] for item in detail["observations"]] == [recorded["observation_id"]]
-
-
-def test_unknown_unit_requests_more_reading_without_losing_complete_prices(admitted_document):
-    _, source_ref, proposal, tools_for, _ = admitted_document
-    tools = tools_for()
-
-    pending = tools["registrar_observacao_preco"](source_ref, {**proposal, "unit": None})
-    assert pending["status"] == "needs_more_evidence"
-    assert pending["pending_fields"] == ["unit"]
-    assert pending["observation_id"] is None
-    assert tools["consultar_pesquisa_precos"](include_observations=True)["observations"] == []
-
-    complete = tools["registrar_observacao_preco"](source_ref, proposal)
-    assert complete["status"] == "recorded"
-    still_pending = tools["registrar_observacao_preco"](source_ref, {**proposal, "unit": None})
-    assert still_pending["status"] == "needs_more_evidence"
-    assert [item["id"] for item in tools["consultar_pesquisa_precos"](include_observations=True)["observations"]] == [
-        complete["observation_id"],
-    ]
-
-
-def test_new_conversation_reuses_a_durable_source_and_the_same_observation_id(admitted_document):
-    from app.procurement.document_sources import DocumentSourceStore
-
-    _, source_ref, proposal, tools_for, tmp_path = admitted_document
-    first = tools_for()["registrar_observacao_preco"](source_ref, proposal)
-    resumed_tools = tools_for(DocumentSourceStore(tmp_path))
-
-    resumed = resumed_tools["registrar_observacao_preco"](source_ref, proposal)
-
-    assert resumed["status"] == "already_recorded"
-    assert resumed["observation_id"] == first["observation_id"]
-    assert len(resumed_tools["consultar_pesquisa_precos"](include_observations=True)["observations"]) == 1
-
-
-def test_fabricated_passage_is_rejected_without_creating_a_price(admitted_document):
-    _, source_ref, proposal, tools_for, _ = admitted_document
-    tools = tools_for()
-
-    rejected = tools["registrar_observacao_preco"](
-        source_ref, {**proposal, "passage_ids": ["invented-or-another-document"]},
+    saved = tools["precos_observacao_salvar"](
+        observacao=fact, substitui=None, avaliacoes=None,
     )
 
-    assert rejected["status"] == "rejected"
-    assert tools["consultar_pesquisa_precos"](include_observations=True)["observations"] == []
-
-
-def test_assessed_source_price_reaches_the_report_with_the_confirmed_quantity(admitted_document):
-    _, source_ref, proposal, tools_for, _ = admitted_document
-    tools = tools_for()
-    target = tools["consultar_pesquisa_precos"](include_observations=True)["targets"][0]
-    # The source explicitly quotes a monthly price for the entire set. This
-    # does not infer a price per elevator or manufacture a quantity of one.
-    recorded = tools["registrar_observacao_preco"](
-        source_ref, {**proposal, "unit_price": 3200, "total_price": None},
-    )
-    assessed = tools["registrar_comparabilidade_preco"](
-        recorded["observation_id"], target["key"], 95,
-        "Mesma manutenção mensal de um conjunto de dois elevadores.",
-        "same_basis", True,
-    )
-    assert assessed["status"] == "sucesso"
-    progress = assessed["research_state"]["focused_target"]
-    assert progress["reference_target_key"] == target["key"]
-    assert progress["direct_valid_observations"] == 1
-    assert progress["distinct_valid_sources"] == 1
-    assert progress["terminal_state"] == "open"
-
-    report = tools["gerar_relatorio_art23"](reference_target_key=target["key"])
-
-    assert report["status"] == "insufficient_sample"
-    assert report["reference_target_key"] == target["key"]
-    assert report["mediana"] == 3200
-    assert report["research_quantity"] == 30
-    assert report["estimated_total"] == 96000
-    assert report["total_analisados"] == 1
-    assert report["limitation"]
-    assert [row["observation_id"] for row in report["observations"]] == [recorded["observation_id"]]
-    assert "evidence_quote" not in json.dumps(report)
-
-
-def test_report_does_not_mix_different_confirmed_targets(source_workspace):
-    from app.services.candidate_decision_service import CandidateDecisionService
-    from app.workspace_core import ReferentialRevisionService
-
-    with source_workspace() as db:
-        workspace = db.get(Workspace, "source-tools")
-        workspace.criterios_json = json.dumps({"entry_reference": {"itens": [
-            {"descricao": "Manutenção de elevador", "unidade": "mês", "quantidade": 12},
-            {"descricao": "Peça sobressalente", "unidade": "unidade", "quantidade": 3},
-        ]}})
-        ReferentialRevisionService(CandidateDecisionService()).confirm_revision(
-            db, "source-tools", "rev-2", actor="test",
-        )
-    tools = {tool.__name__: tool for tool in create_scoped_domain_tools(
-        source_workspace, "source-tools", referential_revision="rev-2",
-    )}
-    result = tools["gerar_relatorio_art23"]()
-    assert result["status"] == "needs_target"
-    assert len(result["targets"]) == 2
+    assert saved["estado"] == "parcial"
+    observation = saved["dados"]["observacao"]
+    assert observation["unidade"] is None
+    assert "unidade" in saved["dados"]["campos_pendentes"]
+    state = tools["precos_consultar"](
+        visao="relatorio",
+        alvos=None,
+        contratacao=None,
+        observacao=observation["referencia"],
+        pagina={"limite": 10, "continuacao": None},
+        transformacao=None,
+        incluir_historico=False,
+    )["dados"]
+    assert state["observacoes"][0]["referencia"] == observation["referencia"]
+    assert state["relatorios"][0]["estatisticas"]["quantidade"] == 0
 
 
 @pytest.mark.asyncio
@@ -505,65 +447,44 @@ async def test_real_agy_schema_and_dispatch_accept_null_source_facts(admitted_do
     from google.antigravity.connections.local.local_connection import callable_to_tool_proto
     from google.antigravity.tools.tool_runner import ToolRunner
 
-    _, source_ref, proposal, tools_for, _ = admitted_document
+    _, document, proposal, tools_for, _ = admitted_document
     tools = tools_for()
     runner = ToolRunner(tools=list(tools.values()))
-    proto = callable_to_tool_proto(tools["registrar_observacao_preco"], tool_runner=runner)
+    proto = callable_to_tool_proto(tools["precos_observacao_salvar"], tool_runner=runner)
     schema = json.loads(proto.parameters_json_schema)
-    assert set(schema["required"]) == {"source_ref", "observacao"}
-    assert "passage_ids" in schema["properties"]["observacao"]["properties"]
+    assert set(schema["required"]) == {"observacao"}
+    assert {"substitui", "avaliacoes"} <= set(schema["properties"])
+    fact = {
+        "documento": document,
+        "trechos": proposal["passage_ids"],
+        "item_fonte": proposal["item_key"],
+        "nivel": "lote",
+        "descricao": proposal["description"],
+        "base_preco": "homologado",
+        "unidade": "conjunto/mês",
+        "quantidade": None,
+        "preco_unitario": 3200,
+        "preco_total": None,
+        "data_preco": None,
+    }
 
     recorded = await runner.execute(
-        "registrar_observacao_preco", source_ref=source_ref, observacao=proposal,
+        "precos_observacao_salvar",
+        observacao=fact,
+        substitui=None,
+        avaliacoes=None,
     )
-    assert recorded["status"] == "recorded"
-    assert recorded["observation"]["quantity"] is None
-    resumed = await runner.execute("consultar_pesquisa_precos", include_observations=True)
-    assert resumed["observations"][0]["id"] == recorded["observation_id"]
-
-
-
-def test_price_basis_transformation_returns_refreshed_canonical_research_state(admitted_document):
-    _, source_ref, proposal, tools_for, _ = admitted_document
-    tools = tools_for()
-    target = tools["consultar_pesquisa_precos"](include_observations=True)["targets"][0]
-    recorded = tools["registrar_observacao_preco"](
-        source_ref,
-        {
-            **proposal,
-            "unit": "GLOBAL",
-            "unit_price": None,
-            "total_price": 96000,
-        },
+    assert recorded["estado"] == "parcial"
+    observation = recorded["dados"]["observacao"]
+    assert observation["quantidade"] is None
+    resumed = await runner.execute(
+        "precos_consultar",
+        visao="observacoes",
+        alvos=None,
+        contratacao=None,
+        observacao=observation["referencia"],
+        pagina={"limite": 10, "continuacao": None},
+        transformacao=None,
+        incluir_historico=False,
     )
-    assessed = tools["registrar_comparabilidade_preco"](
-        recorded["observation_id"],
-        target["key"],
-        95,
-        "O documento comprova o valor global e o período de 30 meses.",
-        "derived_from_global",
-        True,
-    )
-    transformed = tools["transformar_base_preco"](
-        recorded["observation_id"],
-        assessed["assessment"]["id"],
-        "derived_from_global",
-        "valor global",
-        "conjunto/mês",
-        "total_price",
-        [
-            {
-                "name": "período",
-                "value": 30,
-                "unit": "meses",
-                "evidence": {"quote": recorded["observation"]["evidence_quote"]},
-            }
-        ],
-        "Divide o valor global comprovado pelo período comprovado de 30 meses.",
-    )
-
-    assert transformed["status"] == "sucesso"
-    progress = transformed["research_state"]["targets"][0]
-    assert progress["reference_target_key"] == target["key"]
-    assert progress["direct_valid_observations"] == 1
-    assert progress["distinct_valid_sources"] == 1
+    assert resumed["dados"]["observacoes"][0]["referencia"] == observation["referencia"]

@@ -15,15 +15,15 @@ def test_price_research_skill_states_research_goal_evidence_and_stopping_contrac
     assert "lacuna material" in text
     assert "alvos pendentes" in text
     assert "sem cutoff fixo" in text
-    assert "requested_direct_observations" in text
+    assert "cardinalidade para o alvo correspondente" in text
     assert "substitui a meta normal" in text
 
 
 def test_price_research_skill_moves_focus_without_reopening_satisfied_targets():
     text = SKILL.read_text(encoding="utf-8")
 
-    assert "satisfied_target_keys" in text
-    assert "pending_target_keys" in text
+    assert "estado=satisfeito" in text
+    assert "alvos pendentes" in text
     assert "reabra" in text
     assert "instrução explícita do usuário" in text
 
@@ -50,8 +50,8 @@ def test_price_research_skill_keeps_domain_integrity_without_removed_tools():
 
     assert "PriceObservation" in text
     assert "comparabilidade" in text
-    assert "source_ref" in text
-    assert "passage_ids" in text
+    assert "documento_lido" in text
+    assert "identificadores reais dos trechos" in text
     assert "`extrair_especificacoes`" not in text
     assert "`comparar_itens`" not in text
     assert "`extrair_tabela_de_precos`" not in text

@@ -5,7 +5,6 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import call, patch
 
 import pytest
 from sqlalchemy import create_engine
@@ -17,7 +16,6 @@ from app.db.workspace_models import (
     ResearchReferentialRevision,
     Workspace,
     WorkspaceCandidate,
-    WorkspaceConversation,
 )
 from app.investigation import (
     CaptureInvestigationScopeRequest,
@@ -35,16 +33,12 @@ from app.investigation import (
     WideCoverageDisposition,
     WideCoverageUnitResult,
 )
-from app.investigation.persistence import WorkspaceInvestigation
-from app.domain.tools import InvestigationToolContext, create_domain_tools
-from app.domain.agent_contract import AgentEvent, AgentEventType, AgentInputContext
+from app.domain.agent_contract import AgentInputContext
 from app.services.maestro_agent import (
     MaestroAgentService,
     WorkspaceAgentRuntime,
 )
-from app.services.turn_control import turn_execution_registry
 from app.workspace_core import ExecutionContext, PermitAllAuthorizationPolicy
-from tests.maestro_hook_support import dispatch_native_tool_completion
 
 
 def test_domain_tools_cold_import_is_order_independent():
@@ -84,7 +78,6 @@ def _seed(db, *, count: int = 5) -> None:
             modo_operacao="pesquisa_precos",
         )
     )
-    db.add(WorkspaceConversation(id="conversation-153", workspace_id="ws-153"))
     db.add(
         ResearchReferentialRevision(
             workspace_id="ws-153",
@@ -231,44 +224,34 @@ def test_wide_plan_does_not_reassess_same_scope_delta_after_coverage(database):
     assert revisit.reusable_candidate_ids == (1531, 1532, 1533, 1534)
 
 
-def test_wide_plan_initial_scope_captures_complete_workspace_population(database):
+def test_progress_captures_complete_workspace_population(database):
+    from app.domain.tools import create_domain_tools
+
     db = database()
     _seed(db, count=205)
-    cases = InvestigationCases(PermitAllAuthorizationPolicy())
-    context = ExecutionContext.system("ws-153", subject="test-153")
-    investigation = cases.start(
-        db,
-        context,
-        InvestigationStartRequest(
-            workspace_id="ws-153",
-            mission="Classificar o enquadramento em toda a população",
-            origin=InvestigationOrigin.USER_CHAT,
-            primary_capability="pesquisa_precos",
-            summary_line="Enquadramento amplo",
-        ),
-    )
-    tools = {
-        tool.__name__: tool
-        for tool in create_domain_tools(
-            db=db,
-            workspace_id="ws-153",
-            investigation_context=InvestigationToolContext(
-                investigation_id=investigation.id,
-            ),
+    tools = {tool.__name__: tool for tool in create_domain_tools(db, "ws-153")}
+    scope = {"tipo": "pesquisa_precos"}
+    page = {"limite": 50, "continuacao": None}
+    initial = tools["progresso_consultar"](scope, None, page, None, "resumo")
+    assert initial["estado"] == "sucesso", initial
+    population = initial["dados"]["populacao_disponivel"]
+    coverage = tools["progresso_consultar"](scope, None, page, population, "cobertura")
+    assert coverage["estado"] == "sucesso", coverage
+    assert coverage["dados"]["cobertura"]["quantidade"] == 205
+    assert coverage["dados"]["cobertura"]["pendentes"] == 205
+    observed = []
+    while True:
+        data = coverage["dados"]["cobertura"]
+        observed.extend(row["contratacao"] for row in data["resultados"])
+        cursor = data["colecao_resultados"]["continuacao"]
+        if not cursor:
+            break
+        coverage = tools["progresso_consultar"](
+            scope, None, {"limite": 50, "continuacao": cursor}, population, "cobertura",
         )
-    }
-
-    result = tools["preparar_cobertura_investigacao"](
-        "Como estes serviços foram enquadrados?"
-    )
-
-    assert result["population_count"] == 205
-    assert len(result["candidate_ids_to_evaluate"]) == 205
-    assert "batch_before_selective_deepening" not in result
-    tool_contract = tools["preparar_cobertura_investigacao"].__doc__.lower()
-    assert "before broad analysis" not in tool_contract
-    assert "always evaluated before" not in tool_contract
-    assert "does not prescribe research order" in tool_contract
+        assert coverage["estado"] == "sucesso", coverage
+    assert len(observed) == 205
+    assert set(observed) == {f"@candidate-{index}" for index in range(1531, 1736)}
 
 
 def test_wide_plan_revisits_old_candidate_only_for_explicit_allowed_reason(database):
@@ -335,696 +318,45 @@ def _pncp_result(identity: str, title: str = "Serviço técnico") -> SimpleNames
     )
 
 
-def test_attributed_buscar_pncp_grows_only_the_target_investigation_scope(database):
+def test_pncp_expandir_pages_same_need_through_deduplicated_workspace_growth(database, monkeypatch):
+    from app.domain.tools import InvestigationToolContext, create_domain_tools
+    from app.services.ingestion import IngestionService
+
     db = database()
     _seed(db, count=1)
-    cases = InvestigationCases(PermitAllAuthorizationPolicy())
-    context = ExecutionContext.system("ws-153", subject="test-153")
-    target = cases.start(
-        db,
-        context,
-        InvestigationStartRequest(
-            workspace_id="ws-153",
-            mission="Investigar a população",
-            origin=InvestigationOrigin.USER_CHAT,
-            primary_capability="pesquisa_precos",
-            summary_line="População alvo",
-        ),
-    )
-    unrelated = cases.start(
-        db,
-        context,
-        InvestigationStartRequest(
-            workspace_id="ws-153",
-            mission="Outra investigação histórica",
-            origin=InvestigationOrigin.USER_CHAT,
-            primary_capability="pesquisa_precos",
-            summary_line="Histórica",
-        ),
-    )
-    initial = cases.capture_scope(
-        db,
-        context,
-        CaptureInvestigationScopeRequest(
-            workspace_id="ws-153",
-            investigation_id=target.id,
-            candidate_ids=(1531,),
-            reason="initial_scope",
-        ),
-    )
-    unrelated_initial = cases.capture_scope(
-        db,
-        context,
-        CaptureInvestigationScopeRequest(
-            workspace_id="ws-153",
-            investigation_id=unrelated.id,
-            candidate_ids=(1531,),
-            reason="initial_scope",
-        ),
-    )
-
-    with patch("app.domain.tools.IngestionService") as mock_ingestion:
-        mock_ingestion.return_value.buscar_lista_contratacoes.return_value = [
-            _pncp_result("pncp-153-new")
-        ]
-        tools = {
-            tool.__name__: tool
-            for tool in create_domain_tools(
-                db=db,
-                workspace_id="ws-153",
-                investigation_context=InvestigationToolContext(
-                    investigation_id=target.id,
-                    trigger_ref="turn-153-growth",
-                ),
-            )
-        }
-        response = tools["buscar_pncp"]("serviço técnico engenharia")
-
-    assert response["total_novos"] == 1
-    assert response["total_duplicados"] == 0
-    assert response["investigation_scope_changed"] is True
-    assert response["investigation_scope_snapshot_id"] != initial.id
-    assert response["investigation_population_count"] == 2
-    assert db.query(Workspace).filter_by(id="ws-153").one().active_referential_revision == "rev-153"
-    target_scopes = cases.list_scopes(db, context, "ws-153", target.id)
-    unrelated_scopes = cases.list_scopes(db, context, "ws-153", unrelated.id)
-    assert len(target_scopes) == 2
-    assert target_scopes[-1].previous_snapshot_id == initial.id
-    assert len(unrelated_scopes) == 1
-    assert unrelated_scopes[0].id == unrelated_initial.id
-
-
-def test_attributed_buscar_pncp_does_not_absorb_unrelated_workspace_growth(database):
-    db = database()
-    _seed(db, count=1)
-    cases = InvestigationCases(PermitAllAuthorizationPolicy())
-    context = ExecutionContext.system("ws-153", subject="test-153")
-    investigation = cases.start(
-        db,
-        context,
-        InvestigationStartRequest(
-            workspace_id="ws-153",
-            mission="Investigar a população atribuída",
-            origin=InvestigationOrigin.USER_CHAT,
-            primary_capability="pesquisa_precos",
-            summary_line="População atribuída",
-        ),
-    )
-    initial = cases.capture_scope(
-        db,
-        context,
-        CaptureInvestigationScopeRequest(
-            workspace_id="ws-153",
-            investigation_id=investigation.id,
-            candidate_ids=(1531,),
-            reason="initial_scope",
-        ),
-    )
-    db.add(
-        WorkspaceCandidate(
-            id=1999,
-            workspace_id="ws-153",
-            numero_controle_pncp="pncp-unrelated-growth",
-        )
-    )
-    db.commit()
-
-    with patch("app.domain.tools.IngestionService") as mock_ingestion:
-        mock_ingestion.return_value.buscar_lista_contratacoes.return_value = [
-            _pncp_result("pncp-attributed-new")
-        ]
-        tools = {
-            tool.__name__: tool
-            for tool in create_domain_tools(
-                db=db,
-                workspace_id="ws-153",
-                investigation_context=InvestigationToolContext(
-                    investigation_id=investigation.id,
-                    trigger_ref="turn-153-attributed-growth",
-                ),
-            )
-        }
-        response = tools["buscar_pncp"]("sinônimo atribuído")
-
-    new_candidate_id = response["novos_candidatos"][0]["id"]
-    scopes = cases.list_scopes(db, context, "ws-153", investigation.id)
-
-    assert len(scopes) == 2
-    assert scopes[-1].previous_snapshot_id == initial.id
-    assert scopes[-1].candidate_ids == (1531, new_candidate_id)
-    assert 1999 not in scopes[-1].candidate_ids
-
-
-def test_attributed_buscar_pncp_adds_returned_workspace_duplicate_outside_scope(database):
-    db = database()
-    _seed(db, count=2)
-    cases = InvestigationCases(PermitAllAuthorizationPolicy())
-    context = ExecutionContext.system("ws-153", subject="test-153")
-    investigation = cases.start(
-        db,
-        context,
-        InvestigationStartRequest(
-            workspace_id="ws-153",
-            mission="Investigar a população atribuída",
-            origin=InvestigationOrigin.USER_CHAT,
-            primary_capability="pesquisa_precos",
-            summary_line="População atribuída",
-        ),
-    )
-    initial = cases.capture_scope(
-        db,
-        context,
-        CaptureInvestigationScopeRequest(
-            workspace_id="ws-153",
-            investigation_id=investigation.id,
-            candidate_ids=(1531,),
-            reason="initial_scope",
-        ),
-    )
-
-    with patch("app.domain.tools.IngestionService") as mock_ingestion:
-        mock_ingestion.return_value.buscar_lista_contratacoes.return_value = [
-            _pncp_result("pncp-153-2")
-        ]
-        tools = {
-            tool.__name__: tool
-            for tool in create_domain_tools(
-                db=db,
-                workspace_id="ws-153",
-                investigation_context=InvestigationToolContext(
-                    investigation_id=investigation.id,
-                    trigger_ref="turn-153-existing-attributed",
-                    question="Como estes serviços foram enquadrados?",
-                ),
-            )
-        }
-        response = tools["buscar_pncp"]("sinônimo atribuído")
-
-    assert response["total_novos"] == 0
-    assert response["total_duplicados"] == 1
-    assert response["investigation_scope_changed"] is True
-    assert response["investigation_population_count"] == 2
-    assert response["candidate_ids_to_evaluate"] == [1532]
-    scopes = cases.list_scopes(db, context, "ws-153", investigation.id)
-    assert len(scopes) == 2
-    assert scopes[-1].previous_snapshot_id == initial.id
-    assert scopes[-1].candidate_ids == (1531, 1532)
-
-
-def test_duplicate_only_buscar_pncp_does_not_create_false_population_version(database):
-    db = database()
-    _seed(db, count=1)
-    cases = InvestigationCases(PermitAllAuthorizationPolicy())
-    context = ExecutionContext.system("ws-153", subject="test-153")
-    investigation = cases.start(
-        db,
-        context,
-        InvestigationStartRequest(
-            workspace_id="ws-153",
-            mission="Investigar a população",
-            origin=InvestigationOrigin.USER_CHAT,
-            primary_capability="pesquisa_precos",
-            summary_line="População alvo",
-        ),
-    )
-    initial = cases.capture_scope(
-        db,
-        context,
-        CaptureInvestigationScopeRequest(
-            workspace_id="ws-153",
-            investigation_id=investigation.id,
-            candidate_ids=(1531,),
-            reason="initial_scope",
-        ),
-    )
-
-    with patch("app.domain.tools.IngestionService") as mock_ingestion:
-        mock_ingestion.return_value.buscar_lista_contratacoes.return_value = [
-            _pncp_result("pncp-153-1")
-        ]
-        tools = {
-            tool.__name__: tool
-            for tool in create_domain_tools(
-                db=db,
-                workspace_id="ws-153",
-                investigation_context=InvestigationToolContext(
-                    investigation_id=investigation.id,
-                    trigger_ref="turn-153-duplicate",
-                ),
-            )
-        }
-        response = tools["buscar_pncp"]("serviço técnico")
-
-    assert response["total_novos"] == 0
-    assert response["total_duplicados"] == 1
-    assert response["investigation_scope_changed"] is False
-    assert response["investigation_scope_snapshot_id"] == initial.id
-    assert len(cases.list_scopes(db, context, "ws-153", investigation.id)) == 1
-
-
-def test_buscar_pncp_pages_same_need_through_deduplicated_scope_growth(database):
-    db = database()
-    _seed(db, count=1)
-    cases = InvestigationCases(PermitAllAuthorizationPolicy())
-    context = ExecutionContext.system("ws-153", subject="test-153")
-    investigation = cases.start(
-        db,
-        context,
-        InvestigationStartRequest(
-            workspace_id="ws-153",
-            mission="Investigar a população paginada",
-            origin=InvestigationOrigin.USER_CHAT,
-            primary_capability="pesquisa_precos",
-            summary_line="População paginada",
-        ),
-    )
-    initial = cases.capture_scope(
-        db,
-        context,
-        CaptureInvestigationScopeRequest(
-            workspace_id="ws-153",
-            investigation_id=investigation.id,
-            candidate_ids=(1531,),
-            reason="initial_scope",
-        ),
-    )
-
-    with patch("app.domain.tools.IngestionService") as mock_ingestion:
-        mock_ingestion.return_value.buscar_lista_contratacoes.side_effect = [
-            [_pncp_result("pncp-page-1-new")],
-            [
-                _pncp_result("pncp-page-1-new"),
-                _pncp_result("pncp-page-2-new"),
-            ],
-        ]
-        tools = {
-            tool.__name__: tool
-            for tool in create_domain_tools(
-                db=db,
-                workspace_id="ws-153",
-                investigation_context=InvestigationToolContext(
-                    investigation_id=investigation.id,
-                    trigger_ref="turn-153-pagination",
-                ),
-            )
-        }
-
-        first_page = tools["buscar_pncp"](
-            "serviço técnico engenharia", pagina=1, tamanho_pagina=2
-        )
-        second_page = tools["buscar_pncp"](
-            "serviço técnico engenharia", pagina=2, tamanho_pagina=2
-        )
-
-    assert first_page["pagina"] == 1
-    assert first_page["proxima_pagina"] == 2
-    assert first_page["total_novos"] == 1
-    assert second_page["pagina"] == 2
-    assert second_page["proxima_pagina"] == 3
-    assert second_page["total_novos"] == 1
-    assert second_page["total_duplicados"] == 1
-    assert mock_ingestion.return_value.buscar_lista_contratacoes.call_args_list == [
-        call(
-            termo_busca="serviço técnico engenharia",
-            max_resultados=None,
-            pagina=1,
-            tamanho_pagina=2,
-        ),
-        call(
-            termo_busca="serviço técnico engenharia",
-            max_resultados=None,
-            pagina=2,
-            tamanho_pagina=2,
-        ),
-    ]
-    scopes = cases.list_scopes(db, context, "ws-153", investigation.id)
-    assert len(scopes) == 3
-    assert scopes[0].id == initial.id
-    assert scopes[1].acquisition.page_descriptor == "page=1;page_size=2"
-    assert scopes[2].acquisition.page_descriptor == "page=2;page_size=2"
-    assert scopes[2].population_count == 3
-    assert db.query(Workspace).filter_by(id="ws-153").one().active_referential_revision == "rev-153"
-
-
-@pytest.mark.asyncio
-async def test_maestro_can_activate_wide_plan_through_investigation_tool(database):
-    db = database()
-    _seed(db, count=5)
-    cases = InvestigationCases(PermitAllAuthorizationPolicy())
-    execution_context = ExecutionContext.system("ws-153", subject="test-153")
-    investigation = cases.start(
-        db,
-        execution_context,
-        InvestigationStartRequest(
-            workspace_id="ws-153",
-            mission="Verificar enquadramento na população",
-            origin=InvestigationOrigin.USER_CHAT,
-            primary_capability="pesquisa_precos",
-            summary_line="Enquadramento amplo",
-        ),
-    )
-    db.close()
-
-    class _WideRuntime:
-        def __init__(self):
-            self.tool_result = None
-            self.coverage_result = None
-            self.live_plan = None
-            self.live_coverage_record = None
-            self.coverage_record_after_reprepare = None
-
-        def can_resume_child_trajectory(self, _provider_ref: str) -> bool:
-            return False
-
-        async def stream_run(self, context, persistence=None):
-            tools = {tool.__name__: tool for tool in context.tools}
-            self.tool_result = tools["preparar_cobertura_investigacao"](
-                "Como estes serviços foram enquadrados?"
-            )
-            self.live_plan = context.metadata.get("investigation_wide_coverage_plan")
-            self.coverage_result = tools["registrar_cobertura_investigacao"](
-                self.tool_result["scope_snapshot_id"],
-                [
-                    {"candidate_id": candidate_id, "disposition": "resolved"}
-                    for candidate_id in self.tool_result["candidate_ids_to_evaluate"]
-                ],
-                {"candidate:1532": "ambiguity found in batch coverage"},
-            )
-            self.live_coverage_record = context.metadata.get(
-                "investigation_wide_coverage_record"
-            )
-            tools["preparar_cobertura_investigacao"](
-                "Quais candidatos têm uma classificação contraditória?"
-            )
-            self.coverage_record_after_reprepare = context.metadata.get(
-                "investigation_wide_coverage_record"
-            )
-            yield AgentEvent(AgentEventType.MESSAGE, {"text": "síntese ampla"})
-
-    runtime = _WideRuntime()
-    service = MaestroAgentService(
-        llm=object(),
-        session_factory=database,
-        authorization_policy=PermitAllAuthorizationPolicy(),
-        runtime=runtime,
-    )
-    context = AgentInputContext(
-        workspace_id="ws-153",
-        workspace_type="pesquisa_precos",
-        descricao_necessidade="Contratação de serviço técnico",
-        criterios={},
-        maestro_instructions="",
-        user_message="Como estes serviços foram enquadrados entre os candidatos?",
-        metadata={"investigation_id": investigation.id, "conversation_id": "conversation-153"},
-    )
-
-    events = [event async for event in service.stream_run(context)]
-
-    assert any(event.payload.get("text") == "síntese ampla" for event in events)
-    assert runtime.tool_result["population_count"] == 5
-    assert runtime.tool_result["candidate_ids_to_evaluate"] == [1531, 1532, 1533, 1534, 1535]
-    assert runtime.live_plan is not None
-    assert runtime.live_plan.scope_snapshot.population_count == 5
-    assert runtime.live_coverage_record["scope_snapshot_id"] == runtime.tool_result[
-        "scope_snapshot_id"
-    ]
-    assert runtime.live_coverage_record["deepening_reasons"] == {
-        "candidate:1532": "ambiguity found in batch coverage"
+    pages = {
+        1: [_pncp_result("pncp-page-1-new")],
+        2: [_pncp_result("pncp-page-1-new"), _pncp_result("pncp-page-2-new")],
     }
-    assert runtime.live_coverage_record["evaluated_candidate_ids"] == [
-        1531,
-        1532,
-        1533,
-        1534,
-        1535,
-    ]
-    assert runtime.coverage_record_after_reprepare is None
-    assert runtime.coverage_result["incomplete"] is False
-    assert runtime.coverage_result["scope_snapshot_id"] == runtime.tool_result["scope_snapshot_id"]
-    persisted = database()
-    try:
-        scopes = cases.list_scopes(
-            persisted,
-            execution_context,
-            "ws-153",
-            investigation.id,
-        )
-        assert len(scopes) == 1
-        assert scopes[0].reason == "initial_wide_scope"
-    finally:
-        persisted.close()
+    calls = []
+
+    def discover(self, term, **kwargs):
+        calls.append((term, kwargs["pagina"], kwargs["tamanho_pagina"]))
+        items = pages[kwargs["pagina"]]
+        return {"items": items, "raw_count": len(items), "has_more": kwargs["pagina"] == 1, "total": 3}
+
+    monkeypatch.setattr(IngestionService, "buscar_pagina_contratacoes", discover)
+    monkeypatch.setattr("app.hydration_gateway.wake_after_candidate_commit", lambda _: None)
+    tools = {tool.__name__: tool for tool in create_domain_tools(
+        db, "ws-153", investigation_context=InvestigationToolContext(trigger_ref="turn-153-pagination"),
+    )}
+    expand = tools["pncp_expandir"]
+    args = dict(consulta="serviço técnico engenharia", origem="contratacoes",
+                valor_informado="sem_restricao", tamanho_pagina=2, alvo=None, filtros=None)
+    first = expand(pagina=1, **args)
+    second = expand(pagina=2, **args)
+    assert first["estado"] == second["estado"] == "sucesso", (first, second)
+    assert first["dados"]["proxima_pagina"] == 2
+    assert first["dados"]["incorporados"] == 1
+    assert second["dados"]["incorporados"] == 1
+    assert second["dados"]["ja_existentes"] == 1
+    assert calls == [("serviço técnico engenharia", 1, 2), ("serviço técnico engenharia", 2, 2)]
+    assert db.query(WorkspaceCandidate).filter_by(workspace_id="ws-153").count() == 3
+    assert db.query(Workspace).filter_by(id="ws-153").one().active_referential_revision == "rev-153"
 
 
-@pytest.mark.asyncio
-async def test_new_wide_chat_can_open_investigation_lazily_before_any_child(database):
-    db = database()
-    _seed(db, count=5)
-    db.close()
-
-    class _WideRuntimeWithoutExistingInvestigation:
-        def __init__(self):
-            self.prepared = None
-            self.recorded = None
-            self.investigation_id = None
-
-        def can_resume_child_trajectory(self, _provider_ref: str) -> bool:
-            return False
-
-        async def stream_run(self, context, persistence=None):
-            tools = {tool.__name__: tool for tool in context.tools}
-            self.prepared = tools["preparar_cobertura_investigacao"](
-                "Como estes serviços foram enquadrados?"
-            )
-            self.investigation_id = context.metadata.get("investigation_id")
-            self.recorded = tools["registrar_cobertura_investigacao"](
-                self.prepared["scope_snapshot_id"],
-                [
-                    {"candidate_id": candidate_id, "disposition": "resolved"}
-                    for candidate_id in self.prepared["candidate_ids_to_evaluate"]
-                ],
-            )
-            yield AgentEvent(AgentEventType.MESSAGE, {"text": "síntese ampla"})
-
-    runtime = _WideRuntimeWithoutExistingInvestigation()
-    service = MaestroAgentService(
-        llm=object(),
-        session_factory=database,
-        authorization_policy=PermitAllAuthorizationPolicy(),
-        runtime=runtime,
-    )
-    context = AgentInputContext(
-        workspace_id="ws-153",
-        workspace_type="pesquisa_precos",
-        descricao_necessidade="Contratação de serviço técnico",
-        criterios={},
-        maestro_instructions="",
-        user_message="Como estes serviços foram enquadrados entre os candidatos?",
-        metadata={"turn_id": "turn-153-new-wide", "conversation_id": "conversation-153"},
-    )
-
-    events = [event async for event in service.stream_run(context)]
-
-    assert any(event.payload.get("text") == "síntese ampla" for event in events)
-    assert runtime.investigation_id == runtime.prepared["investigation_id"]
-    assert runtime.recorded["investigation_id"] == runtime.investigation_id
-    persisted = database()
-    try:
-        investigations = persisted.query(WorkspaceInvestigation).all()
-        assert len(investigations) == 1
-        assert investigations[0].id == runtime.investigation_id
-        assert investigations[0].origin == InvestigationOrigin.USER_CHAT.value
-        assert investigations[0].mission == "Como estes serviços foram enquadrados?"
-    finally:
-        persisted.close()
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("outcome", ["control", "admitted", "omitted", "undispatched"])
-async def test_lazy_price_research_investigation_requires_terminal_synthesis(database, outcome):
-    from google.antigravity.hooks.hooks import StopHook
-
-    db = database()
-    _seed(db, count=2)
-    db.close()
-
-    prompts = []
-    receivers = []
-    decisions = []
-    hook_configs = []
-    admitted = []
-
-    class _Bridge:
-        model = "router-maestro"
-        base_url = "http://127.0.0.1:1234/v1"
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_):
-            return None
-
-    class _Response:
-        async def cancel(self):
-            return None
-
-    class _Conversation:
-        def __init__(self, owner):
-            self.owner = owner
-
-        async def receive_steps(self):
-            receivers.append(self)
-            tools = {tool.__name__: tool for tool in self.owner.config.tools}
-            stop_hook = next(
-                (hook for hook in self.owner.config.hooks if isinstance(hook, StopHook)),
-                None,
-            )
-            hook_configs.append(stop_hook is not None)
-
-            async def invoke(name, index, *args):
-                result = tools[name](*args)
-                await dispatch_native_tool_completion(
-                    self.owner.config, name, f"{name}-{index}", "completed",
-                )
-                return result
-
-            for index in range(7):
-                tool_name = None
-                if index == 0 and outcome != "control":
-                    tool_name = "preparar_cobertura_investigacao"
-                    self.owner.prepared = await invoke(
-                        tool_name, index, "Pesquisar preços homologados comparáveis",
-                    )
-                    assert context.metadata["investigation_id"] == self.owner.prepared["investigation_id"]
-                    assert context.metadata["investigation_primary_capability"] == "pesquisa_precos"
-                    assert not context.metadata.get("investigation_synthesis_record")
-                elif index == 1 and outcome == "admitted":
-                    tool_name = "registrar_sintese_pesquisa_precos"
-                    # A rejected call must not satisfy the obligation.
-                    with pytest.raises(ValueError, match="Scope snapshot"):
-                        tools[tool_name]([], "not-an-admitted-scope")
-                    await dispatch_native_tool_completion(
-                        self.owner.config, tool_name, f"{tool_name}-{index}", "error",
-                    )
-                    assert not context.metadata.get("investigation_synthesis_record")
-                elif index == 2 and outcome == "admitted":
-                    tool_name = "registrar_sintese_pesquisa_precos"
-                    admitted.append(await invoke(
-                        tool_name, index, [], self.owner.prepared["scope_snapshot_id"],
-                    ))
-
-                if tool_name is not None:
-                    yield SimpleNamespace(
-                        trajectory_id="sdk-main",
-                        step_index=2 * index,
-                        tool_calls=[agy_types.ToolCall(
-                            name=tool_name, id=f"{tool_name}-{index}", args={},
-                        )],
-                        type=agy_types.StepType.TOOL_CALL,
-                        status=agy_types.StepStatus.DONE,
-                    )
-                yield SimpleNamespace(
-                    trajectory_id="sdk-main",
-                    step_index=2 * index + 1,
-                    tool_calls=[],
-                    type=agy_types.StepType.FINISH,
-                    status=agy_types.StepStatus.DONE,
-                )
-                # Model the SDK's public stop dispatch in this receiver. Missing
-                # hooks allow the original premature stop; the undispatched case
-                # independently exercises the runtime terminal postcondition.
-                if stop_hook is None or outcome == "undispatched":
-                    break
-                result = await stop_hook.run(
-                    context=None,
-                    data=agy_types.StopArgs(
-                        trajectory_id="sdk-main", continuation_count=index,
-                    ),
-                )
-                decisions.append(result.decision)
-                if result.decision != agy_types.StopDecision.CONTINUE:
-                    break
-
-    class _Agent:
-        conversation_id = "l" * 32
-
-        def __init__(self, config):
-            self.config = config
-            self.prepared = None
-            self.conversation = _Conversation(self)
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *_):
-            return None
-
-        async def chat(self, prompt):
-            prompts.append(prompt)
-            assert not context.metadata.get("investigation_id")
-            return _Response()
-
-    runtime = WorkspaceAgentRuntime(
-        object(),
-        bridge_factory=lambda **_: _Bridge(),
-        agent_factory=_Agent,
-    )
-    service = MaestroAgentService(
-        llm=object(),
-        session_factory=database,
-        authorization_policy=PermitAllAuthorizationPolicy(),
-        runtime=runtime,
-    )
-    service._prepare_investigation_plan = lambda *_args, **_kwargs: None
-    context = AgentInputContext(
-        workspace_id="ws-153",
-        workspace_type="pesquisa_precos",
-        descricao_necessidade="Contratação de serviço técnico",
-        criterios={},
-        maestro_instructions="",
-        user_message="Execute a pesquisa de preços e conclua.",
-        metadata={"turn_id": "turn-153-lazy-terminal", "conversation_id": "conversation-153"},
-    )
-
-    turn_execution_registry.register(context.workspace_id, context.metadata["turn_id"])
-    try:
-        events = [event async for event in service.stream_run(context)]
-    finally:
-        turn_execution_registry.unregister(context.metadata["turn_id"])
-
-    completed = [
-        event for event in events
-        if event.event_type is AgentEventType.PIPELINE_STEP
-        and event.payload.get("step") == "agent_run"
-        and event.payload.get("status") == "completed"
-    ]
-    errors = [event for event in events if event.event_type is AgentEventType.ERROR]
-    if outcome in {"omitted", "undispatched"}:
-        assert not completed
-        assert len(errors) == 1
-        assert "registro da síntese de preços" in errors[0].payload["mensagem"]
-    else:
-        assert len(completed) == 1
-        assert not errors
-
-    assert len(prompts) == len(receivers) == 1
-    assert hook_configs == [True]
-    allow = agy_types.StopDecision.ALLOW_STOP
-    continuation = agy_types.StopDecision.CONTINUE
-    if outcome == "control":
-        assert not context.metadata.get("investigation_id")
-        assert decisions == [allow]
-    elif outcome == "admitted":
-        assert context.metadata["investigation_primary_capability"] == "pesquisa_precos"
-        assert decisions == [continuation, continuation, allow]
-        assert len(admitted) == 1
-        assert admitted[0]["checkpoint_id"]
-        assert context.metadata["investigation_synthesis_record"]["checkpoint_id"] == admitted[0]["checkpoint_id"]
-    else:
-        assert decisions == ([continuation] * 6 + [allow] if outcome == "omitted" else [])
-    if outcome != "admitted":
-        assert not context.metadata.get("investigation_synthesis_record")
-
-
+# The active wide/progress and terminal-response behavior is exercised in
+# test_investigation_product_evals_151 and test_maestro_agui_product.
 def test_maestro_prompt_exposes_wide_coverage_without_ordering_the_research_strategy():
     service = MaestroAgentService(
         llm=object(),
@@ -1042,14 +374,14 @@ def test_maestro_prompt_exposes_wide_coverage_without_ordering_the_research_stra
 
     prompt = service.build_system_prompt(context)
 
-    assert "preparar_cobertura_investigacao" in prompt
-    assert "registrar_cobertura_investigacao" in prompt
+    assert "progresso_consultar" in prompt
+    assert "progresso_registrar" in prompt
     assert "não são pré-condição" in prompt.lower()
     assert "o maestro escolhe" in prompt.lower()
     assert "não resolvidos" in prompt.lower()
     assert "excluídos" in prompt.lower()
     assert "contraditórios" in prompt.lower()
-    assert "uma única síntese" in prompt.lower()
+    assert "pergunta_concluir" in prompt
     assert "snapshot" in prompt.lower()
     assert "comece pela cobertura em batch" not in prompt.lower()
     assert "antes de iniciar qualquer filho" not in prompt.lower()

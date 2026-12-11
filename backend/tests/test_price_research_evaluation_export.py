@@ -113,7 +113,7 @@ def test_export_builder_creates_self_contained_packet_from_app_snapshots():
     assert payload["deterministic_output"] is None
 
 
-def test_database_capture_is_detached_from_later_workspace_changes(monkeypatch):
+def test_database_capture_is_detached_from_later_workspace_changes(monkeypatch, qualitative_assessment):
     engine = create_engine(
         "sqlite:///:memory:",
         connect_args={"check_same_thread": False},
@@ -170,18 +170,8 @@ def test_database_capture_is_detached_from_later_workspace_changes(monkeypatch):
                 verification_state="verified",
                 admission_operation_id="capture-op",
             )
-            evidence.assess_comparability(
-                db,
-                workspace.id,
-                observation.id,
-                referential_revision="rev-1",
-                reference_target_key="rev-1:item:1",
-                score=95,
-                rationale="Comparável.",
-                evidence_satisfied=True,
-                unit_understood=True,
-                price_basis_accepted=True,
-                price_basis_relation="same_basis",
+            qualitative_assessment(
+                evidence, db, workspace.id, observation.id, "rev-1", "rev-1:item:1",
             )
             db.add(
                 WorkspaceChat(

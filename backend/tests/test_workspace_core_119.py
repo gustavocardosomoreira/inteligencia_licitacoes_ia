@@ -7,7 +7,6 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.api.workspace_endpoints import get_authorization_policy
-from app.db.candidate_decision_models import FrozenReport
 from app.db.models import Base
 from app.db.session import get_db
 from app.db.workspace_models import (
@@ -15,13 +14,13 @@ from app.db.workspace_models import (
     Workspace,
     WorkspaceCandidate,
 )
+from app.price_research.issued_report_cases import IssuedReportCases
 from app.services.candidate_decision_service import CandidateDecisionService
 from app.workspace_core import (
     AuthorizationDenied,
     CandidateDecisionCases,
     ConversationCases,
     ExecutionContext,
-    FrozenReportCases,
     PermitAllAuthorizationPolicy,
     ReferentialRevisionService,
     ResearchCohortCases,
@@ -68,6 +67,22 @@ def _candidate(db, workspace_id: str, candidate_id: int) -> WorkspaceCandidate:
     return candidate
 
 
+@pytest.fixture(autouse=True)
+def isolate_issued_pdf_storage(monkeypatch, tmp_path):
+    monkeypatch.setattr(
+        "app.services.issued_report_service.default_issued_report_storage_dir",
+        lambda workspace_id: tmp_path / workspace_id,
+    )
+
+
+def _issue_pdf(reports, db, context, workspace):
+    return reports.record_pdf(
+        db, context, workspace.id, b"%PDF-1.7\nissued report", filename="pesquisa.pdf",
+        media_type="application/pdf", query={},
+        report_context={"referential_revision": workspace.active_referential_revision},
+    )
+
+
 def _cases():
     decisions = CandidateDecisionService()
     service = WorkspaceCoreService(decision_service=decisions)
@@ -79,7 +94,7 @@ def _cases():
         CandidateDecisionCases(decisions, policy, referentials),
         ConversationCases(service, policy, AllowConversationDeletionRetention()),
         ResearchCohortCases(decisions, policy),
-        FrozenReportCases(decisions, policy, referentials),
+        IssuedReportCases(policy),
         referentials,
     )
 
@@ -103,13 +118,7 @@ def test_capability_switch_keeps_revision_and_price_outputs_separate(db_session)
         "rev-1",
         client_actor="gustavo",
     )
-    frozen = reports.freeze(
-        db_session,
-        http,
-        workspace.id,
-        [101],
-        referential_revision="rev-1",
-    )
+    report = _issue_pdf(reports, db_session, http, workspace)
 
     workspaces.switch_capability(
         db_session, http, workspace.id, "benchmarking"
@@ -118,7 +127,7 @@ def test_capability_switch_keeps_revision_and_price_outputs_separate(db_session)
     assert db_session.get(Workspace, workspace.id).active_referential_revision == "rev-1"
     assert len(referentials.list_revisions(db_session, workspace.id)) == 1
     assert decisions.get(db_session, http, workspace.id, 101)["state"]["user_disposition"] == "prioritized"
-    assert reports.get(db_session, http, workspace.id, frozen["report_id"])["referential_revision"] == "rev-1"
+    assert reports.list_history(db_session, http, workspace.id) == [report]
 
     workspaces.switch_capability(
         db_session, http, workspace.id, "pesquisa_precos"
@@ -144,13 +153,7 @@ def test_material_criteria_change_requires_confirmation_before_successor_and_sta
         "Análise concluída",
         "rev-1",
     )
-    old_report = reports.freeze(
-        db_session,
-        http,
-        workspace.id,
-        [201],
-        referential_revision="rev-1",
-    )
+    old_report = _issue_pdf(reports, db_session, http, workspace)
 
     workspaces.update_criteria(
         db_session,
@@ -172,7 +175,7 @@ def test_material_criteria_change_requires_confirmation_before_successor_and_sta
     assert json.loads(revisions[1].criterios_json) == {"objeto": "servidores com GPU"}
     assert db_session.get(Workspace, workspace.id).active_referential_revision == "rev-2"
     assert decisions.get(db_session, http, workspace.id, 201)["state"]["analysis_lifecycle"] == "stale"
-    assert reports.get(db_session, http, workspace.id, old_report["report_id"])["referential_revision"] == "rev-1"
+    assert reports.list_history(db_session, http, workspace.id) == [old_report]
 
 
 def test_successor_confirmation_requires_a_changed_referential_snapshot(db_session):
@@ -295,15 +298,9 @@ def test_cross_workspace_children_are_rejected_by_scoped_cases(db_session):
             db_session, first_context, first.id, cohort["id"], 401
         )
 
-    frozen = reports.freeze(
-        db_session,
-        second_context,
-        second.id,
-        [401],
-        referential_revision="rev-1",
-    )
-    with pytest.raises(ValueError, match="não pertence"):
-        reports.get(db_session, first_context, first.id, frozen["report_id"])
+    report = _issue_pdf(reports, db_session, second_context, second)
+    with pytest.raises(ValueError, match="PDF emitido não encontrado"):
+        reports.download(db_session, first_context, first.id, report["id"])
 
 
 def test_conversation_deletion_preserves_workspace_referential_and_research_output(db_session):
@@ -314,13 +311,7 @@ def test_conversation_deletion_preserves_workspace_referential_and_research_outp
     referentials.confirm_revision(
         db_session, workspace.id, "rev-1", actor=context.audit_actor()
     )
-    frozen = reports.freeze(
-        db_session,
-        context,
-        workspace.id,
-        [501],
-        referential_revision="rev-1",
-    )
+    report = _issue_pdf(reports, db_session, context, workspace)
     default = conversations.list(db_session, context, workspace.id)[0]
     other = conversations.create(db_session, context, workspace.id, "Outra")
 
@@ -329,7 +320,7 @@ def test_conversation_deletion_preserves_workspace_referential_and_research_outp
     assert result["deleted_conversation_id"] == other.id
     assert default.id != other.id
     assert db_session.query(ResearchReferentialRevision).filter_by(workspace_id=workspace.id).count() == 1
-    assert db_session.query(FrozenReport).filter_by(id=frozen["report_id"]).count() == 1
+    assert reports.list_history(db_session, context, workspace.id) == [report]
 
 
 class _DenyAllPolicy:

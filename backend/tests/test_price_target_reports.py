@@ -26,7 +26,7 @@ from app.workspace_core import AuthorizationDenied, PermitAllAuthorizationPolicy
 
 
 @pytest.fixture
-def report_case():
+def report_case(qualitative_assessment):
     engine = create_engine(
         "sqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool,
     )
@@ -53,7 +53,7 @@ def report_case():
         referentials.confirm_revision(db, workspace.id, "rev-1", actor="test")
         evidence = PriceEvidenceService()
 
-        def add_price(target, value, *, source=None, basis="homologated"):
+        def add_price(target, value, *, source=None, basis="homologated", use="principal"):
             observation = evidence.create_observation(
                 db, workspace.id, candidate.id, source_identity=source or f"fonte-{target}",
                 item_key=f"source-item-{target}", description=f"Preço {target}",
@@ -62,12 +62,12 @@ def report_case():
                 unit_price=value, total_price=value * 2, price_basis=basis,
                 evidence_quote=f"Preço unitário {value}", verification_state="verified",
             )
-            assessment = evidence.assess_comparability(
-                db, workspace.id, observation.id, referential_revision="rev-1", score=95,
-                rationale="Objeto e unidade conferidos com o alvo confirmado",
-                reference_target_key=f"rev-1:item:{target}" if target else None,
-                price_basis_relation="same_basis",
-            )
+            assessment = None
+            if target:
+                assessment = qualitative_assessment(
+                    evidence, db, workspace.id, observation.id, "rev-1",
+                    f"rev-1:item:{target}", use=use,
+                )
             return observation, assessment
 
         first = add_price(1, 3200)
@@ -164,6 +164,15 @@ def test_research_read_http_exposes_confirmed_targets_and_scoped_collection(repo
                                          (3, "minimum_with_limitation"), (4, "minimum_with_limitation"), (5, "target_met")])
 def test_deterministic_narrative_preserves_sample_and_collection_outcome(report_case, count, result):
     case = report_case
+    if not count:
+        # Supersede the assessment without modifying immutable history.
+        evaluation = case.evidence.assessment_payload(case.first[1])["qualitative"]
+        case.evidence.assess_qualitative(
+            case.db, case.workspace.id, case.first[0].id,
+            referential_revision="rev-1", reference_target_key="rev-1:item:1",
+            evaluation={**evaluation, "uso": "fora", "justificativa_uso": "Fora da seleção."},
+            supersedes=case.first[1].id,
+        )
     for index in range(1, count):
         case.add_price(1, 3200, source=f"elevador-{index}")
     response = case.client.post(f"/api/workspace/{case.workspace.id}/relatorio/preview", json={
@@ -172,10 +181,10 @@ def test_deterministic_narrative_preserves_sample_and_collection_outcome(report_
     assert response.status_code == 200, response.text
     data = response.json()
     assert data["estatisticas"]["quantidade_amostras"] == count
-    assert len(data["itens_tabela"]) == count
+    assert len(data["itens_tabela"]) == max(count, 1)
     assert data["research_result"] == result
     assert data["research_quantity"] == 30
-    assert data["estimated_total"] == (96000 if count else 0)
+    assert data["estimated_total"] == (96000 if count else None)
     assert "aprov" not in data["parecer_tecnico_auditavel"].lower()
     assert "garant" not in data["parecer_tecnico_auditavel"].lower()
     assert "exequib" not in data["parecer_tecnico_auditavel"].lower()
@@ -200,7 +209,8 @@ def test_explicit_target_uses_real_estimated_route_receipt_not_caller_policy_fla
     before = case.reports.compilar_dados_candidatos(
         case.db, case.workspace.id, reference_target_key="rev-1:item:1",
     )["price_evidence"]
-    assert before["primary_values"] == [3200]
+    assert before["primary_values"] == []
+    assert before["primary_blockers"][0]["reason"] == "estimated_before_explicit_supplementation"
     assert before["collection"]["estimated_supplement_authorized"] is False
     PriceSearchState.record(case.db, case.workspace.id, "rev-1", "rev-1:item:1", query="elevadores", actor="test", result={
         "status": "estimated_search", "searches": [{"query": "elevadores", "basis": "estimated"}],
@@ -230,31 +240,6 @@ def test_http_rejects_unconfirmed_or_nonparticipating_targets(report_case, key, 
         "reference_target_key": key, "format": "json",
     })
     assert response.status_code == 404
-
-
-@pytest.mark.parametrize("scoped", [False, True])
-def test_frozen_reports_preserve_population_and_quantity_without_recalculation(report_case, scoped):
-    case = report_case
-    key = "rev-1:item:1" if scoped else None
-    frozen = case.evidence.freeze_sample(
-        case.db, case.workspace.id, [case.first[1].id], referential_revision="rev-1",
-        reference_target_key=key, research_quantity=30,
-    )
-    case.add_price(1, 6400, source="new-source")
-    report = case.reports.compilar_dados_candidatos(
-        case.db, case.workspace.id, frozen_report_id=frozen.id, reference_target_key=key,
-        research_quantity=999,
-    )
-    assert report["price_evidence"]["primary_values"] == [3200]
-    assert report["price_evidence"]["research_quantity"] == 30
-    assert report["price_evidence"]["estimated_total"] == 96000
-    assert len(report["itens_tabela"]) == 1
-    assert report["frozen_price_report"]["sample_hash"] == frozen.sample_hash
-    with pytest.raises(ValueError, match="congelada"):
-        case.reports.compilar_dados_candidatos(
-            case.db, case.workspace.id, frozen_report_id=frozen.id,
-            reference_target_key="rev-1:item:2",
-        )
 
 
 @pytest.mark.parametrize("path", ["targets", "research-state"])

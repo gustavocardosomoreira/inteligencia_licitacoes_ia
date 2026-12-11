@@ -16,7 +16,6 @@ from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, Tabl
 
 from app.db.workspace_models import Workspace, WorkspaceCandidate
 from app.db.candidate_decision_models import CandidateDecisionState
-from app.db.price_evidence_models import FrozenPriceObservation
 from app.services.candidate_decision_service import CandidateDecisionService
 from app.services.price_evidence_service import (
     PRICE_METHODOLOGICAL_GROUP_LABELS,
@@ -38,8 +37,6 @@ class ReportService:
         self,
         db: Session,
         workspace_id: str,
-        candidate_ids: Optional[List[int]] = None,
-        frozen_report_id: Optional[str] = None,
         referential_revision: Optional[str] = None,
         estimated_supplement_authorized: bool = False,
         objective: str = "neutral",
@@ -48,81 +45,32 @@ class ReportService:
         evidence_metric: Optional[str] = None,
         research_quantity: Optional[float] = None,
         reference_target_key: Optional[str] = None,
+        report_observation_ids: Optional[List[str]] = None,
     ) -> Dict[str, Any]:
         """
         Busca os candidatos do workspace e compila itens e citações/evidências.
         """
-        frozen_price_report = None
-        if frozen_report_id:
-            frozen_price_rows = (
-                db.query(FrozenPriceObservation)
-                .filter_by(report_id=frozen_report_id)
-                .first()
+        query = db.query(WorkspaceCandidate).filter(
+            WorkspaceCandidate.workspace_id == workspace_id
+        )
+        all_candidates = query.all()
+        states = {
+            state.candidate_id: state
+            for state in db.query(CandidateDecisionState)
+            .filter_by(workspace_id=workspace_id)
+            .all()
+        }
+        candidatos = []
+        for candidate in all_candidates:
+            state = states.get(candidate.id)
+            disposition = self.decision_service.effective_user_disposition(
+                candidate, state
             )
-            if frozen_price_rows is None:
-                raise ValueError("Relatório congelado de preços não encontrado")
-            frozen_price_report = self.price_evidence_service.get_frozen_sample(
-                db, workspace_id, frozen_report_id
-            )
-            if (
-                reference_target_key is not None
-                and frozen_price_report.get("reference_target_key") != reference_target_key
-            ):
-                raise ValueError("reference_target_key não corresponde à amostra congelada")
-            referential_revision = (
-                referential_revision or frozen_price_report["referential_revision"]
-            )
-
-        query = db.query(WorkspaceCandidate).filter(WorkspaceCandidate.workspace_id == workspace_id)
-        if candidate_ids:
-            query = query.filter(WorkspaceCandidate.id.in_(candidate_ids))
-            candidatos = query.all()
-        else:
-            all_candidates = query.all()
-            states = {
-                state.candidate_id: state
-                for state in db.query(CandidateDecisionState)
-                .filter_by(workspace_id=workspace_id)
-                .all()
-            }
-            candidatos = []
-            for candidate in all_candidates:
-                state = states.get(candidate.id)
-                disposition = self.decision_service.effective_user_disposition(
-                    candidate, state
-                )
-                if disposition != "excluded":
-                    candidatos.append(candidate)
+            if disposition != "excluded":
+                candidatos.append(candidate)
         # A revisioned Price Evidence projection is the only source for the
         # price report. Candidate records contribute descriptive metadata only.
         revision = referential_revision or self.price_evidence_service.latest_referential_revision(db, workspace_id)
-        observations = self.price_evidence_service.list_observations(db, workspace_id)
-        if frozen_price_report is None:
-            allowed_candidates = (
-                set(candidate_ids)
-                if candidate_ids is not None
-                else {candidate.id for candidate in candidatos}
-            )
-            observations = [row for row in observations if row.candidate_id in allowed_candidates]
-
-        if frozen_price_report is not None:
-            evidence_projection = frozen_price_report.get("projection")
-            if not evidence_projection:
-                raise ValueError(
-                    "Relatório congelado sem projeção estatística completa não é suportado"
-                )
-            frozen_key = frozen_price_report.get("reference_target_key")
-            if frozen_key is not None:
-                target = ReferentialRevisionService(self.decision_service).require_target(
-                    db, workspace_id, frozen_price_report["referential_revision"], frozen_key
-                )
-                evidence_projection = {**evidence_projection, "reference_target": target}
-            return self._compile_price_evidence_report(
-                candidatos,
-                evidence_projection,
-                frozen_price_report=frozen_price_report,
-            )
-
         if not revision:
             raise ValueError("Relatório de preços exige uma revisão referencial ativa")
         if reference_target_key is None:
@@ -150,9 +98,10 @@ class ReportService:
             objective_threshold=objective_threshold,
             objective_referential_revision=objective_referential_revision,
             metric=evidence_metric,
-            candidate_ids=allowed_candidates,
             research_quantity=research_quantity,
             reference_target_key=reference_target_key,
+            qualitative=True,
+            report_observation_ids=report_observation_ids,
         )
         evidence_projection["reference_target"] = target
         if evidence_projection.get("qualitative"):
@@ -175,8 +124,6 @@ class ReportService:
         self,
         candidatos: List[Any],
         projection: Dict[str, Any],
-        *,
-        frozen_price_report: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """Adapt ledger rows to the existing report/export contract.
 
@@ -214,6 +161,7 @@ class ReportService:
                 "title": getattr(candidate, "title", None) or observation.get("description"),
                 "numero_item_original": observation.get("item_key"),
                 "descricao_item": observation.get("description"),
+                "observacoes_preco": observation.get("notes"),
                 "orgao_nome": getattr(candidate, "orgao_nome", None) or "Órgão Não Informado",
                 "uf": getattr(candidate, "uf", None) or "BR",
                 "data_publicacao": getattr(candidate, "data_publicacao", None) or "",
@@ -236,7 +184,6 @@ class ReportService:
                 "verification_state": observation.get("verification_state"),
                 "evidence_status": assessment.get("comparability_status", "unassessed"),
                 "report_visibility": assessment.get("report_visibility", "hidden"),
-                "comparability_score": assessment.get("score"),
                 "qualitative_comparability": assessment.get("qualitative"),
                 "mismatches": assessment.get("mismatches", []),
                 "price_basis_relation": assessment.get("price_basis_relation", "same_basis"),
@@ -285,10 +232,10 @@ class ReportService:
                     "source_reference": observation.get("source_reference"),
                     "source_url": observation.get("source_url"),
                     "trecho_citacao": observation.get("evidence_quote"),
+                    "observacoes_preco": observation.get("notes"),
                     "evidence_page": observation.get("evidence_page"),
                     "evidence_locator": observation.get("evidence_locator"),
                     "justificativa_compatibilidade": assessment.get("rationale"),
-                    "similaridade_pct": assessment.get("score"),
                     "evidence_status": assessment.get("comparability_status", "unassessed"),
                     "price_basis": observation.get("price_basis"),
                     "price_origin": observation.get("price_origin"),
@@ -310,7 +257,6 @@ class ReportService:
             "candidatos": candidatos,
             "itens_tabela": itens_tabela,
             "evidencias_citacoes": evidencias,
-            "frozen_price_report": frozen_price_report,
             "price_evidence": projection,
         }
 
@@ -347,10 +293,8 @@ class ReportService:
         self,
         db: Session,
         workspace_id: str,
-        candidate_ids: Optional[List[int]] = None,
         metrica_ref: str = "mediana",
         observacoes_usuario: Optional[str] = None,
-        frozen_report_id: Optional[str] = None,
         referential_revision: Optional[str] = None,
         estimated_supplement_authorized: bool = False,
         objective: str = "neutral",
@@ -358,6 +302,7 @@ class ReportService:
         objective_referential_revision: Optional[str] = None,
         research_quantity: Optional[float] = None,
         reference_target_key: Optional[str] = None,
+        report_observation_ids: Optional[List[str]] = None,
     ) -> Dict[str, Any]:
         """
         Compila os dados e gera a síntese técnica determinística.
@@ -370,8 +315,6 @@ class ReportService:
         dados_compilados = self.compilar_dados_candidatos(
             db,
             workspace_id,
-            candidate_ids,
-            frozen_report_id=frozen_report_id,
             referential_revision=referential_revision,
             estimated_supplement_authorized=estimated_supplement_authorized,
             objective=objective,
@@ -381,6 +324,7 @@ class ReportService:
             # neutral workflow preserves the caller's explicit mean/median
             # selection.
             evidence_metric=metrica_ref if objective == "neutral" else None,
+            report_observation_ids=report_observation_ids,
             research_quantity=research_quantity,
             reference_target_key=reference_target_key,
         )
@@ -408,6 +352,11 @@ class ReportService:
         factual = self._factual_narrative(
             descricao_necessidade, estatisticas, price_projection.get("limitation")
         )
+
+        if report_observation_ids is not None:
+            selection_note = "A amostra deste relatório foi selecionada manualmente entre as observações principais registradas; as avaliações do Maestro permanecem vigentes."
+            factual["parecer_tecnico_auditavel"] += " " + selection_note
+            factual["boas_praticas_alertas"].append(selection_note)
 
         relatorio_payload = {
             "workspace_id": workspace_id,
@@ -447,15 +396,6 @@ class ReportService:
                 "sensitivity_analysis", {}
             ),
         }
-        if dados_compilados.get("frozen_price_report"):
-            frozen = dados_compilados["frozen_price_report"]
-            relatorio_payload["frozen_price_report"] = {
-                "report_id": frozen["report_id"],
-                "sample_hash": frozen["sample_hash"],
-                "referential_revision": frozen["referential_revision"],
-                "entries": frozen["entries"],
-            }
-
         return relatorio_payload
 
     def gerar_planilha_excel(self, relatorio_data: Dict[str, Any]) -> io.BytesIO:
@@ -612,8 +552,8 @@ class ReportService:
         headers_aba2 = [
             "Nº PNCP / Ata", "Órgão / Ente", "UF", "Nº item original",
             "Descrição", "Unidade coletada", "Unidade comparável", "Quantidade",
-            "Preço coletado", "Preço comparável", "Comparabilidade (%)",
-            "Grupo Metodológico", "Fórmula / Razão", "Admissão Estatística",
+            "Preço coletado", "Preço comparável", "Comparabilidade",
+            "Grupo Metodológico", "Fórmula / Razão", "Uso na amostra",
             "Data Publicação", "Tipo", "Documento / Fonte"
         ]
 
@@ -653,18 +593,10 @@ class ReportService:
             c_comparable.number_format = 'R$ #,##0.00'
             c_comparable.alignment = align_right
             
-            comparability_score = item.get("comparability_score")
-            c_score = ws2.cell(
-                row=row,
-                column=11,
-                value=(
-                    float(comparability_score)
-                    if comparability_score is not None
-                    else (item.get("qualitative_comparability") or {}).get("grau")
-                ),
-            )
-            c_score.number_format = '0.0"%"'
-            c_score.alignment = align_center
+            ws2.cell(
+                row=row, column=11,
+                value=(item.get("qualitative_comparability") or {}).get("grau"),
+            ).alignment = align_center
             group_key = item.get("methodological_group")
             ws2.cell(
                 row=row,
@@ -683,7 +615,7 @@ class ReportService:
                 ws2.cell(
                     row=row,
                     column=14,
-                    value=transformation.get("statistical_admission_state"),
+                    value=("incluído" if item.get("primary_sample") else "fora da amostra primária"),
                 ).alignment = align_center
             else:
                 ws2.cell(
@@ -787,6 +719,8 @@ class ReportService:
             note_parts = [reference]
             if ev.get("trecho_citacao"):
                 note_parts.append(str(ev.get("trecho_citacao")))
+            if ev.get("observacoes_preco"):
+                note_parts.append(f"Observações do preço: {ev['observacoes_preco']}")
             if ev.get("transformation_formula"):
                 note_parts.append(
                     f"* {ev.get('transformation_formula')} — "
@@ -916,15 +850,19 @@ class ReportService:
         stats = relatorio_data.get("estatisticas", {})
         ref_metrica = stats.get("metrica_referencia", "mediana").upper()
 
+        def format_stat(key: str) -> str:
+            value = stats.get(key)
+            return f"R$ {value:,.2f}" if value is not None else "N/I"
+
         stats_data = [
             [Paragraph("Métrica Estatística", table_header_style), Paragraph("Valor Apurado (R$)", table_header_style)],
             [Paragraph("Amostras Válidas Analisadas", table_cell_style), Paragraph(str(stats.get("quantidade_amostras", 0)), table_cell_style)],
-            [Paragraph("Média Aritmética", table_cell_style), Paragraph(f"R$ {stats.get('media', 0):,.2f}", table_cell_style)],
-            [Paragraph("Mediana (P50)", table_cell_style), Paragraph(f"R$ {stats.get('mediana', 0):,.2f}", table_cell_style)],
-            [Paragraph("Percentil 25 (P25)", table_cell_style), Paragraph(f"R$ {stats.get('percentil_25', 0):,.2f}", table_cell_style)],
-            [Paragraph("Percentil 75 (P75)", table_cell_style), Paragraph(f"R$ {stats.get('percentil_75', 0):,.2f}", table_cell_style)],
-            [Paragraph("Desvio Padrão", table_cell_style), Paragraph(f"R$ {stats.get('desvio_padrao', 0):,.2f}", table_cell_style)],
-            [Paragraph(f"<b>PREÇO DE REFERÊNCIA ({ref_metrica})</b>", table_cell_style), Paragraph(f"<b>R$ {stats.get('referencia_recomendada', 0):,.2f}</b>", table_cell_style)]
+            [Paragraph("Média Aritmética", table_cell_style), Paragraph(format_stat("media"), table_cell_style)],
+            [Paragraph("Mediana (P50)", table_cell_style), Paragraph(format_stat("mediana"), table_cell_style)],
+            [Paragraph("Percentil 25 (P25)", table_cell_style), Paragraph(format_stat("percentil_25"), table_cell_style)],
+            [Paragraph("Percentil 75 (P75)", table_cell_style), Paragraph(format_stat("percentil_75"), table_cell_style)],
+            [Paragraph("Desvio Padrão", table_cell_style), Paragraph(format_stat("desvio_padrao"), table_cell_style)],
+            [Paragraph(f"<b>PREÇO DE REFERÊNCIA ({ref_metrica})</b>", table_cell_style), Paragraph(f"<b>{format_stat('referencia_recomendada')}</b>", table_cell_style)]
         ]
         if relatorio_data.get("research_quantity") is not None:
             stats_data.append([
@@ -983,7 +921,7 @@ class ReportService:
                     Paragraph("Preço coletado", table_header_style),
                     Paragraph("Unid. comparável", table_header_style),
                     Paragraph("Preço comparável", table_header_style),
-                    Paragraph("Comp.", table_header_style),
+                    Paragraph("Comp. / amostra", table_header_style),
                     Paragraph("Fórmula / razão", table_header_style),
                 ]]
                 for item in group_items:
@@ -1003,8 +941,7 @@ class ReportService:
                             else "N/I"
                         )
                     )
-                    score = item.get("comparability_score")
-                    score_fmt = f"{float(score):.1f}%" if score is not None else (item.get("qualitative_comparability") or {}).get("grau", "N/I")
+                    score_fmt = (item.get("qualitative_comparability") or {}).get("grau", "N/I")
                     formula_reason = " — ".join(
                         part
                         for part in (
@@ -1029,7 +966,7 @@ class ReportService:
                         Paragraph(collected_fmt, table_cell_style),
                         Paragraph(str(item.get("unidade_comparavel") or "N/I"), table_cell_style),
                         Paragraph(comparable_fmt, table_cell_style),
-                        Paragraph(score_fmt, table_cell_style),
+                        Paragraph(escape(str(score_fmt)) + "<br/>" + ("Incluída" if item.get("primary_sample") else "Fora"), table_cell_style),
                         Paragraph(formula_reason, table_cell_style),
                     ])
 
@@ -1051,7 +988,7 @@ class ReportService:
                 Paragraph("Preço coletado", table_header_style),
                 Paragraph("Unid. comparável", table_header_style),
                 Paragraph("Preço comparável", table_header_style),
-                Paragraph("Comparabilidade", table_header_style),
+                Paragraph("Comparabilidade / amostra", table_header_style),
             ]
             comp_rows = [comp_headers]
             for item in report_items:
@@ -1059,8 +996,7 @@ class ReportService:
                 comparable = item.get("preco_comparavel")
                 collected_fmt = f"R$ {collected:,.2f}" if collected is not None else "N/I"
                 comparable_fmt = f"R$ {comparable:,.2f}" if comparable is not None else "N/I"
-                score = item.get("comparability_score")
-                score_fmt = f"{float(score):.1f}%" if score is not None else (item.get("qualitative_comparability") or {}).get("grau", "N/I")
+                score_fmt = (item.get("qualitative_comparability") or {}).get("grau", "N/I")
                 contract_text = "\n".join(
                     part
                     for part in (
@@ -1077,7 +1013,7 @@ class ReportService:
                     Paragraph(collected_fmt, table_cell_style),
                     Paragraph(str(item.get("unidade_comparavel") or "N/I"), table_cell_style),
                     Paragraph(comparable_fmt, table_cell_style),
-                    Paragraph(score_fmt, table_cell_style),
+                    Paragraph(escape(str(score_fmt)) + "<br/>" + ("Incluída" if item.get("primary_sample") else "Fora"), table_cell_style),
                 ])
             t_comp = Table(comp_rows, colWidths=[85, 40, 110, 60, 70, 65, 75, 55])
             t_comp.setStyle(TableStyle([

@@ -12,7 +12,6 @@ from sqlalchemy.pool import StaticPool
 
 from app.db.models import Base
 from app.db.workspace_models import EntryConfirmationReceipt, ResearchReferentialRevision, Workspace, WorkspaceCandidate
-from app.domain.tools import create_scoped_domain_tools
 from app.entry_preparation import EntryPreparationStore
 from app.entry_preparation.confirmation import EntryConfirmationService
 from app.services.candidate_decision_service import CandidateDecisionService
@@ -58,21 +57,24 @@ def confirmed(tmp_path, monkeypatch):
     engine.dispose()
 
 
-def tools_for(scope, **kwargs):
-    return {tool.__name__: tool for tool in create_scoped_domain_tools(
-        scope.sessions, scope.workspace_id, referential_revision="rev-1", **kwargs)}
+def list_sources(scope, *, workspace_id=None, revision="rev-1"):
+    workspace_id = workspace_id or scope.workspace_id
+    cases = ReferentialSourceCases(PermitAllAuthorizationPolicy())
+    with scope.sessions() as db:
+        return cases.list_sources(db, ExecutionContext.http(workspace_id), workspace_id, revision)
 
 
-def test_real_tools_read_originals_after_preparation_is_discarded(confirmed):
+def read_source(scope, source_id, *, workspace_id=None, revision="rev-1"):
+    workspace_id = workspace_id or scope.workspace_id
+    cases = ReferentialSourceCases(PermitAllAuthorizationPolicy())
+    with scope.sessions() as db:
+        return cases.read_source(db, ExecutionContext.http(workspace_id), workspace_id, source_id, revision)
+
+
+def test_referential_cases_read_originals_after_preparation_is_discarded(confirmed):
     confirmed.store.close()
-    tools = tools_for(confirmed)
-
-    # A deterministic inference adapter selects actual runtime tools; no fake reader.
-    def inference_step():
-        index = tools["listar_fontes_referenciais"]()
-        return index, [tools["ler_fonte_referencial"](source["source_id"]) for source in index["sources"]]
-
-    index, reads = inference_step()
+    index = list_sources(confirmed)
+    reads = [read_source(confirmed, source["source_id"]) for source in index["sources"]]
     assert len(reads) == 2
     assert index["referential_revision"] == "rev-1"
     assert all("relative_path" not in source for source in index["sources"])
@@ -94,16 +96,17 @@ def test_real_tools_read_originals_after_preparation_is_discarded(confirmed):
 
 
 def test_wrong_workspace_source_and_revision_are_not_resolved(confirmed):
-    tools = tools_for(confirmed)
-    assert tools["ler_fonte_referencial"]("../other/source")["code"] == "source_not_found"
+    with pytest.raises(ReferentialSourceError) as missing:
+        read_source(confirmed, "../other/source")
+    assert missing.value.code == "source_not_found"
     with confirmed.sessions() as db:
         db.add(Workspace(id="other-workspace", descricao_necessidade="Other", criterios_json="{}"))
         db.commit()
-    other_tools = {tool.__name__: tool for tool in create_scoped_domain_tools(confirmed.sessions, "other-workspace")}
-    assert other_tools["ler_fonte_referencial"](confirmed.source_id)["status"] == "erro"
-    wrong_revision_tools = {tool.__name__: tool for tool in create_scoped_domain_tools(
-        confirmed.sessions, confirmed.workspace_id, referential_revision="revision-from-another-workspace")}
-    assert wrong_revision_tools["ler_fonte_referencial"](confirmed.source_id)["code"] == "referential_revision_not_found"
+    with pytest.raises(ReferentialSourceError):
+        read_source(confirmed, confirmed.source_id, workspace_id="other-workspace", revision=None)
+    with pytest.raises(ReferentialSourceError) as wrong_revision:
+        read_source(confirmed, confirmed.source_id, revision="revision-from-another-workspace")
+    assert wrong_revision.value.code == "referential_revision_not_found"
 
 
 @pytest.mark.parametrize("mutation,code", [
@@ -136,10 +139,13 @@ def test_manifest_integrity_and_filesystem_failures_are_explicit(confirmed, muta
                 "other_folder": "another-workspace/TR.pdf", "absolute": str(path.resolve())}[mutation]
         receipt.source_manifest_json = json.dumps(manifest)
         db.commit()
-    result = tools_for(confirmed)["ler_fonte_referencial"](confirmed.source_id)
-    assert result["status"] == "erro"
-    assert result["code"] == code
-    assert "texto" not in result
+    if mutation == "missing":
+        with pytest.raises(LookupError, match="Arquivo final da fonte não encontrado"):
+            read_source(confirmed, confirmed.source_id)
+    else:
+        with pytest.raises(ReferentialSourceError) as failure:
+            read_source(confirmed, confirmed.source_id)
+        assert failure.value.code == code
 
 
 def test_historical_revision_keeps_its_own_source_binding(confirmed):
@@ -152,11 +158,11 @@ def test_historical_revision_keeps_its_own_source_binding(confirmed):
             descricao_necessidade="Nova necessidade", criterios_json=json.dumps(criteria), confirmed_by="test"))
         db.query(Workspace).one().active_referential_revision = "rev-2"
         db.commit()
-    assert tools_for(confirmed)["ler_fonte_referencial"](confirmed.source_id)["referential_revision"] == "rev-1"
-    current_tools = {tool.__name__: tool for tool in create_scoped_domain_tools(
-        confirmed.sessions, confirmed.workspace_id, referential_revision="rev-2")}
-    assert current_tools["listar_fontes_referenciais"]()["sources"] == []
-    assert current_tools["ler_fonte_referencial"](confirmed.source_id)["code"] == "source_not_found"
+    assert read_source(confirmed, confirmed.source_id)["referential_revision"] == "rev-1"
+    assert list_sources(confirmed, revision="rev-2")["sources"] == []
+    with pytest.raises(ReferentialSourceError) as missing:
+        read_source(confirmed, confirmed.source_id, revision="rev-2")
+    assert missing.value.code == "source_not_found"
 
 
 def test_authorization_and_scope_are_checked_before_io():
@@ -185,7 +191,7 @@ def test_real_pdf_read_keeps_page_and_context_limits(confirmed):
         criteria["entry_reference"]["source_hashes"][entry["source_id"]] = entry["sha256"]
         revision.criterios_json = json.dumps(criteria)
         db.commit()
-    result = tools_for(confirmed)["ler_fonte_referencial"](confirmed.source_id)
+    result = read_source(confirmed, confirmed.source_id)
     assert result["status"] == "sucesso"
     coverage = result["cobertura"]
     assert coverage["completa"] is False

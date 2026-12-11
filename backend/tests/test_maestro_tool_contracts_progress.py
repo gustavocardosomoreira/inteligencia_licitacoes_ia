@@ -32,7 +32,7 @@ def workspace():
 
 def catalog(sessions, workspace_id="local"):
     tools = {tool.__name__: tool for tool in create_scoped_domain_tools(
-        sessions, workspace_id, contract_catalog=True)}
+        sessions, workspace_id)}
 
     def call(name, **args):
         result = tools[name](**args)
@@ -163,3 +163,41 @@ def test_findings_require_scoped_support_and_preserve_history(workspace):
     assert blocked["estado"] == "rejeitado"
     assert blocked["impedimentos"][0]["codigo"] == "capacidade_indisponivel"
     assert query(call, question)["dados"]["anotacao"] is None
+
+def test_price_deletion_appends_progress_revision_and_retains_receipt(workspace):
+    from app.investigation.progress_persistence import WorkspaceProgressReceipt
+    from app.services.price_evidence_service import PriceEvidenceService
+
+    sessions, refs = workspace
+    with sessions() as db:
+        observation = PriceObservation(
+            workspace_id="local", candidate_id=int(refs[0][11:]),
+            source_identity="source", item_key="1", description="Água mineral",
+            unit="unidade", unit_price=5, price_basis="homologated",
+            evidence_quote="Preço unitário de R$ 5,00.", verification_state="verified",
+        )
+        db.add(observation)
+        db.flush()
+        observation_id = observation.id
+        db.commit()
+    call = catalog(sessions)
+    scope = {"tipo": "pesquisa_precos"}
+    base = query(call, scope)["dados"]["base_progresso"]
+    finding = dict(substitui=None, texto="Preço unitário de R$ 5,00.",
+                   contratacoes=refs[:1], alvos=[], suporte=[],
+                   observacoes_preco=[observation_id], avaliacoes_preco=[], natureza="factual")
+    saved = register(call, scope, base, achados=[finding])
+    assert saved["estado"] == "sucesso"
+    old_base = saved["dados"]["base_progresso"]
+    with sessions() as db:
+        receipt_count = db.query(WorkspaceProgressReceipt).count()
+        PriceEvidenceService().delete_observation(
+            db, "local", observation_id, rationale="Fonte incorreta.",
+        )
+        assert db.query(WorkspaceProgressReceipt).count() == receipt_count
+        assert observation_id in db.query(WorkspaceProgressRevision).filter_by(id=old_base).one().state_json
+    current = query(call, scope, visao="achados")["dados"]
+    assert current["achados"] == []
+    assert current["base_progresso"] != old_base
+    assert register(call, scope, old_base, anotacao="Base antiga")["estado"] == "conflito"
+    assert register(call, scope, base, achados=[finding]) == saved

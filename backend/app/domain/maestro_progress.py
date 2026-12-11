@@ -18,7 +18,10 @@ from app.investigation import (
     InvestigationCases, InvestigationFinishRequest, InvestigationLifecycleStatus,
     InvestigationOrigin, InvestigationStartRequest,
 )
-from app.investigation.progress_persistence import WorkspaceProgressReceipt, WorkspaceProgressRevision
+from app.investigation.progress_persistence import (
+    WorkspaceProgressReceipt, WorkspaceProgressRevision,
+    append_progress_revision, lock_progress_workspace,
+)
 from app.procurement.document_sources import DocumentSourceError
 
 
@@ -79,10 +82,8 @@ class ProgressCases:
         )
 
     def _workspace(self, *, lock=False):
-        query = self.db.query(Workspace).filter_by(id=self.workspace_id)
-        if lock:
-            query = query.with_for_update()
-        row = query.one_or_none()
+        row = (lock_progress_workspace(self.db, self.workspace_id) if lock else
+               self.db.query(Workspace).filter_by(id=self.workspace_id).one_or_none())
         if row is None:
             raise ProgressError("workspace_indisponivel", "Espaço de trabalho indisponível.", [])
         return row
@@ -121,14 +122,10 @@ class ProgressCases:
         return row.id, row.sequence, json.loads(row.state_json)
 
     def _save_state(self, key, revision, sequence, state):
-        ref = "bas_" + uuid4().hex
-        self.db.add(WorkspaceProgressRevision(
-            id=ref, workspace_id=self.workspace_id, scope_key=key,
-            referential_revision=revision, sequence=sequence + 1,
-            state_json=_json(state), actor=self.context.audit_actor(),
-        ))
-        self.db.flush()
-        return ref
+        return append_progress_revision(
+            self.db, self.workspace_id, key, revision, sequence, state,
+            actor=self.context.audit_actor(),
+        )
 
     def _candidate_refs(self, references, allowed=None, field="contratacoes"):
         if allowed is not None and not set(references).issubset(allowed):
@@ -405,6 +402,7 @@ class ProgressCases:
         ).all()
         if {row.id for row in assessments} != set(finding["avaliacoes_preco"]) or any(
             row.referential_revision != revision or row.observation_id not in observation_refs
+            or not row.evidence_satisfied
             for row in assessments
         ):
             raise ProgressError("avaliacao_invalida", "Use avaliações da revisão e das observações citadas.", ["achados.avaliacoes_preco"])

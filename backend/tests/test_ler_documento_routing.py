@@ -1,642 +1,157 @@
-"""
-Tests for ler_documento routing across document source types (Issue #47).
+"""Regression coverage for PNCP document identities and routing (Issue #47)."""
 
-Seam under test: ler_documento() in create_domain_tools —
-specifically, source-type inference from enrichment cache columns
-(arquivos_json, atas_json, contratos_json) and correct delegation
-to pncp_client.baixar_arquivo(source_type=...).
-"""
+from unittest.mock import Mock
 
-import hashlib
-import json
 import pytest
-from types import SimpleNamespace
-from unittest.mock import patch, MagicMock
-from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker
 
-from app.db.models import Base
-from app.db.workspace_models import Workspace, WorkspaceCandidate
-from app.domain.tools import create_domain_tools
+from app.procurement.documents import PNCPDocumentTransport
+from app.procurement.files import ProcurementFileService
 
 
-ATA_NCP = "80881915000192-1-000010/2026"
-CONTRATO_NCP = "80881915000192-1-000020/2026"
-
-@pytest.fixture(autouse=True)
-def mock_pdf_extraction_and_llm():
-    with patch("app.services.pdf_extraction.extrair_de_arquivo") as mock_ext:
-        def fake_extraction(filepath, *args, **kwargs):
-            with open(filepath, "rb") as source_file:
-                source_hash = hashlib.sha256(source_file.read()).hexdigest()
-            return {
-                "texto": "A" * 100,
-                "paginas_processadas": 1,
-                "ocr_aplicado": False,
-                "metodo": "fake",
-                "source_hash": source_hash,
-            }
-
-        mock_ext.side_effect = fake_extraction
-        yield
-
-
-@pytest.fixture(autouse=True)
-def bridge_legacy_transport_assertions(monkeypatch, tmp_path):
-    """Keep Issue #47 assertions while production routes through Procurement."""
-    import app.domain.tools as domain_tools
-    import app.procurement.files as procurement_files
-
-    monkeypatch.setattr(domain_tools, "PNCPClient", MagicMock(), raising=False)
-
-    class _NoNetworkAcquisition:
-        def hydrate(self, *_args, **_kwargs):
-            return SimpleNamespace(resources={})
-
-    monkeypatch.setattr(
-        procurement_files,
-        "get_procurement_acquisition",
-        lambda: _NoNetworkAcquisition(),
-    )
-
-    class _DocumentService:
-        def materialize(self, _db, ref):
-            content = domain_tools.PNCPClient().baixar_arquivo(
-                ref.materialization_ncp,
-                ref.document_id,
-                source_type=ref.source.value,
-                url_direta=ref.url,
-            )
-            if not content:
-                return None
-            path = tmp_path / f"{ref.source.name}-{ref.document_id}.pdf"
-            path.write_bytes(content)
-            return str(path)
-
-    monkeypatch.setattr(domain_tools, "ProcurementDocumentService", _DocumentService)
-
+COMPRA = "80881915000192-1-000044/2026"
+ATA = "80881915000192-1-000010/2026"
+CONTRATO = "80881915000192-1-000020/2026"
 
 
 @pytest.fixture
-def db_session(tmp_path):
-    engine = create_engine("sqlite:///:memory:")
-    Base.metadata.create_all(bind=engine)
-    Session = sessionmaker(bind=engine)
-    session = Session()
+def discovered_files():
+    return [
+        {"id": "compra__101", "source": "compra", "source_type": "contratacao",
+         "pncp_document_id": 101, "titulo": "edital.pdf"},
+        {"id": "ata__101", "source": "ata", "source_type": "ata",
+         "pncp_document_id": 101, "source_entity_id": ATA, "titulo": "ata.pdf"},
+        {"id": "contrato__101", "source": "contrato", "source_type": "contrato",
+         "pncp_document_id": 101, "source_entity_id": CONTRATO,
+         "titulo": "contrato.pdf", "url": "https://example.test/contrato.pdf"},
+    ]
+
+
+@pytest.mark.parametrize("file_id, parent, source, url", [
+    ("compra__101", COMPRA, "contratacao", None),
+    ("ata__101", ATA, "ata", None),
+    ("contrato__101", CONTRATO, "contrato", "https://example.test/contrato.pdf"),
+    (101, COMPRA, "contratacao", None),
+    ("101", COMPRA, "contratacao", None),
+])
+def test_discovered_document_routes_to_its_own_pncp_entity(discovered_files, file_id, parent, source, url):
+    ref = ProcurementFileService.resolve_document_ref(COMPRA, discovered_files, file_id)
+    pncp = Mock()
+    pncp.baixar_arquivo.return_value = b"%PDF-1.4"
+    assert PNCPDocumentTransport(pncp).download(ref) == b"%PDF-1.4"
+    pncp.baixar_arquivo.assert_called_once_with(parent, 101, source_type=source, url_direta=url)
+
+
+@pytest.mark.parametrize("file_id", ["compra__999", 999, "999"])
+def test_historical_purchase_identity_can_still_be_resolved(file_id):
+    ref = ProcurementFileService.resolve_document_ref(COMPRA, [], file_id)
+    assert ref.materialization_ncp == COMPRA
+    assert ref.document_id == 999
+    assert ref.source_type == "contratacao"
+
+
+@pytest.mark.parametrize("file_id", ["ata__999", "contrato__999", "unknown__999"])
+def test_unknown_related_or_invalid_file_identity_is_rejected(file_id):
+    with pytest.raises(ValueError):
+        ProcurementFileService.resolve_document_ref(COMPRA, [], file_id)
+
+
+def test_equal_document_ids_across_sources_keep_distinct_identity(discovered_files):
+    refs = [ProcurementFileService.resolve_document_ref(COMPRA, discovered_files, item["id"])
+            for item in discovered_files]
+    assert len({ref.source_identity for ref in refs}) == 3
+
+
+def test_transport_preserves_download_failure(discovered_files):
+    ref = ProcurementFileService.resolve_document_ref(COMPRA, discovered_files, "ata__101")
+    pncp = Mock()
+    pncp.baixar_arquivo.side_effect = ConnectionError("PNCP timeout")
+    with pytest.raises(ConnectionError, match="PNCP timeout"):
+        PNCPDocumentTransport(pncp).download(ref)
+    pncp.baixar_arquivo.assert_called_once_with(ATA, 101, source_type="ata", url_direta=None)
+
+def test_public_document_reader_routes_each_discovered_source(monkeypatch, tmp_path):
+    import json
+
+    from reportlab.pdfgen import canvas
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    from app.db.models import Base
+    from app.db.workspace_models import Workspace, WorkspaceCandidate
+    from app.domain.tools import create_domain_tools
+    from app.procurement import HydrationResult, ResourceKind, ResourceRef, ResourceResult, ResourceState
+    from app.procurement.acquisition import get_procurement_acquisition
     from app.procurement.document_sources import DocumentSourceStore
+    from app.procurement.documents import ProcurementDocumentService
 
-    session.info["document_source_store"] = DocumentSourceStore(tmp_path)
-    yield session
-    session.close()
+    real_acquisition = get_procurement_acquisition()
 
+    class Acquisition:
+        def __getattr__(self, name):
+            return getattr(real_acquisition, name)
 
-# ── Helpers ──────────────────────────────────────────────────────────────
+        def hydrate(self, db, ncp, resources, **kwargs):
+            results = {}
+            for resource in resources:
+                ref = resource if isinstance(resource, ResourceRef) else ResourceRef(resource)
+                data = {"numeroControlePNCP": ncp} if ref.kind == ResourceKind.METADATA else []
+                results[ref.key] = ResourceResult(
+                    ref=ref, state=ResourceState.FRESH if data else ResourceState.EMPTY, data=data,
+                )
+            return HydrationResult(numero_controle_pncp=ncp, resources=results)
 
-def _make_candidate(db, ws_id, arquivos_json=None, atas_json=None, contratos_json=None):
-    """Insert a WorkspaceCandidate with optional cache columns."""
-    cand = WorkspaceCandidate(
-        workspace_id=ws_id,
-        numero_controle_pncp="80881915000192-1-000044/2026",
-        orgao_nome="Org Test",
-        arquivos_json=arquivos_json,
-        atas_json=atas_json,
-        contratos_json=contratos_json,
-    )
-    db.add(cand)
-    db.commit()
-    return cand
+    acquisition = Acquisition()
+    for module in ("app.candidate_dossier.cases", "app.procurement.files", "app.procurement.acquisition"):
+        monkeypatch.setattr(f"{module}.get_procurement_acquisition", lambda: acquisition)
 
+    paths = {}
+    for kind in ("contratacao", "ata", "contrato"):
+        path = tmp_path / f"{kind}.pdf"
+        writer = canvas.Canvas(str(path))
+        writer.drawString(30, 780, f"Documento da origem {kind}.")
+        writer.drawString(30, 760, "Termos de fornecimento e condições contratuais verificáveis.")
+        writer.showPage()
+        writer.save()
+        paths[kind] = path
 
-def _get_tools(db, ws_id):
-    return {t.__name__: t for t in create_domain_tools(
-        db=db, workspace_id=ws_id,
-        document_source_store=db.info["document_source_store"],
-    )}
+    calls = []
 
+    def materialize(self, db, ref, *, max_bytes):
+        calls.append((ref.materialization_ncp, ref.document_id, ref.source_type))
+        return str(paths[ref.source_type])
 
-# ── Source-type inference tests ──────────────────────────────────────────
-
-class TestLerDocumentoSourceRouting:
-    """Verify that ler_documento infers source_type from cache and passes
-    it to pncp_client.baixar_arquivo."""
-
-    def test_ata_file_routes_with_source_type_ata(self, db_session):
-        """File found in atas_json -> source_type='ata'."""
-        ws = Workspace(id="ws-1", descricao_necessidade="WS", criterios_json="{}")
-        ata_file = {"id": 101, "titulo": "ata_vigente.pdf", "source_entity_id": ATA_NCP}
-        db_session.add(ws)
-        db_session.commit()
-
-        cand = _make_candidate(
-            db_session, "ws-1",
-            atas_json=json.dumps([ata_file]),
+    monkeypatch.setattr(ProcurementDocumentService, "materialize_bounded", materialize)
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    sessions = sessionmaker(bind=engine, expire_on_commit=False)
+    with sessions() as db:
+        db.add(Workspace(id="routing", descricao_necessidade="Documentos", criterios_json="{}"))
+        candidate = WorkspaceCandidate(
+            workspace_id="routing", numero_controle_pncp=COMPRA,
+            arquivos_json=json.dumps([{"id": 101, "titulo": "edital.pdf"}]),
+            atas_json=json.dumps([{"id": 101, "titulo": "ata.pdf", "source_entity_id": ATA}]),
+            contratos_json=json.dumps([{"id": 101, "titulo": "contrato.pdf", "source_entity_id": CONTRATO}]),
         )
-
-        with patch("app.domain.tools.PNCPClient") as MockPNCP:
-            mock_client = MockPNCP.return_value
-            mock_client.baixar_arquivo.return_value = b"%PDF-1.4 fake" + b"A" * 100
-
-            tools = _get_tools(db_session, "ws-1")
-            result = tools["ler_documento"](
-                candidate_id=cand.id,
-                pergunta="Qual o prazo da ata?",
-                arquivo="ata__101",
-                estrategia="full_context",
-            )
-
-            mock_client.baixar_arquivo.assert_called_once_with(
-                ATA_NCP,
-                101,
-                source_type="ata", url_direta=None)
-            assert "resposta" in result
-            assert result["texto"] == "A" * 100
-
-    def test_contrato_file_routes_with_source_type_contrato(self, db_session):
-        """File found in contratos_json -> source_type='contrato'."""
-        ws = Workspace(id="ws-1", descricao_necessidade="WS", criterios_json="{}")
-        contrato_file = {"id": 202, "titulo": "contrato_001.pdf", "source_entity_id": CONTRATO_NCP}
-        db_session.add(ws)
-        db_session.commit()
-
-        cand = _make_candidate(
-            db_session, "ws-1",
-            contratos_json=json.dumps([contrato_file]),
-        )
-
-        with patch("app.domain.tools.PNCPClient") as MockPNCP:
-            mock_client = MockPNCP.return_value
-            mock_client.baixar_arquivo.return_value = b"%PDF-1.4 fake" + b"A" * 100
-
-            tools = _get_tools(db_session, "ws-1")
-            result = tools["ler_documento"](
-                candidate_id=cand.id,
-                pergunta="Qual o valor contratado?",
-                arquivo="contrato__202",
-                estrategia="full_context",
-            )
-
-            mock_client.baixar_arquivo.assert_called_once_with(
-                CONTRATO_NCP,
-                202,
-                source_type="contrato", url_direta=None)
-            assert "resposta" in result
-
-    def test_contratacao_file_routes_with_source_type_contratacao(self, db_session):
-        """File found in arquivos_json -> source_type='contratacao'."""
-        ws = Workspace(id="ws-1", descricao_necessidade="WS", criterios_json="{}")
-        edital_file = {"id": 303, "titulo": "edital_principal.pdf"}
-        db_session.add(ws)
-        db_session.commit()
-
-        cand = _make_candidate(
-            db_session, "ws-1",
-            arquivos_json=json.dumps([edital_file]),
-        )
-
-        with patch("app.domain.tools.PNCPClient") as MockPNCP:
-            mock_client = MockPNCP.return_value
-            mock_client.baixar_arquivo.return_value = b"%PDF-1.4 fake" + b"A" * 100
-
-            tools = _get_tools(db_session, "ws-1")
-            result = tools["ler_documento"](
-                candidate_id=cand.id,
-                pergunta="Qual o objeto da licitacao?",
-                arquivo="compra__303",
-                estrategia="full_context",
-            )
-
-            mock_client.baixar_arquivo.assert_called_once_with(
-                "80881915000192-1-000044/2026",
-                303,
-                source_type="contratacao", url_direta=None)
-            assert "resposta" in result
-
-
-# ── Cross-cache priority test ────────────────────────────────────────────
-
-class TestLerDocumentoCachePriority:
-    """When the same file_id appears in multiple caches, first-match wins
-    (arquivos > atas > contratos)."""
-
-    def test_first_cache_wins_when_id_ambiguous(self, db_session):
-        """Same ID in arquivos_json and atas_json -> arquivos wins."""
-        ws = Workspace(id="ws-1", descricao_necessidade="WS", criterios_json="{}")
-        file_arquivos = {"id": 999, "titulo": "shared.pdf"}
-        file_ata = {"id": 999, "titulo": "shared_ata.pdf", "source_entity_id": ATA_NCP}
-        db_session.add(ws)
-        db_session.commit()
-
-        cand = _make_candidate(
-            db_session, "ws-1",
-            arquivos_json=json.dumps([file_arquivos]),
-            atas_json=json.dumps([file_ata]),
-        )
-
-        with patch("app.domain.tools.PNCPClient") as MockPNCP:
-            mock_client = MockPNCP.return_value
-            mock_client.baixar_arquivo.return_value = b"%PDF-1.4 fake" + b"A" * 100
-
-            tools = _get_tools(db_session, "ws-1")
-            tools["ler_documento"](
-                candidate_id=cand.id,
-                pergunta="Teste",
-                arquivo="compra__999",
-                estrategia="full_context",
-            )
-
-            mock_client.baixar_arquivo.assert_called_once_with(
-                "80881915000192-1-000044/2026",
-                999,
-                source_type="contratacao", url_direta=None)
-
-
-# ── Error handling ──────────────────────────────────────────────────────
-
-class TestLerDocumentoErrors:
-
-    def test_file_id_not_found_in_any_cache(self, db_session):
-        """Valid composite ID but PNCP returns error -> error dict returned."""
-        ws = Workspace(id="ws-1", descricao_necessidade="WS", criterios_json="{}")
-        db_session.add(ws)
-        db_session.commit()
-
-        cand = _make_candidate(db_session, "ws-1")
-
-        with patch("app.domain.tools.PNCPClient") as MockPNCP:
-            mock_client = MockPNCP.return_value
-            mock_client.baixar_arquivo.side_effect = Exception("404 Not Found")
-
-            tools = _get_tools(db_session, "ws-1")
-            result = tools["ler_documento"](
-                candidate_id=cand.id,
-                pergunta="Pergunta qualquer",
-                arquivo="compra__9999",
-                estrategia="full_context",
-            )
-
-            assert "erro" in result
-            assert "9999" in result["erro"]
-
-    def test_candidate_not_found(self, db_session):
-        ws = Workspace(id="ws-1", descricao_necessidade="WS", criterios_json="{}")
-        db_session.add(ws)
-        db_session.commit()
-
-        with patch("app.domain.tools.PNCPClient") as MockPNCP:
-            mock_client = MockPNCP.return_value
-            mock_client.listar_arquivos_strict.return_value = [{"id": 10, "titulo": "fake.pdf"}]
-            mock_client.baixar_arquivo.return_value = b"%PDF-1.4 fake" + b"A" * 100
-            tools = _get_tools(db_session, "ws-1")
-            result = tools["ler_documento"](
-            candidate_id=999,
-            pergunta="Teste",
-        )
-
-        assert "erro" in result
-
-
-class TestLerDocumentoDownloadError:
-    """Verify that download failures propagate as error dicts."""
-
-    def test_download_error_returns_error_dict(self, db_session):
-        """PNCPClient.baixar_arquivo raises -> error dict returned."""
-        ws = Workspace(id="ws-1", descricao_necessidade="WS", criterios_json="{}")
-        ata_file = {"id": 50, "titulo": "ata_vigente.pdf", "source_entity_id": ATA_NCP}
-        db_session.add(ws)
-        db_session.commit()
-
-        cand = _make_candidate(db_session, "ws-1", atas_json=json.dumps([ata_file]))
-
-        with patch("app.domain.tools.PNCPClient") as MockPNCP:
-            mock_client = MockPNCP.return_value
-            mock_client.baixar_arquivo.side_effect = ConnectionError("PNCP timeout")
-
-            tools = _get_tools(db_session, "ws-1")
-            result = tools["ler_documento"](
-                candidate_id=cand.id,
-                pergunta="Qual o prazo?",
-                arquivo="ata__50",
-                estrategia="full_context",
-            )
-
-            assert "erro" in result
-            assert "50" in result["erro"]
-            assert "ata" in result["erro"]
-
-
-class TestLerDocumentoCompositeIDRouting:
-    """Verify that ler_documento routes by parsing the composite ID prefix
-    (e.g., 'ata__101' -> source_type='ata', pncp_id=101)."""
-
-    def test_composite_ata_routes_correctly(self, db_session):
-        """arquivo='ata__101' -> source_type='ata', pncp_id=101."""
-        ws = Workspace(id="ws-1", descricao_necessidade="WS", criterios_json="{}")
-        db_session.add(ws)
-        db_session.commit()
-
-        cand = _make_candidate(
-            db_session, "ws-1",
-            atas_json=json.dumps([{"id": 101, "titulo": "ata.pdf", "source_entity_id": ATA_NCP}]),
-        )
-
-        with patch("app.domain.tools.PNCPClient") as MockPNCP:
-            mock_client = MockPNCP.return_value
-            mock_client.baixar_arquivo.return_value = b"%PDF-1.4 fake" + b"A" * 100
-
-            tools = _get_tools(db_session, "ws-1")
-            result = tools["ler_documento"](
-                candidate_id=cand.id,
-                pergunta="Prazo?",
-                arquivo="ata__101",
-                estrategia="full_context",
-            )
-
-            mock_client.baixar_arquivo.assert_called_once_with(
-                ATA_NCP,
-                101,
-                source_type="ata", url_direta=None)
-            assert "resposta" in result
-
-    def test_composite_compra_routes_correctly(self, db_session):
-        """arquivo='compra__303' -> source_type='contratacao', pncp_id=303."""
-        ws = Workspace(id="ws-1", descricao_necessidade="WS", criterios_json="{}")
-        db_session.add(ws)
-        db_session.commit()
-
-        cand = _make_candidate(
-            db_session, "ws-1",
-            arquivos_json=json.dumps([{"id": 303, "titulo": "edital.pdf"}]),
-        )
-
-        with patch("app.domain.tools.PNCPClient") as MockPNCP:
-            mock_client = MockPNCP.return_value
-            mock_client.baixar_arquivo.return_value = b"%PDF-1.4 fake" + b"A" * 100
-
-            tools = _get_tools(db_session, "ws-1")
-            result = tools["ler_documento"](
-                candidate_id=cand.id,
-                pergunta="Objeto?",
-                arquivo="compra__303",
-                estrategia="full_context",
-            )
-
-            mock_client.baixar_arquivo.assert_called_once_with(
-                "80881915000192-1-000044/2026",
-                303,
-                source_type="contratacao", url_direta=None)
-
-    def test_composite_contrato_routes_correctly(self, db_session):
-        """arquivo='contrato__202' -> source_type='contrato', pncp_id=202."""
-        ws = Workspace(id="ws-1", descricao_necessidade="WS", criterios_json="{}")
-        db_session.add(ws)
-        db_session.commit()
-
-        cand = _make_candidate(
-            db_session, "ws-1",
-            contratos_json=json.dumps([{"id": 202, "titulo": "contrato.pdf", "source_entity_id": CONTRATO_NCP}]),
-        )
-
-        with patch("app.domain.tools.PNCPClient") as MockPNCP:
-            mock_client = MockPNCP.return_value
-            mock_client.baixar_arquivo.return_value = b"%PDF-1.4 fake" + b"A" * 100
-
-            tools = _get_tools(db_session, "ws-1")
-            result = tools["ler_documento"](
-                candidate_id=cand.id,
-                pergunta="Valor?",
-                arquivo="contrato__202",
-                estrategia="full_context",
-            )
-
-            mock_client.baixar_arquivo.assert_called_once_with(
-                CONTRATO_NCP,
-                202,
-                source_type="contrato", url_direta=None)
-
-    def test_no_cache_scan_needed_with_composite_id(self, db_session):
-        """Composite ID 'ata__1' should route to ata even if compra also has id=1."""
-        ws = Workspace(id="ws-1", descricao_necessidade="WS", criterios_json="{}")
-        db_session.add(ws)
-        db_session.commit()
-
-        # Both arquivos and atas have id=1 — composite ID disambiguates
-        cand = _make_candidate(
-            db_session, "ws-1",
-            arquivos_json=json.dumps([{"id": 1, "titulo": "edital.pdf"}]),
-            atas_json=json.dumps([{"id": 1, "titulo": "ata.pdf", "source_entity_id": ATA_NCP}]),
-        )
-
-        with patch("app.domain.tools.PNCPClient") as MockPNCP:
-            mock_client = MockPNCP.return_value
-            mock_client.baixar_arquivo.return_value = b"%PDF-1.4 fake" + b"A" * 100
-
-            tools = _get_tools(db_session, "ws-1")
-            tools["ler_documento"](
-                candidate_id=cand.id,
-                pergunta="Prazo?",
-                arquivo="ata__1",
-                estrategia="full_context",
-            )
-
-            # Must route to ata, not contratacao (priority no longer matters)
-            mock_client.baixar_arquivo.assert_called_once_with(
-                ATA_NCP,
-                1,
-                source_type="ata", url_direta=None)
-
-    def test_invalid_prefix_returns_error(self, db_session):
-        """arquivo='bogus__1' -> error dict (unknown source prefix)."""
-        ws = Workspace(id="ws-1", descricao_necessidade="WS", criterios_json="{}")
-        db_session.add(ws)
-        db_session.commit()
-
-        cand = _make_candidate(
-            db_session,
-            "ws-1",
-            arquivos_json=json.dumps([{"id": 10, "titulo": "fake.pdf"}]),
-        )
-
-        with patch("app.domain.tools.PNCPClient") as MockPNCP:
-            mock_client = MockPNCP.return_value
-            mock_client.baixar_arquivo.return_value = b"%PDF-1.4 fake" + b"A" * 100
-            tools = _get_tools(db_session, "ws-1")
-            result = tools["ler_documento"](
-            candidate_id=cand.id,
-            pergunta="Teste",
-            arquivo="bogus__1",
-            estrategia="full_context",
-        )
-
-        assert "erro" in result
-        assert "bogus" in result["erro"]
-
-
-# ── Legacy fallback (Issue #60) ──────────────────────────────────────────
-
-class TestCompositeIdLegacyFallback:
-    """Plain integer IDs still work via legacy fallback path."""
-
-    def test_plain_integer_fallback(self, db_session):
-        """arquivo=999 (int) -> legacy fallback, routes to PNCP."""
-        ws = Workspace(id="ws-1", descricao_necessidade="WS", criterios_json="{}")
-        db_session.add(ws)
-        db_session.commit()
-
-        cand = _make_candidate(db_session, "ws-1")
-
-        with patch("app.domain.tools.PNCPClient") as MockPNCP:
-            mock_client = MockPNCP.return_value
-            mock_client.baixar_arquivo.return_value = b"%PDF-1.4 fake" + b"A" * 100
-
-            tools = _get_tools(db_session, "ws-1")
-            result = tools["ler_documento"](
-                candidate_id=cand.id,
-                pergunta="Teste",
-                arquivo=999,
-                estrategia="full_context",
-            )
-
-            # Should fall back to legacy: source_type=None → default "contratacao"
-            assert "erro" not in result
-            assert "resposta" in result
-
-    def test_plain_integer_string_fallback(self, db_session):
-        """arquivo='999' (plain string) -> legacy fallback, routes to PNCP."""
-        ws = Workspace(id="ws-1", descricao_necessidade="WS", criterios_json="{}")
-        db_session.add(ws)
-        db_session.commit()
-
-        cand = _make_candidate(db_session, "ws-1")
-
-        with patch("app.domain.tools.PNCPClient") as MockPNCP:
-            mock_client = MockPNCP.return_value
-            mock_client.baixar_arquivo.return_value = b"%PDF-1.4 fake" + b"A" * 100
-
-            tools = _get_tools(db_session, "ws-1")
-            result = tools["ler_documento"](
-                candidate_id=cand.id,
-                pergunta="Teste",
-                arquivo="999",
-                estrategia="full_context",
-            )
-
-            assert "erro" not in result
-            assert "resposta" in result
-
-    def test_legacy_fallback_does_not_break_composite_ids(self, db_session):
-        """Legacy fallback coexists with composite IDs."""
-        ws = Workspace(id="ws-1", descricao_necessidade="WS", criterios_json="{}")
-        db_session.add(ws)
-        db_session.commit()
-
-        cand = _make_candidate(
-            db_session, "ws-1",
-            arquivos_json=json.dumps([{"id": 42, "titulo": "edital.pdf"}]),
-        )
-
-        with patch("app.domain.tools.PNCPClient") as MockPNCP:
-            mock_client = MockPNCP.return_value
-            mock_client.baixar_arquivo.return_value = b"%PDF-1.4 fake" + b"A" * 100
-
-            tools = _get_tools(db_session, "ws-1")
-
-            # Composite ID still works
-            result_composite = tools["ler_documento"](
-                candidate_id=cand.id,
-                pergunta="Objeto?",
-                arquivo="compra__42",
-                estrategia="full_context",
-            )
-            assert "erro" not in result_composite
-
-            # Legacy integer still works
-            result_legacy = tools["ler_documento"](
-                candidate_id=cand.id,
-                pergunta="Objeto?",
-                arquivo=42,
-                estrategia="full_context",
-            )
-            assert "erro" not in result_legacy
-
-
-# ── Fallback strategies ─────────────────────────────────────────────────
-
-class TestLerDocumentoFallbackStrategies:
-    """Fallback strategies work identically regardless of source type."""
-
-    def test_auto_strategy_with_ata_file(self, db_session):
-        ws = Workspace(id="ws-1", descricao_necessidade="WS", criterios_json="{}")
-        ata_file = {"id": 10, "titulo": "ata.pdf", "source_entity_id": ATA_NCP}
-        db_session.add(ws)
-        db_session.commit()
-
-        cand = _make_candidate(db_session, "ws-1", atas_json=json.dumps([ata_file]))
-
-        with patch("app.domain.tools.PNCPClient") as MockPNCP:
-            mock_client = MockPNCP.return_value
-            mock_client.baixar_arquivo.return_value = b"%PDF-1.4 fake" + b"A" * 100
-
-            tools = _get_tools(db_session, "ws-1")
-            result = tools["ler_documento"](
-                candidate_id=cand.id,
-                pergunta="Qual o objeto?",
-                arquivo="ata__10",
-                estrategia="auto",
-            )
-
-            assert "resposta" in result
-            assert "estrategia_utilizada" in result
-
-    def test_full_context_strategy_with_contrato_file(self, db_session):
-        ws = Workspace(id="ws-1", descricao_necessidade="WS", criterios_json="{}")
-        contrato_file = {"id": 20, "titulo": "contrato.pdf", "source_entity_id": CONTRATO_NCP}
-        db_session.add(ws)
-        db_session.commit()
-
-        cand = _make_candidate(
-            db_session, "ws-1",
-            contratos_json=json.dumps([contrato_file]),
-        )
-
-        with patch("app.domain.tools.PNCPClient") as MockPNCP:
-            mock_client = MockPNCP.return_value
-            mock_client.baixar_arquivo.return_value = b"%PDF-1.4 fake" + b"A" * 100
-
-            tools = _get_tools(db_session, "ws-1")
-            result = tools["ler_documento"](
-                candidate_id=cand.id,
-                pergunta="Qual o valor?",
-                arquivo="contrato__20",
-                estrategia="full_context",
-            )
-
-            assert result["estrategia_utilizada"] == "full_context"
-            assert "resposta" in result
-
-    def test_strategy_works_without_arquivo_param(self, db_session):
-        """ler_documento without arquivo still works (no source routing)."""
-        ws = Workspace(id="ws-1", descricao_necessidade="WS", criterios_json="{}")
-        db_session.add(ws)
-        db_session.commit()
-
-        cand = _make_candidate(db_session, "ws-1")
-
-        with patch("app.domain.tools.ProcurementFileService") as MockFiles, patch(
-            "app.domain.tools.PNCPClient"
-        ) as MockPNCP:
-            from app.procurement.files import ProcurementFileService as RealFileService
-
-            MockFiles.return_value.list_files.return_value.files = [
-                {"id": 10, "titulo": "fake.pdf", "source_type": "contratacao"}
-            ]
-            MockFiles.return_value.document_ref.side_effect = RealFileService.document_ref
-            mock_client = MockPNCP.return_value
-            mock_client.baixar_arquivo.return_value = b"%PDF-1.4 fake" + b"A" * 100
-            tools = _get_tools(db_session, "ws-1")
-            result = tools["ler_documento"](
-            candidate_id=cand.id,
-            pergunta="Qual o objeto da licitacao?",
-            estrategia="full_context",
-        )
-
-        assert "resposta" in result
+        db.add(candidate)
+        db.commit()
+        store = DocumentSourceStore(tmp_path)
+        tools = {tool.__name__: tool for tool in create_domain_tools(
+            db, "routing", document_source_store=store,
+        )}
+        origin = {"tipo": "contratacao", "contratacao": f"@candidate-{candidate.id}"}
+        listed = tools["documentos_listar"](origin, None, None, {"limite": 50, "continuacao": None})
+        assert listed["estado"] in {"sucesso", "parcial"}, listed
+        references = {row["nome"]: row["referencia"] for row in listed["dados"]["documentos"]}
+        assert len(set(references.values())) == 3
+        for name, parent, source in (("edital.pdf", COMPRA, "contratacao"),
+                                     ("ata.pdf", ATA, "ata"),
+                                     ("contrato.pdf", CONTRATO, "contrato")):
+            read = tools["documento_ler"](references[name], {"tipo": "inicio"})
+            assert read["estado"] == "sucesso", read
+            assert f"Documento da origem {source}." in read["dados"]["trechos"][0]["texto"]
+            assert calls[-1] == (parent, 101, source)
+            proof = store.resolve(read["dados"]["documento_lido"], workspace_id="routing",
+                                  passage_ids=[read["dados"]["trechos"][0]["referencia"]])
+            assert proof["source_document_name"] == name
+        assert len(calls) == 3
+    engine.dispose()

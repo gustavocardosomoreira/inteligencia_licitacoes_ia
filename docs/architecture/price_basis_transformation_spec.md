@@ -5,13 +5,27 @@
 `blocks`: `#131`
 `related`: `#99`, `#128`, ADR-012
 
+Updated 2026-12-11. The post-review decisions for #193 establish qualitative
+comparability and a single operation for assessment and applicable conversion.
+
 ## Purpose
 
 Represent and execute auditable transformations between an observed price and the basis required by the active Research Referential without rewriting the original Price Observation or moving semantic comparability decisions into deterministic string/unit heuristics.
 
 ## Ownership
 
-`PriceObservation` owns the factual price as published or evidenced by the source. It remains referential-neutral and immutable.
+`PriceObservation` owns the factual price as published or evidenced by a document linked to a contratação. It remains referential-neutral. An explicit correction or completion replaces its fields and keeps its identifier. A price-basis transformation records its result separately and preserves the source value.
+
+When the observation is corrected, affected assessments and transformations must
+reflect the corrected facts. An earlier transformation cannot silently be reused
+for changed operands. Assessment correction is explicit per target within the
+same revision; a change to the Research Referential still creates a successor revision.
+
+`precos_comparabilidade_registrar` receives the qualitative assessment and any
+applicable evidence-backed transformation as one decision. Maestro provides the
+applicable operands when creating or replacing the assessment. The application
+validates and calculates the transformation and persists the pair atomically.
+The source price and the transformation retain their separate audit records.
 
 The revision-specific comparability assessment owns the relation between that observation and the requested price basis:
 
@@ -43,11 +57,13 @@ Missing period, quantity, composition, or payment structure cannot be invented m
 
 ### `converted_basis`
 
-Use when the result changes the commercial basis observed in the source. Example: R$ 500 per box containing 100 units -> proposed R$ 5 per unit.
+Use when the result changes the commercial basis observed in the source. R$ 500 for a box documented as containing 100 units converts to R$ 5 per unit.
 
-The system may calculate and display this proposal automatically. The original value, original basis, converted value, target basis, formula/recipe, reason, and evidence remain visible. A converted value requires explicit user acceptance before inclusion in the primary statistical population.
+Maestro identifies and saves conversions supported by the document. The original value and basis, converted value and target basis, formula, reason and evidence remain visible. A converted value can enter primary statistics when its assessment selects it for the primary sample and it satisfies the objective eligibility rules. Neither saving nor using an eligible conversion requires a separate user approval. The prompt guidance for Maestro's judgment about when to convert is tracked in #192.
 
-That acceptance is scoped to the exact transformation and Research Referential revision. Changing the revision or the evidence-backed operands/formula creates a distinct transformation that is not covered by an earlier acceptance. The implementation does not need a new heavyweight approval workflow: the existing suggestion/acceptance interaction is sufficient as long as unaccepted converted values remain outside the primary statistical population.
+General native HITL remains available for research decisions. The former rule
+requiring explicit acceptance of the exact conversion within its Referential
+Revision is superseded; it is recorded as historical context in ADR-012.
 
 ### `unclear`
 
@@ -65,8 +81,7 @@ An executed transformation preserves at least:
 - deterministic formula/recipe;
 - calculated result;
 - concise rationale and evidence references;
-- provenance/version;
-- statistical-admission state when acceptance is required.
+- provenance/version.
 
 The record never replaces the source Price Observation.
 
@@ -74,9 +89,7 @@ Several operands may point to the same evidence reference when one source excerp
 
 ## Evidence-verification seam
 
-Every operand evidence reference is routed through the shared evidence-verification module from ADR-005. For #166 the runtime implementation is intentionally a permissive placeholder that returns `verified=true`; it may locate an exact normalized page on a best-effort basis, but a failure to locate the text does not block the transformation.
-
-Issue #167 owns the eval-driven decision about replacing that placeholder with exact matching, fuzzy/search heuristics, an optional lightweight recovery model, or no additional verifier at all. #166 must depend on the seam, not on one hard-coded matching strategy.
+Operand evidence uses the shared evidence-verification boundary from ADR-005. The application validates source references, scope and arithmetic inputs. Maestro interprets which facts the document supports and whether the conversion is justified.
 
 ## Report projection
 
@@ -86,7 +99,16 @@ The report is a flexible working table with little mandatory prose. It organizes
 2. **Preços calculados a partir do valor global**;
 3. **Preços convertidos para a base de comparação**.
 
-The row-level comparability signal is the numeric 0–100 score displayed as a percentage inside these groups. Internal eligibility/status fields may still govern workflow, but `direct`/`partial` and High/Medium/Low are not parallel user-facing score labels. Groups 2 and 3 show the original and transformed values, mark the transformed value with `*`, and show a concise formula/reason so the user can keep, edit, or remove the suggested cell in the exported working artifact.
+Each row shows the comparability label from the active qualitative scale. Groups 2 and 3 show the original and transformed values separately, mark the transformed value with `*`, and show a concise formula and reason.
+
+The working report and preview use current observations, assessments and
+transformations. Issued PDFs retain the original generated bytes in the Workspace
+history, independently of later corrections (ADR-012). The previous percentage
+display and report-sample freezing are superseded.
+
+During preparation, the preview identifies references that satisfy the objective
+requirements and references that still need resolution. Issuance uses the
+validated primary selection and its canonical statistics.
 
 In the app/Markdown visualizer, the original price keeps the existing evidence thumbnail for the place where it was found. The `*` points to a compact footnote containing the formula/reason and evidence thumbnails for the operands used in the calculation. Use one thumbnail per distinct supporting excerpt: if value, quantity, and period are evidenced together, one thumbnail is enough; if they come from different excerpts, show each relevant thumbnail.
 
@@ -98,7 +120,7 @@ The detailed visual mockup of the complete price/statistics table is intentional
 
 #166 defines the semantic contract and audit record. #131 owns the deterministic statistical module and must consume these revisioned relations/transformations rather than rediscover compatibility through textual equality of unit, package, or scope fields.
 
-#131 must calculate price statistics over the **unit-price measure only**. Mean, median, quartiles, dispersion and the adopted reference price never use row-level global totals. A global source value may feed `derived_from_global`; after a unit reference price is chosen, the estimated total for the research is calculated as adopted unit price × research quantity. `same_basis`, supported `derived_from_global`, and accepted `converted_basis` values remain distinguishable in provenance within that unit-price population.
+#131 calculates price statistics over comparable **unit prices**. A global source value may feed `derived_from_global`. The estimated total for the research is the adopted unit price multiplied by the research quantity. The unit-price population preserves the provenance of `same_basis`, supported `derived_from_global` and supported `converted_basis` values.
 
 ## Non-goals
 
@@ -108,11 +130,10 @@ This specification does not define generic automatic transformations for inflati
 
 - Price-basis relation is revision-specific and does not become a factual Price Observation field.
 - Equivalent unit notation can remain `same_basis` without a deterministic exhaustive unit dictionary.
-- Global derivation records operand evidence references; LLM semantic judgment selects them and backend arithmetic produces the value. The current evidence-verification adapter is the permissive placeholder documented in ADR-005/#167.
-- Converted basis preserves original and converted values plus reason/evidence and requires explicit acceptance for primary-statistics admission.
-- Acceptance is scoped to the exact transformation/referential revision without requiring a new dedicated approval workflow.
-- Transformation creation/display is separate from statistical admission.
+- Global derivation records evidence for its operands. Maestro identifies the source facts and the backend produces the value by deterministic arithmetic.
+- A supported conversion records original and converted values, formula, reason and evidence.
+- A conversion enters primary statistics according to the qualitative selection and objective eligibility rules, without separate approval.
 - No transformation silently overwrites or counts as direct evidence.
-- Report projection exposes the three methodological groups with the 0–100 comparability percentage inside each group and `*` footnotes for transformed values.
+- The report shows the qualitative label in each methodological group and `*` footnotes for transformed values.
 - The app visualizer can render evidence thumbnails for the original price and verified operands; Excel uses compact textual references/footnotes instead of thumbnails.
 - Excel export can expose the suggested transformed value as an editable formula while retaining the deterministic persisted result for audit.

@@ -26,7 +26,9 @@ class EmptyPNCP:
         return {"items": []}
 
 
-def test_explicit_target_requires_maestro_estimated_route_before_including_estimates(tmp_path):
+def test_explicit_target_requires_maestro_estimated_route_before_including_estimates(
+    tmp_path, qualitative_assessment,
+):
     engine = create_engine(f"sqlite:///{(tmp_path / 'search-state.db').as_posix()}")
     Base.metadata.create_all(engine)
     sessions = sessionmaker(bind=engine)
@@ -34,8 +36,9 @@ def test_explicit_target_requires_maestro_estimated_route_before_including_estim
     decisions = CandidateDecisionService()
     referentials = ReferentialRevisionService(decisions)
     ingestion = IngestionService(pncp_client=EmptyPNCP())
+    evidence = PriceEvidenceService()
     cases = PriceResearchCases(
-        PriceEvidenceService(), PermitAllAuthorizationPolicy(), referentials,
+        evidence, PermitAllAuthorizationPolicy(), referentials,
         discovery=ProcurementDiscovery(ingestion),
         workspace_core=WorkspaceCoreService(ingestion_service=ingestion, decision_service=decisions),
     )
@@ -50,10 +53,8 @@ def test_explicit_target_requires_maestro_estimated_route_before_including_estim
             unit="resma", unit_price=20, evidence_quote="Resma R$20,00",
             price_basis="estimated", verification_state="verified",
         )
-        cases.assess_observation(
-            db, context, "search-state", observation["id"],
-            referential_revision="rev-1", reference_target_key="rev-1:scope",
-            score=95, rationale="Mesma resma", unit_understood=True,
+        qualitative_assessment(
+            evidence, db, "search-state", observation["id"], "rev-1", "rev-1:scope",
         )
 
         before = cases.report_projection(

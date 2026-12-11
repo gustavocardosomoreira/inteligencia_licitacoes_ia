@@ -51,8 +51,6 @@ WORKSPACE_SUPPORTED_ROUTES = {
     "add_research_cohort_member",
     "remove_research_cohort_member",
     "download_research_cohort_files",
-    "freeze_research_report",
-    "get_frozen_research_report",
     "update_criteria",
     "switch_research_capability",
     "list_referential_revisions",
@@ -81,45 +79,28 @@ WORKSPACE_SUPPORTED_ROUTES = {
     "download_candidate_files_zip",
     "report_preview",
     "report_export",
+    "list_issued_report_pdfs",
+    "download_issued_report_pdf",
 }
 
 PRICE_RESEARCH_SUPPORTED_ROUTES = {
     "create_price_observation",
     "list_price_observations",
     "get_price_observation",
-    "assess_price_observation",
     "list_price_assessments",
-    "promote_price_assessment",
-    "create_price_basis_transformation",
     "list_price_basis_transformations",
-    "accept_price_basis_transformation",
     "get_price_evidence_summary",
     "get_price_evidence_report_projection",
     "get_price_research_targets",
     "get_price_research_state",
-    "freeze_price_evidence",
-    "get_frozen_price_evidence",
 }
 
 DOMAIN_TOOL_NAMES = {
-    "salvar_aprendizado",
-    "listar_candidatos",
-    "obter_detalhes_candidato",
-    "listar_fontes_referenciais",
-    "ler_fonte_referencial",
-    "ler_documento",
-    "salvar_analise",
-    "destacar_candidato",
-    "gerar_relatorio_art23",
-    "buscar_pncp",
-    "buscar_evidencias_preco",
-    "preparar_cobertura_investigacao",
-    "registrar_cobertura_investigacao",
-    "registrar_sintese_pesquisa_precos",
-    "registrar_observacao_preco",
-    "consultar_pesquisa_precos",
-    "registrar_comparabilidade_preco",
-    "transformar_base_preco",
+    "contratacoes_listar", "contratacao_detalhes", "itens_referencia_listar",
+    "documentos_listar", "documento_ler", "pncp_expandir",
+    "pergunta_iniciar", "progresso_consultar", "progresso_registrar", "pergunta_concluir",
+    "precos_consultar", "precos_observacao_salvar",
+    "precos_observacao_excluir_registro_indevido", "precos_comparabilidade_registrar",
 }
 
 
@@ -152,31 +133,16 @@ def test_every_refactor_owned_http_route_is_explicitly_inventoried():
 
 
 def test_domain_tool_registry_matches_the_final_migration_inventory():
-    tree = ast.parse((APP_ROOT / "domain" / "tools.py").read_text(encoding="utf-8"))
-    create_tools = next(
-        node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "create_domain_tools"
-    )
-    returned = next(
-        node.value
-        for node in ast.walk(create_tools)
-        if isinstance(node, ast.Return) and isinstance(node.value, ast.List)
-    )
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
 
-    def registry_names(node):
-        if isinstance(node, ast.Name):
-            return {node.id}
-        if isinstance(node, ast.Starred):
-            return registry_names(node.value)
-        if isinstance(node, ast.IfExp):
-            return registry_names(node.body) | registry_names(node.orelse)
-        if isinstance(node, (ast.List, ast.Tuple)):
-            names = set()
-            for item in node.elts:
-                names.update(registry_names(item))
-            return names
-        return set()
+    from app.domain.tools import create_domain_tools
 
-    assert registry_names(returned) == DOMAIN_TOOL_NAMES
+    with Session(create_engine("sqlite:///:memory:")) as db:
+        tools = create_domain_tools(db, "inventory")
+    assert len(tools) == len(DOMAIN_TOOL_NAMES)
+    assert {tool.__name__ for tool in tools} == DOMAIN_TOOL_NAMES
+
 
 
 def test_target_orm_schema_has_no_retired_pretriage_fields():

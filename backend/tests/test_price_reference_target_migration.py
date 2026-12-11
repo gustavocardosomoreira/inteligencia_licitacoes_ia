@@ -11,9 +11,6 @@ from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from alembic.script import ScriptDirectory
 from sqlalchemy import MetaData, Table, create_engine, inspect, select
-from sqlalchemy.orm import Session
-
-from app.services.price_evidence_service import PriceEvidenceService
 
 
 OLD_HEAD = "f175b2c3d4e5"
@@ -95,13 +92,17 @@ def test_reference_target_migration_roundtrip_preserves_rows_and_legacy_frozen_r
         connection.execute(upgraded.insert(), {**assessment, "id": "assessment-new", "reference_target_key": "rev-1:scope"})
         assert connection.execute(select(upgraded.c.reference_target_key).where(upgraded.c.id == "assessment-new")).scalar_one() == "rev-1:scope"
 
-    with Session(engine) as db:
-        frozen = PriceEvidenceService().get_frozen_sample(db, "ws-old", "report-old")
-        assert frozen["reference_target_key"] is None
-        assert frozen["statistics_result"] == stats
+    assert inspect(engine).has_table("issued_price_reports")
+    observations = Table("price_observations", MetaData(), autoload_with=engine)
+    with engine.connect() as connection:
+        saved = connection.execute(select(observations)).mappings().one()
+        assert saved["notes"] is None
+        assert saved["unit_price"] == 3200.0
+        frozen = connection.execute(select(tables["frozen_reports"])).mappings().one()
+        assert json.loads(frozen["statistics_result_json"]) == stats
         assert frozen["sample_hash"] == "unchanged-legacy-hash"
-        assert frozen["projection"]["primary_values"] == [3200.0]
-        assert frozen["entries"][0]["assessment"].get("reference_target_key") is None
+        entry = connection.execute(select(tables["frozen_price_observations"])).mappings().one()
+        assert json.loads(entry["assessment_snapshot_json"]).get("reference_target_key") is None
 
     command.downgrade(config, OLD_HEAD)
     assert "reference_target_key" not in {column["name"] for column in inspect(engine).get_columns("price_comparability_assessments")}

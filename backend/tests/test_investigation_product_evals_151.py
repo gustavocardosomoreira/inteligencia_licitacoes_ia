@@ -15,7 +15,6 @@ from app.domain.research_capability import (
     is_price_research,
     normalize_research_capability,
 )
-from app.domain.tools import InvestigationToolContext, create_domain_tools
 from app.investigation import (
     CanonicalNarrativeTrace,
     CaptureInvestigationScopeRequest,
@@ -34,7 +33,7 @@ from app.investigation import (
     evaluate_maestro_synthesis,
 )
 from app.investigation.retention import InvestigationConversationRetention
-from app.price_research import PriceResearchAdmittedStateAdapter
+from app.price_research import PriceResearchAdmittedStateAdapter, PriceResearchCases
 from app.services.maestro_agent import MaestroAgentService
 from app.services.price_evidence_service import PriceEvidenceService
 from app.services.turn_steering import TurnSteeringService
@@ -427,7 +426,9 @@ def test_capability_vocabulary_accepts_enum_and_preserves_public_values():
     assert normalize_research_capability(" benchmarking ") == "benchmarking"
 
 
-def test_terminal_synthesis_tool_admits_capability_finding_and_projects_exact_provenance(tmp_path):
+def test_price_finding_admission_projects_exact_provenance(
+    tmp_path, qualitative_assessment,
+):
     engine = create_engine(
         f"sqlite:///{(tmp_path / 'terminal-synthesis-151.db').as_posix()}",
         connect_args={"check_same_thread": False},
@@ -510,52 +511,24 @@ def test_terminal_synthesis_tool_admits_capability_finding_and_projects_exact_pr
         discovery_referential_revision="rev-discovery-before-terminal-151",
         admission_operation_id="obs:terminal-synthesis-151",
     )
-    assessment = evidence.assess_comparability(
-        db,
-        workspace_id,
-        observation.id,
+    assessment = qualitative_assessment(
+        evidence, db, workspace_id, observation.id, "rev-terminal-151", "rev-terminal-151:scope",
+    )
+    from app.services.candidate_decision_service import CandidateDecisionService
+    from app.workspace_core import ReferentialRevisionService
+
+    price_cases = PriceResearchCases(evidence, policy, ReferentialRevisionService(CandidateDecisionService()))
+    recorded = price_cases.admit_finding(
+        db, context, workspace_id,
+        investigation_id=investigation.id,
         referential_revision="rev-terminal-151",
-        score=92,
-        rationale="Escopo, unidade e especificação compatíveis.",
-    )
-    tools = {
-        tool.__name__: tool
-        for tool in create_domain_tools(
-            db,
-            workspace_id,
-            investigation_context=InvestigationToolContext(
-                investigation_id=investigation.id,
-                trigger_ref="turn-terminal-synthesis-151",
-            ),
-        )
-    }
-    from google.antigravity.connections.local.local_connection import callable_to_tool_proto
-    from google.antigravity.tools.tool_runner import ToolRunner
-
-    runner = ToolRunner(tools=list(tools.values()))
-    proto = callable_to_tool_proto(
-        tools["registrar_sintese_pesquisa_precos"],
-        tool_runner=runner,
-    )
-    schema = json.loads(proto.parameters_json_schema)
-    finding_schema = schema["properties"]["achados"]["items"]
-    assert set(finding_schema["required"]) >= {
-        "texto",
-        "evidence_ids",
-        "assessment_ids",
-    }
-
-    recorded = tools["registrar_sintese_pesquisa_precos"](
-        [
-            {
-                "texto": "O preço homologado verificável é R$ 4.850,00 por unidade.",
-                "candidate_id": candidate_id,
-                "evidence_ids": [observation.id],
-                "assessment_ids": [assessment.id],
-                "comparability_dependent": True,
-            }
-        ],
-        scope.id,
+        scope_snapshot_id=scope.id,
+        claim_text="O preço homologado verificável é R$ 4.850,00 por unidade.",
+        candidate_id=candidate_id,
+        evidence_refs=[observation.id],
+        assessment_refs=[assessment.id],
+        admission_operation_id="finding:terminal-synthesis-151",
+        requires_comparability=True,
     )
 
     class _ProjectionAdapter:
@@ -600,7 +573,9 @@ def test_terminal_synthesis_tool_admits_capability_finding_and_projects_exact_pr
         investigation_id=investigation.id,
     )
 
-    assert len(recorded["canonical_finding_ids"]) == 1
+    assert recorded["evidence_ids"] == [observation.id]
+    assert recorded["assessment_ids"] == [assessment.id]
+    assert recorded["scope_snapshot_id"] == scope.id
     assert artifact["conclusions"] == [
         {
             "text": "O preço homologado verificável é R$ 4.850,00 por unidade.",
@@ -609,11 +584,6 @@ def test_terminal_synthesis_tool_admits_capability_finding_and_projects_exact_pr
         }
     ]
     assert [item["id"] for item in artifact["admitted_evidence"]] == [observation.id]
-    latest = cases.list_checkpoints(db, context, workspace_id, investigation.id)[-1]
-    assert latest.reason == "maestro_terminal_synthesis"
-    assert latest.state.admitted_finding_refs == tuple(recorded["canonical_finding_ids"])
-    assert latest.state.synthesis_claims[0].finding_ref == recorded["canonical_finding_ids"][0]
-
     empty_investigation = cases.start(
         db,
         context,
@@ -636,18 +606,6 @@ def test_terminal_synthesis_tool_admits_capability_finding_and_projects_exact_pr
             reason="empty_terminal_synthesis_scope",
         ),
     )
-    empty_tools = {
-        tool.__name__: tool
-        for tool in create_domain_tools(
-            db,
-            workspace_id,
-            investigation_context=InvestigationToolContext(
-                investigation_id=empty_investigation.id,
-                trigger_ref="turn-empty-terminal-synthesis-151",
-            ),
-        )
-    }
-    empty_recorded = empty_tools["registrar_sintese_pesquisa_precos"]([], empty_scope.id)
     empty_artifact = InvestigationProjectionService(
         policy,
         price_research=_ProjectionAdapter(),
@@ -657,7 +615,7 @@ def test_terminal_synthesis_tool_admits_capability_finding_and_projects_exact_pr
         workspace_id=workspace_id,
         investigation_id=empty_investigation.id,
     )
-    assert empty_recorded["canonical_finding_ids"] == []
+    assert empty_artifact["selected_scope_id"] == empty_scope.id
     assert empty_artifact["conclusions"] == []
 
     db.close()
@@ -788,11 +746,14 @@ async def test_product_eval_executes_human_maestro_strategy_flow_and_scores_cano
                     )
                     runtime_db.commit()
             if scenario in {"wide", "growth"}:
-                tools = {tool.__name__: tool for tool in agent_context.tools}
-                prepared = tools["preparar_cobertura_investigacao"](
-                    agent_context.user_message
-                )
-                candidate_ids = list(prepared["candidate_ids_to_evaluate"])
+                tools = {tool.__name__: getattr(tool, "fn", tool) for tool in agent_context.tools}
+                scope = {"tipo": "pergunta", "pergunta": agent_context.metadata["investigation_id"]}
+                selected = candidates[:200] if scenario == "wide" else candidates[200:]
+                candidate_ids = [candidate.id for candidate in selected]
+                prepared = tools["progresso_consultar"](
+                    escopo=scope, contratacoes=[f"@candidate-{candidate_id}" for candidate_id in candidate_ids],
+                    pagina={"limite": 50, "continuacao": None}, populacao=None, visao="cobertura",
+                )["dados"]
                 ambiguous = {
                     candidates[17].id,
                     candidates[83].id,
@@ -800,36 +761,41 @@ async def test_product_eval_executes_human_maestro_strategy_flow_and_scores_cano
                 }
                 units = [
                     {
-                        "candidate_id": candidate_id,
-                        "disposition": (
-                            "unresolved"
+                        "contratacao": f"@candidate-{candidate_id}",
+                        "estado": (
+                            "pendente"
                             if scenario == "wide" and candidate_id in ambiguous
-                            else "resolved"
+                            else "resolvida"
+                        ),
+                        "observacao": (
+                            "ambiguidade material"
+                            if scenario == "wide" and candidate_id in ambiguous else None
                         ),
                     }
                     for candidate_id in candidate_ids
                 ]
-                reasons = (
-                    {
-                        f"candidate:{candidate_id}": "ambiguidade material"
-                        for candidate_id in ambiguous
-                        if candidate_id in candidate_ids
-                    }
-                    if scenario == "wide"
-                    else {}
+                registered = tools["progresso_registrar"](
+                    escopo=scope, base_progresso=prepared["base_progresso"],
+                    anotacao=None, pendencias=None,
+                    cobertura={"populacao": prepared["populacao_disponivel"], "resultados": units},
+                    achados=[],
                 )
-                recorded = tools["registrar_cobertura_investigacao"](
-                    prepared["scope_snapshot_id"], units, reasons
-                )
+                assert registered["estado"] == "sucesso", registered
+                recorded = registered["dados"]["cobertura"]
+                assert recorded["avaliadas"] == len(candidate_ids)
                 if scenario == "wide":
-                    self.wide_plan = agent_context.metadata["investigation_wide_coverage_plan"]
-                    self.wide_record = agent_context.metadata["investigation_wide_coverage_record"]
+                    self.wide_plan = prepared
+                    self.wide_record = recorded
                 else:
-                    self.growth_plan = agent_context.metadata["investigation_wide_coverage_plan"]
-                    self.growth_record = agent_context.metadata["investigation_wide_coverage_record"]
-                assert recorded["checkpoint_id"] == agent_context.metadata[
-                    "investigation_wide_coverage_record"
-                ]["checkpoint_id"]
+                    self.growth_plan = candidate_ids
+                    self.growth_record = recorded
+                    previous = tools["progresso_consultar"](
+                        escopo=scope, contratacoes=None, populacao=self.wide_record["populacao"],
+                        pagina={"limite": 50, "continuacao": None}, visao="cobertura",
+                    )["dados"]["cobertura"]
+                    assert previous["quantidade"] == self.wide_record["quantidade"]
+                    assert previous["avaliadas"] == self.wide_record["avaliadas"]
+                    assert previous["pendentes"] == self.wide_record["pendentes"]
             yield AgentEvent(AgentEventType.MESSAGE, {"text": f"eval:{scenario}"})
 
     strategy = _ProductEvalStrategy()
@@ -1023,7 +989,7 @@ async def test_product_eval_executes_human_maestro_strategy_flow_and_scores_cano
             origin=InvestigationOrigin.USER_CHAT,
             primary_capability="benchmarking",
             summary_line="Cobertura ampla",
-            candidate_ids=tuple(candidate.id for candidate in candidates[:200]),
+            candidate_ids=(),
         ),
     )
     initial_scope = cases.capture_scope(
@@ -1136,17 +1102,17 @@ async def test_product_eval_executes_human_maestro_strategy_flow_and_scores_cano
         ),
         CanonicalNarrativeTrace(
             name="batch_before_selective_fan_out",
-            population_count=wide_plan.scope_snapshot.population_count,
-            batch_coverage_count=len(wide_summary["evaluated_candidate_ids"]),
-            selective_deepening_count=len(wide_summary["deepening_reasons"]),
+            population_count=wide_summary["quantidade"],
+            batch_coverage_count=wide_summary["avaliadas"],
+            selective_deepening_count=wide_summary["pendentes"],
         ),
         CanonicalNarrativeTrace(
             name="workspace_growth",
             old_scope_count=initial_scope.population_count,
             new_scope_count=expanded_scope.population_count,
-            new_candidates_evaluated_first=len(growth_plan.candidate_ids_to_evaluate),
+            new_candidates_evaluated_first=strategy.growth_record["avaliadas"],
             old_candidates_reanalyzed=len(
-                set(growth_plan.candidate_ids_to_evaluate) & set(initial_scope.candidate_ids)
+                set(growth_plan) & set(initial_scope.candidate_ids)
             ),
         ),
     ]

@@ -54,7 +54,8 @@ Currently justified seams:
 - existing RouterLLMBridge/provider policy;
 - scoped domain tools, auth and native subagent configuration;
 - durable WorkspaceConversation -> AGY conversation/storage binding;
-- accepted StopHook/domain completion rule;
+- explicit domain question completion and progress per #193 (superseding the
+  previous synthesis StopHook);
 - minimal structured-tool result sidecar only where AGY history does not persist
   the frontend/custom ToolMessage payload;
 - one narrow wire-call -> durable AGY-call binding when AG-UI emits a temporary

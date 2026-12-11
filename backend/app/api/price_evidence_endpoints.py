@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from app.api.execution_dependencies import get_authorization_policy, get_execution_context
@@ -52,51 +52,8 @@ class PriceObservationRequest(BaseModel):
     price_origin: str = "source_document"
 
 
-class PriceAssessmentRequest(BaseModel):
-    referential_revision: str
-    reference_target_key: str = Field(min_length=1)
-    score: float = Field(ge=0, le=100)
-    rationale: str
-    dimension_scores: dict[str, Any] = Field(default_factory=dict)
-    mismatches: list[str] = Field(default_factory=list)
-    evidence_satisfied: Optional[bool] = None
-    unit_understood: bool = True
-    price_basis_accepted: bool = True
-    price_basis_relation: str = "same_basis"
 
 
-class PartialPromotionRequest(BaseModel):
-    actor: str
-    rationale: str
-
-
-class PriceBasisTransformationRequest(BaseModel):
-    relation: str
-    source_basis: str
-    target_basis: str
-    source_value_field: str
-    divisors: list[dict[str, Any]] = Field(min_length=1)
-    rationale: str
-    provenance: str
-
-
-class PriceBasisTransformationAcceptanceRequest(BaseModel):
-    actor: str
-    rationale: str
-
-
-class FreezeEvidenceRequest(BaseModel):
-    assessment_ids: list[str] = Field(min_length=1)
-    referential_revision: str
-    reference_target_key: str = Field(min_length=1)
-    created_by: Optional[str] = None
-    metric: Optional[str] = None
-    research_quantity: Optional[float] = Field(default=None, gt=0)
-    exclusion_reasons: dict[str, str] = Field(default_factory=dict)
-    objective: str = "neutral"
-    objective_threshold: Optional[float] = None
-    objective_referential_revision: Optional[str] = None
-    limitation: Optional[str] = None
 
 
 def get_price_research_cases(
@@ -197,28 +154,6 @@ def get_price_observation(
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
-@router.post(
-    "/{workspace_id}/price-observations/{observation_id}/assessments",
-    summary="Avaliar comparabilidade de observação",
-)
-@router.post(
-    "/{workspace_id}/price-observations/{observation_id}/comparability",
-    include_in_schema=False,
-)
-def assess_price_observation(
-    workspace_id: str,
-    observation_id: str,
-    request: PriceAssessmentRequest,
-    db: Session = Depends(get_db),
-    context: ExecutionContext = Depends(get_execution_context),
-    cases: Any = Depends(get_price_research_cases),
-):
-    try:
-        return cases.assess_observation(
-            db, context, workspace_id, observation_id, **request.model_dump()
-        )
-    except (AuthorizationDenied, ValueError) as exc:
-        raise _error(exc) from exc
 
 
 @router.get(
@@ -256,57 +191,6 @@ def list_price_assessments(
     }
 
 
-@router.post(
-    "/{workspace_id}/price-observations/{observation_id}/assessments/{assessment_id}/promote",
-    summary="Promover avaliação parcial com justificativa",
-)
-def promote_price_assessment(
-    workspace_id: str,
-    observation_id: str,
-    assessment_id: str,
-    request: PartialPromotionRequest,
-    db: Session = Depends(get_db),
-    context: ExecutionContext = Depends(get_execution_context),
-    cases: Any = Depends(get_price_research_cases),
-):
-    try:
-        return cases.promote_assessment(
-            db,
-            context,
-            workspace_id,
-            observation_id,
-            assessment_id,
-            client_actor=request.actor,
-            rationale=request.rationale,
-        )
-    except (AuthorizationDenied, ValueError) as exc:
-        raise _error(exc) from exc
-
-
-@router.post(
-    "/{workspace_id}/price-observations/{observation_id}/assessments/{assessment_id}/price-basis-transformations",
-    summary="Executar transformação auditável da base de preço",
-)
-def create_price_basis_transformation(
-    workspace_id: str,
-    observation_id: str,
-    assessment_id: str,
-    request: PriceBasisTransformationRequest,
-    db: Session = Depends(get_db),
-    context: ExecutionContext = Depends(get_execution_context),
-    cases: Any = Depends(get_price_research_cases),
-):
-    try:
-        return cases.create_price_basis_transformation(
-            db,
-            context,
-            workspace_id,
-            observation_id,
-            assessment_id,
-            **request.model_dump(),
-        )
-    except (AuthorizationDenied, ValueError) as exc:
-        raise _error(exc) from exc
 
 
 @router.get(
@@ -340,29 +224,6 @@ def list_price_basis_transformations(
         raise _error(exc) from exc
 
 
-@router.post(
-    "/{workspace_id}/price-basis-transformations/{transformation_id}/accept",
-    summary="Aceitar conversão de base para admissão estatística",
-)
-def accept_price_basis_transformation(
-    workspace_id: str,
-    transformation_id: str,
-    request: PriceBasisTransformationAcceptanceRequest,
-    db: Session = Depends(get_db),
-    context: ExecutionContext = Depends(get_execution_context),
-    cases: Any = Depends(get_price_research_cases),
-):
-    try:
-        return cases.accept_price_basis_transformation(
-            db,
-            context,
-            workspace_id,
-            transformation_id,
-            client_actor=request.actor,
-            rationale=request.rationale,
-        )
-    except (AuthorizationDenied, ValueError) as exc:
-        raise _error(exc) from exc
 
 
 @router.get("/{workspace_id}/price-evidence/summary", summary="Obter status da coleta de evidências")
@@ -387,6 +248,7 @@ def get_price_evidence_summary(
             objective=objective,
             objective_threshold=objective_threshold,
             objective_referential_revision=objective_referential_revision,
+            qualitative=True,
         )
     except AuthorizationDenied as exc:
         raise _error(exc) from exc
@@ -418,6 +280,7 @@ def get_price_evidence_report_projection(
             objective_threshold=objective_threshold,
             objective_referential_revision=objective_referential_revision,
             metric=metric,
+            qualitative=True,
         )
     except AuthorizationDenied as exc:
         raise _error(exc) from exc
@@ -425,55 +288,8 @@ def get_price_evidence_report_projection(
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
-@router.post("/{workspace_id}/price-evidence/freeze", summary="Congelar amostra de observações")
-def freeze_price_evidence(
-    workspace_id: str,
-    request: FreezeEvidenceRequest,
-    db: Session = Depends(get_db),
-    context: ExecutionContext = Depends(get_execution_context),
-    cases: Any = Depends(get_price_research_cases),
-):
-    try:
-        return cases.freeze_sample(
-            db,
-            context,
-            workspace_id,
-            request.assessment_ids,
-            referential_revision=request.referential_revision,
-            reference_target_key=request.reference_target_key,
-            client_actor=request.created_by,
-            metric=request.metric,
-            exclusion_reasons=request.exclusion_reasons,
-            objective=request.objective,
-            objective_threshold=request.objective_threshold,
-            objective_referential_revision=request.objective_referential_revision,
-            limitation=request.limitation,
-            research_quantity=request.research_quantity,
-        )
-    except (AuthorizationDenied, ValueError) as exc:
-        raise _error(exc) from exc
 
 
-@router.get("/{workspace_id}/price-evidence/frozen/{report_id}", summary="Ler amostra de evidências congelada")
-def get_frozen_price_evidence(
-    workspace_id: str,
-    report_id: str,
-    reference_target_key: Optional[str] = Query(default=None, min_length=1),
-    db: Session = Depends(get_db),
-    context: ExecutionContext = Depends(get_execution_context),
-    cases: Any = Depends(get_price_research_cases),
-):
-    try:
-        result = cases.get_frozen_sample(db, context, workspace_id, report_id)
-        # A frozen report is one immutable population. Never filter its rows
-        # while retaining statistics computed for another or an unscoped sample.
-        if reference_target_key is not None and result.get("reference_target_key") != reference_target_key:
-            raise ValueError("reference_target_key não corresponde à amostra congelada")
-        return result
-    except AuthorizationDenied as exc:
-        raise _error(exc) from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 @router.get("/{workspace_id}/price-evidence/targets", summary="Listar alvos confirmados da pesquisa")
@@ -509,6 +325,7 @@ def get_price_research_state(
             db, context, workspace_id, referential_revision=referential_revision,
             reference_target_key=reference_target_key, candidate_id=candidate_id,
             observation_id=observation_id, cursor=cursor,
+            qualitative=True,
         )
     except (AuthorizationDenied, ValueError) as exc:
         raise _error(exc) from exc

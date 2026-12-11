@@ -10,7 +10,7 @@ from app.db.session import get_db
 from app.db.workspace_models import Workspace, WorkspaceCandidate
 
 
-def test_candidate_decisions_cohort_and_frozen_report_endpoints():
+def test_candidate_decisions_and_cohort_endpoints():
     from main import app
 
     engine = create_engine(
@@ -76,23 +76,6 @@ def test_candidate_decisions_cohort_and_frozen_report_endpoints():
         assert cohort.status_code == 200
         assert cohort.json()["candidate_ids"] == [101]
 
-        frozen = client.post(
-            "/api/workspace/api-decisions-workspace/frozen-reports",
-            json={
-                "candidate_ids": [101],
-                "exclusion_reasons": {"101": "fora da amostra"},
-                "referential_revision": "rev-1",
-            },
-        )
-        assert frozen.status_code == 200
-        frozen_body = frozen.json()
-        assert frozen_body["entries"][0]["exclusion_reason"] == "fora da amostra"
-
-        fetched = client.get(
-            f"/api/workspace/api-decisions-workspace/frozen-reports/{frozen_body['report_id']}"
-        )
-        assert fetched.status_code == 200
-        assert fetched.json()["sample_hash"] == frozen_body["sample_hash"]
     finally:
         app.dependency_overrides.pop(get_db, None)
         Base.metadata.drop_all(bind=engine)

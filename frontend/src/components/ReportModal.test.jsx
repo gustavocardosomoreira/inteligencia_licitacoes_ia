@@ -3,6 +3,7 @@ import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react';
 import { ReportModal } from './ReportModal';
+import { AppStatusNotice } from './AppStatusNotice';
 import { useWorkspaceStore } from '../store/workspaceStore';
 
 const initialState = useWorkspaceStore.getState();
@@ -15,6 +16,7 @@ const jsonResponse = data => ({ ok: true, json: async () => data });
 const preview = (target, price) => ({
   workspace_id: 'workspace-1', reference_target_key: target.key, reference_target: target,
   estatisticas: { quantidade_amostras: 1, media: price, mediana: price },
+  price_evidence: { qualitative: true, observations: [], primary_blockers: [] },
   collection: { below_minimum: true, direct_observations: 1, minimum_direct_observations: 3, target_direct_observations: 5 },
   limitation: 'Amostra insuficiente: 1 observação, mínimo de 3.',
   research_quantity: target.quantity, estimated_total: target.quantity ? 96000 : null,
@@ -35,6 +37,7 @@ describe('ReportModal confirmed research targets', () => {
       if (url.endsWith('/price-evidence/targets')) {
         return jsonResponse({ status: 'sucesso', referential_revision: 'rev-1', targets });
       }
+      if (url.endsWith('/relatorio/pdfs-emitidos')) return jsonResponse([]);
       const body = JSON.parse(options.body);
       requests.push({ url, body });
       if (url.endsWith('/relatorio/export')) return { ok: true, blob: async () => new Blob(['{}']) };
@@ -73,7 +76,8 @@ describe('ReportModal confirmed research targets', () => {
     expect(view.getByText('30')).toBeTruthy();
     expect(view.getByText(/Unidade do alvo: MÊS\/CONJUNTO/)).toBeTruthy();
     expect(view.getByText(/Amostra insuficiente: 1 observação/)).toBeTruthy();
-    expect(requests.at(-1).body).toMatchObject({ candidate_ids: [1, 3], reference_target_key: targets[0].key });
+    expect(requests.at(-1).body).toMatchObject({ reference_target_key: targets[0].key });
+    expect(requests.at(-1).body).not.toHaveProperty('candidate_ids');
     expect(requests.at(-1).body).not.toHaveProperty('research_quantity');
 
     let resolveSecond;
@@ -89,68 +93,50 @@ describe('ReportModal confirmed research targets', () => {
     fireEvent.click(view.getByRole('button', { name: /JSON/ }));
     await waitFor(() => expect(requests.at(-1).url).toMatch(/relatorio\/export$/));
     expect(requests.at(-1).body).toMatchObject({
-      reference_target_key: targets[1].key, candidate_ids: [1, 3], format: 'json',
+      reference_target_key: targets[1].key, format: 'json',
     });
+    expect(requests.at(-1).body).not.toHaveProperty('candidate_ids');
     expect(requests.at(-1).body).not.toHaveProperty('research_quantity');
     expect(view.queryByText('R$ 3.200,00')).toBeNull();
   });
 
-  it('waits for the default candidate selection before issuing the first preview', async () => {
-    render(<ReportModal />);
-
-    await waitFor(() => expect(requests.length).toBeGreaterThan(0));
-    expect(requests[0].body.candidate_ids).toEqual([1, 3]);
-    expect(requests.some(request => request.body.candidate_ids?.length === 0)).toBe(false);
-  });
-
-  it('preserves manual sample exclusions when the workspace refreshes its candidate list', async () => {
-    useWorkspaceStore.setState({ candidates: Array.from({ length: 5 }, (_, i) => ({
-      id: i + 1, title: `Fonte ${i + 1}`, user_disposition: 'neutral',
-    })) });
+  it('uses the registered sample by default and preserves manual observation exclusions', async () => {
+    const registered = ['obs-1', 'obs-2', 'obs-3'];
+    respondPreview = async body => {
+      const selected = body.report_observation_ids ?? registered;
+      return jsonResponse({
+        ...preview(targets[0], 3200),
+        price_evidence: {
+          qualitative: true,
+          registered_primary_observation_ids: registered,
+          preview_eligible: selected,
+          primary_blockers: [],
+          observations: [...registered, 'complementary'].map(id => ({
+            id, description: id, primary_sample: selected.includes(id),
+            primary_exclusion_reason: registered.includes(id)
+              ? (selected.includes(id) ? null : 'excluded_from_report_sample') : 'outside_primary_sample',
+          })),
+        },
+      });
+    };
     const view = render(<ReportModal />);
-    await waitFor(() => expect(view.getByRole('button', { name: /PDF/ }).disabled).toBe(false));
-    fireEvent.click(view.getAllByRole('checkbox')[4]);
-    await waitFor(() => expect(requests.at(-1).body.candidate_ids).toEqual([1, 2, 3, 4]));
+    const first = await view.findByRole('checkbox', { name: 'obs-1' });
+    expect(first.checked).toBe(true);
+    expect(requests[0].body).not.toHaveProperty('report_observation_ids');
+    expect(view.getByRole('checkbox', { name: 'complementary' }).disabled).toBe(true);
+    fireEvent.click(view.getByRole('checkbox', { name: 'obs-3' }));
+    await waitFor(() => expect(requests.at(-1).body.report_observation_ids).toEqual(['obs-1', 'obs-2']));
+    await waitFor(() => expect(view.getByRole('checkbox', { name: 'obs-3' }).checked).toBe(false));
     await act(async () => useWorkspaceStore.setState({
       candidates: useWorkspaceStore.getState().candidates.map(candidate => ({ ...candidate })),
     }));
-    expect(view.getAllByRole('checkbox')[4].checked).toBe(false);
-    await waitFor(() => expect(view.getByRole('button', { name: /PDF/ }).disabled).toBe(false));
-    fireEvent.click(view.getByRole('button', { name: /PDF/ }));
+    expect(view.getByRole('checkbox', { name: 'obs-3' }).checked).toBe(false);
+    fireEvent.click(view.getByRole('button', { name: /Baixar Excel/ }));
     await waitFor(() => expect(requests.at(-1).url).toMatch(/relatorio\/export$/));
-    expect(requests.at(-1).body.candidate_ids).toEqual([1, 2, 3, 4]);
-  });
-
-  it('shows an unavailable state instead of zero-valued statistics when there is no admitted price evidence', async () => {
-    respondPreview = async body => jsonResponse({
-      ...preview(targets[0], 0),
-      reference_target_key: body.reference_target_key,
-      estatisticas: {
-        quantidade_amostras: 0,
-        media: 0,
-        mediana: 0,
-        percentil_25: 0,
-        percentil_75: 0,
-      },
-      collection: {
-        below_minimum: true,
-        direct_observations: 0,
-        minimum_direct_observations: 3,
-        target_direct_observations: 5,
-      },
-    });
-
-    const view = render(<ReportModal />);
-
-    await view.findByText('Relatório Art. 23 indisponível');
-    expect(view.queryByText('Amostras Válidas')).toBeNull();
-    expect(view.queryByText('Síntese: Manutenção dos elevadores')).toBeNull();
-    expect(view.queryByText('Amostra insuficiente')).toBeNull();
-    expect(view.queryByText('Preço de Referência Escolhido:')).toBeNull();
-    expect(view.queryByText(/Observações \/ Notas Adicionais/)).toBeNull();
-    expect(view.getByRole('button', { name: /JSON/ }).disabled).toBe(true);
-    expect(view.getByRole('button', { name: /PDF/ }).disabled).toBe(true);
-    expect(view.getByRole('button', { name: /Baixar Excel/ }).disabled).toBe(true);
+    expect(requests.at(-1).body.report_observation_ids).toEqual(['obs-1', 'obs-2']);
+    fireEvent.click(view.getByRole('button', { name: 'Restaurar seleção registrada' }));
+    await waitFor(() => expect(view.getByRole('checkbox', { name: 'obs-3' }).checked).toBe(true));
+    expect(requests.at(-1).body).not.toHaveProperty('report_observation_ids');
   });
 
   it('keeps the newest target visible when an older preview resolves later', async () => {
@@ -173,7 +159,7 @@ describe('ReportModal confirmed research targets', () => {
       estatisticas: { quantidade_amostras: 0, media: null, mediana: null },
       price_evidence: {
         qualitative: true,
-        primary_blockers: [{ reason: 'acceptance_pending' }],
+        primary_blockers: [{ reason: 'missing_indispensable_field' }],
         observations: [{
           id: 'observation-1', description: 'Manutenção mensal documentada',
           comparable_value: 1500, source_unit: 'ANO', comparable_unit: 'MÊS',
@@ -181,7 +167,7 @@ describe('ReportModal confirmed research targets', () => {
             grau: 'Alta', uso: 'principal', justificativa: 'Mesmo equipamento.',
             justificativa_uso: 'Preço documentado.',
           } },
-          transformation: { source_value: 18000, formula: '18000 / 12', statistical_admission_state: 'pending' },
+          transformation: { source_value: 18000, formula: '18000 / 12', rationale: 'Mensalização documentada.' },
           primary_sample: false,
         }],
       },
@@ -191,10 +177,44 @@ describe('ReportModal confirmed research targets', () => {
     expect(view.getByText(/Alta · principal/)).toBeTruthy();
     expect(view.getByText('Mesmo equipamento.')).toBeTruthy();
     expect(view.getByText('Preço documentado.')).toBeTruthy();
-    expect(view.getByText(/Aceite pendente/)).toBeTruthy();
-    expect(view.getByText(/Cálculo bloqueado: acceptance_pending/)).toBeTruthy();
+    expect(view.getByText(/Justificativa: Mensalização documentada/)).toBeTruthy();
+    expect(view.getByText(/Cálculo bloqueado: Falta preencher um dado indispensável/)).toBeTruthy();
     expect(view.getByText('Fora do cálculo atual')).toBeTruthy();
+    expect(view.queryByText(/Referências aptas na prévia/)).toBeNull();
+    expect(view.queryByText('Apta para a prévia')).toBeNull();
     expect(view.queryByText(/Candidatos para a Amostragem/)).toBeNull();
+  });
+
+  it('identifies eligible references independently of the blocked final sample', async () => {
+    respondPreview = async () => jsonResponse({
+      ...preview(targets[0], null),
+      estatisticas: { quantidade_amostras: 0, media: null, mediana: null },
+      estimated_total: null,
+      price_evidence: {
+        qualitative: true,
+        preview_eligible: ['ready'],
+        primary_blockers: [{ observation_id: 'blocked', reason: 'duplicate_source' }],
+        observations: [
+          { id: 'ready', description: 'Referência apta', comparable_value: 1500,
+            primary_sample: false, primary_exclusion_reason: 'primary_population_blocked' },
+          { id: 'blocked', description: 'Referência duplicada', comparable_value: 2000,
+            primary_sample: false, primary_exclusion_reason: 'duplicate_source' },
+          { id: 'complementary', description: 'Referência complementar',
+            primary_sample: false, primary_exclusion_reason: 'outside_primary_sample' },
+        ],
+      },
+    });
+    const view = render(<ReportModal />);
+    const eligible = await view.findByText('Apta para a prévia');
+    expect(eligible.parentElement.textContent).toContain('Referência apta');
+    expect(eligible.parentElement.textContent).toContain('Fora do cálculo atual');
+    expect(view.getByText(/Referências aptas na prévia/).textContent).toContain('1');
+    const blocked = view.getByText(/Aguardando ajuste: Há mais de uma referência da mesma fonte/);
+    expect(blocked.parentElement.textContent).toContain('Referência duplicada');
+    expect(view.getByText('Fora da seleção principal').parentElement.textContent).toContain('Referência complementar');
+    expect(view.queryByText('Incluída no cálculo')).toBeNull();
+    expect(view.queryByText('duplicate_source')).toBeNull();
+    expect(view.queryByText(/Total estimado:/)).toBeNull();
   });
 
   it('renders canonical qualitative empty evidence without legacy samples or fabricated prices', async () => {
@@ -202,13 +222,42 @@ describe('ReportModal confirmed research targets', () => {
       ...preview(targets[0], null),
       estimated_total: null,
       estatisticas: { quantidade_amostras: 0, media: null, mediana: null },
-      price_evidence: { qualitative: true, observations: [], primary_blockers: [] },
+      price_evidence: { qualitative: true, observations: [], primary_blockers: [], preview_eligible: [] },
     });
     const view = render(<ReportModal />);
     await view.findByText('Nenhuma observação de preço registrada para este alvo.');
+    expect(view.getByText(/Referências aptas na prévia/).textContent).toContain('0');
     expect(view.queryByText(/Candidatos para a Amostragem/)).toBeNull();
     expect(view.queryByText('R$ 0,00')).toBeNull();
     expect(view.queryByText(/Total estimado:/)).toBeNull();
+  });
+
+  it('shows a single global download failure after switching workspaces', async () => {
+    const regularFetch = fetch.getMockImplementation();
+    let resolveDownload;
+    fetch.mockImplementation(async (url, options) => {
+      if (url.endsWith('/pdfs-emitidos/report-1/download')) {
+        return new Promise(resolve => { resolveDownload = resolve; });
+      }
+      if (url.endsWith('/workspace-1/relatorio/pdfs-emitidos')) {
+        return jsonResponse([{ id: 'report-1', filename: 'Pesquisa A.pdf', workspace_id: 'workspace-1' }]);
+      }
+      return regularFetch(url, options);
+    });
+    useWorkspaceStore.setState({ currentWorkspace: { id: 'workspace-1', nome: 'Pesquisa A' } });
+    const view = render(<><AppStatusNotice /><ReportModal /></>);
+    fireEvent.click(await view.findByRole('button', { name: 'Baixar original' }));
+    await waitFor(() => expect(resolveDownload).toBeTypeOf('function'));
+    act(() => {
+      useWorkspaceStore.getState().setReportModalOpen(false);
+      useWorkspaceStore.setState({ currentWorkspace: { id: 'workspace-2', nome: 'Pesquisa B' } });
+    });
+    await act(async () => resolveDownload({
+      ok: false, json: async () => ({ detail: 'Arquivo indisponível' }),
+    }));
+    expect(view.getAllByRole('alert')).toHaveLength(1);
+    expect(view.getByRole('alert').textContent).toBe('Falha ao baixar “Pesquisa A.pdf” (workspace “Pesquisa A”): Arquivo indisponível');
+    expect(useWorkspaceStore.getState().issuedReportHistoryError).toBeNull();
   });
 
   it('shows a preview error and keeps export disabled until the selected target can be retried', async () => {
