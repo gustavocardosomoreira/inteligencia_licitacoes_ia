@@ -299,7 +299,7 @@ doc = TipoDocumentoId(11)  # Ata de Registro de Preço
 
 > **`domain:researchCohort`** — User-curated set of candidates intended for joint work.
 > It is distinct from the complete directory, temporary execution queue, eligible evidence
-> set, and immutable sample attached to a report.
+> set, and history of issued PDF reports.
 
 > **`domain:catalogAssistedDiscovery`** — Positive-only discovery lane that evaluates
 > CATMAT/CATSER signals inside Pesquisa de Preços or Benchmarking. It may add or prioritize
@@ -390,8 +390,9 @@ doc = TipoDocumentoId(11)  # Ata de Registro de Preço
 
 > **`domain:priceObservation`** — Evidence-grounded item- or lot-level price with source,
 > candidate, description, unit, quantity, date, price basis, citation, and verification state.
-> It is saved independently of its comparability to any Research Referential; one candidate
-> may contribute zero, one, or several observations.
+> It is saved independently of its comparability to any Research Referential. Its source
+> document is linked to a candidate, which may contribute zero, one, or several observations.
+> A correction or completion keeps the observation's identity.
 > _Avoid_: treating a candidate-level total as automatically usable evidence.
 
 > **`domain:priceObservationProposal`** — Interpretation of explicit source facts for one
@@ -407,16 +408,23 @@ doc = TipoDocumentoId(11)  # Ata de Registro de Preço
 > participation. It is distinct from the item or lot observed in a source.
 
 > **`domain:comparabilityAssessment`** — Revision-specific evaluation that relates a Price
-> Observation to one Reference Target and records structured rationale, dimension scores,
-> overall score, and mismatches. It can change without overwriting the observation.
+> Observation to one Reference Target and records the qualitative grade and its scale,
+> rationale, relevant differences, and intended use in the sample. It can change
+> without overwriting the observation.
 
-> **`domain:partialComparableObservation`** — Price Observation assessed between 50% and
-> 79% against the active referential. It remains visible in the final report with its
-> mismatches but is excluded from primary statistics unless explicitly promoted with rationale.
+> **`domain:comparabilityScale`** — Named qualitative degrees and their meanings for a
+> research/referential, with a default of Muito alta, Alta, Média, Baixa and Incerta.
+> _Avoid_: percentage, numeric score, implicit selection threshold.
 
-> **`domain:directComparableObservation`** — Price Observation whose explicit evidence
-> and structured comparison meet the active threshold, currently 80%, without arithmetic
-> transformation. It is the preferred evidence for the primary sample.
+> **`domain:sampleUse`** — Explicit per-target decision to use a Price Observation in the
+> primary sample, as complementary evidence or outside the sample.
+
+> **`domain:issuedPriceReport`** — PDF actually issued for a Workspace, identified by ID
+> and issuance date, with its original bytes preserved for subsequent consultation.
+> _Avoid_: frozen evidence sample, regenerating a past report from current evidence.
+
+> **`domain:directComparableObservation`** — Price Observation that supports a comparison
+> with a Reference Target on the same price basis, with enough evidence for primary statistical use.
 
 > **`domain:priceBasis`** — Provenance category of a Price Observation. The organizational
 > default prefers `homologated`; `estimated` means an estimated value officially published
@@ -449,13 +457,13 @@ doc = TipoDocumentoId(11)  # Ata de Registro de Preço
 > and the basis requested by the Research Referential. Values are `same_basis`,
 > `derived_from_global`, `converted_basis`, and `unclear`. The relation is interpretation,
 > not a factual attribute of the source observation, and remains independent from the
-> overall comparability score.
+> qualitative comparability grade.
 
 > **`domain:priceBasisTransformation`** — Auditable transformation that preserves an
 > original Price Observation while producing a value on another explicitly stated basis.
 > `derived_from_global` reveals a basis already implicit in an evidenced global value;
-> `converted_basis` changes the observed commercial basis and requires explicit acceptance
-> before its result enters the primary statistical population.
+> `converted_basis` changes the observed commercial basis. Its result is eligible for
+> primary statistics under the research's sample selection and objective eligibility rules.
 > _Avoid_: overwriting the source price, treating every unit spelling difference as a
 > conversion, or using one generic "normalization" label for semantically different acts.
 

@@ -19,7 +19,7 @@ from app.db.models import Base
 
 
 class PriceObservation(Base):
-    """Immutable item- or lot-level price fact with explicit provenance."""
+    """Item- or lot-level price fact with explicit provenance."""
 
     __tablename__ = "price_observations"
     __table_args__ = (
@@ -38,7 +38,7 @@ class PriceObservation(Base):
         String, ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False, index=True
     )
     candidate_id = Column(
-        Integer, ForeignKey("workspace_candidates.id", ondelete="CASCADE"), nullable=False, index=True
+        Integer, ForeignKey("workspace_candidates.id", ondelete="CASCADE"), nullable=True, index=True
     )
     admission_operation_id = Column(String(200), nullable=True)
 
@@ -56,8 +56,9 @@ class PriceObservation(Base):
     observation_level = Column(String, nullable=False, default="item")  # item | lot
     item_key = Column(String, nullable=False)
     description = Column(Text, nullable=False)
+    notes = Column(Text, nullable=True)
     quantity = Column(Float, nullable=True)
-    unit = Column(String, nullable=False)
+    unit = Column(String, nullable=True)
     unit_price = Column(Float, nullable=True)
     total_price = Column(Float, nullable=True)
     observed_at = Column(String, nullable=True)
@@ -88,7 +89,7 @@ class PriceObservation(Base):
 
 
 class PriceComparabilityAssessment(Base):
-    """Append-only interpretation of an observation for one revision."""
+    """Interpretation of an observation for one target and revision."""
 
     __tablename__ = "price_comparability_assessments"
     __table_args__ = (
@@ -124,7 +125,8 @@ class PriceComparabilityAssessment(Base):
     # Historical assessments remain unscoped. Source observations never own
     # this interpretation-specific link to a confirmed reference item/scope.
     reference_target_key = Column(String, nullable=True)
-    score = Column(Float, nullable=False)
+    score = Column(Float, nullable=True)
+    qualitative_json = Column(Text, nullable=True)
     comparability_status = Column(String, nullable=False)  # direct | partial | incompatible | ineligible
     report_visibility = Column(String, nullable=False)  # primary | partial | hidden
     eligible_for_statistics = Column(Boolean, nullable=False, default=False)
@@ -227,7 +229,7 @@ class PriceBasisTransformation(Base):
         String, ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False, index=True
     )
     candidate_id = Column(
-        Integer, ForeignKey("workspace_candidates.id", ondelete="CASCADE"), nullable=False, index=True
+        Integer, ForeignKey("workspace_candidates.id", ondelete="CASCADE"), nullable=True, index=True
     )
     observation_id = Column(
         String, ForeignKey("price_observations.id", ondelete="CASCADE"), nullable=False, index=True
@@ -295,14 +297,11 @@ def _reject_immutable_delete(mapper, connection, target) -> None:
     raise ValueError(f"{target.__class__.__name__} é imutável; a remoção não é permitida")
 
 
-# Facts, interpretations, and frozen snapshots are append-only domain records.
-# Transformation acceptance is the one controlled state transition on its
-# exact audit record.
+# Facts and assessments may be explicitly corrected through the price ledger.
+# Historical findings, receipts and frozen snapshots retain immutability.
 for _immutable_model in (
-    PriceObservation,
     PriceResearchFinding,
     PriceSearchReceipt,
-    PriceComparabilityAssessment,
     FrozenPriceObservation,
 ):
     event.listen(_immutable_model, "before_update", _reject_immutable_update)

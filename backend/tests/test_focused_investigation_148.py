@@ -532,22 +532,22 @@ def test_benchmarking_plan_is_conversational_only_before_capability_ledger(datab
 
 
 def test_focused_child_has_no_generic_analysis_write_and_keeps_price_admission_tools():
-    def obter_detalhes_candidato():
+    def contratacao_detalhes():
         return None
 
-    def ler_documento():
+    def documento_ler():
         return None
 
-    def registrar_observacao_preco():
+    def precos_observacao_salvar():
         return None
 
-    def consultar_pesquisa_precos():
+    def precos_consultar():
         return None
 
-    def registrar_comparabilidade_preco():
+    def precos_comparabilidade_registrar():
         return None
 
-    def transformar_base_preco():
+    def precos_base_transformar():
         return None
 
     def salvar_analise():
@@ -555,22 +555,22 @@ def test_focused_child_has_no_generic_analysis_write_and_keeps_price_admission_t
 
     config = WorkspaceAgentRuntime._deep_analysis_subagent(
         [
-                obter_detalhes_candidato,
-                ler_documento,
-                registrar_observacao_preco,
-                consultar_pesquisa_precos,
-                registrar_comparabilidade_preco,
-                transformar_base_preco,
-                salvar_analise,
-            ]
+            contratacao_detalhes,
+            documento_ler,
+            precos_observacao_salvar,
+            precos_consultar,
+            precos_comparabilidade_registrar,
+            precos_base_transformar,
+            salvar_analise,
+        ]
     )
     child_tool_names = {tool.__name__ for tool in config.tools}
 
-    assert "ler_documento" in child_tool_names
-    assert "registrar_observacao_preco" in child_tool_names
-    assert "consultar_pesquisa_precos" in child_tool_names
-    assert "registrar_comparabilidade_preco" in child_tool_names
-    assert "transformar_base_preco" in child_tool_names
+    assert "documento_ler" in child_tool_names
+    assert "precos_observacao_salvar" in child_tool_names
+    assert "precos_consultar" in child_tool_names
+    assert "precos_comparabilidade_registrar" in child_tool_names
+    assert "precos_base_transformar" not in child_tool_names
     assert "salvar_analise" not in child_tool_names
     assert "fonte" in config.system_instructions.lower()
     assert "verific" in config.system_instructions.lower()
@@ -809,11 +809,11 @@ def test_successor_child_receives_focus_packet_question_checkpoint_and_continuit
         can_resume_provider_trajectory=lambda _provider_ref: False,
     )
 
-    def ler_documento():
+    def documento_ler():
         return None
 
     config = WorkspaceAgentRuntime._deep_analysis_subagent(
-        [ler_documento],
+        [documento_ler],
         trajectory_plan=plan,
         capability="pesquisa_precos",
         question=plan.question,
@@ -828,10 +828,10 @@ def test_successor_child_receives_focus_packet_question_checkpoint_and_continuit
 
 
 def test_benchmarking_child_is_read_only_before_issue_100():
-    def obter_detalhes_candidato():
+    def contratacao_detalhes():
         return None
 
-    def ler_documento():
+    def documento_ler():
         return None
 
     def extrair_tabela_de_precos():
@@ -845,8 +845,8 @@ def test_benchmarking_child_is_read_only_before_issue_100():
 
     config = WorkspaceAgentRuntime._deep_analysis_subagent(
         [
-            obter_detalhes_candidato,
-            ler_documento,
+            contratacao_detalhes,
+            documento_ler,
             extrair_tabela_de_precos,
             comparar_candidato,
             buscar_evidencias_preco,
@@ -856,8 +856,8 @@ def test_benchmarking_child_is_read_only_before_issue_100():
     )
 
     names = {tool.__name__ for tool in config.tools}
-    assert names == {"obter_detalhes_candidato", "ler_documento"}
-    assert "findings canônicos" in config.system_instructions.lower()
+    assert names == {"contratacao_detalhes", "documento_ler"}
+    assert "síntese conversacional e fontes verificáveis" in config.system_instructions.lower()
 
 
 @pytest.mark.asyncio
@@ -939,6 +939,12 @@ async def test_maestro_stream_links_runtime_child_to_investigation(database, mon
         )
     )
     db.commit()
+    investigation = _open_investigation(
+        db,
+        InvestigationCases(PermitAllAuthorizationPolicy(), dossier_cases=_DossierStub(_packet())),
+        ExecutionContext.system("ws-148", subject="test-148"),
+    )
+    investigation_id = investigation.id
     db.close()
 
     class _RuntimeWithChild:
@@ -973,6 +979,7 @@ async def test_maestro_stream_links_runtime_child_to_investigation(database, mon
         metadata={
             "conversation_id": "conv-stream-148",
             "turn_id": "root-stream-148",
+            "investigation_id": investigation_id,
             "focused_candidate_id": 1481,
             "active_referential_revision": "rev-148",
             "workspace_context": {"focus_packet": _packet().to_dict()},
@@ -1096,7 +1103,7 @@ async def test_maestro_stream_falls_back_to_successor_when_proven_resume_fails(
 
 
 @pytest.mark.asyncio
-async def test_maestro_recovers_active_investigation_from_normal_conversation_turn(
+async def test_maestro_recovers_explicitly_referenced_investigation_from_conversation_turn(
     database, monkeypatch
 ):
     monkeypatch.setattr("app.services.maestro_agent.settings.DEEP_ANALYSIS_ENABLED", True)
@@ -1172,6 +1179,7 @@ async def test_maestro_recovers_active_investigation_from_normal_conversation_tu
         metadata={
             "conversation_id": "conv-continuity-148",
             "turn_id": "root-followup-148",
+            "investigation_id": investigation.id,
             "focused_candidate_id": 1481,
             "active_referential_revision": "rev-148",
             "workspace_context": {"focus_packet": _packet().to_dict()},
@@ -1404,10 +1412,10 @@ def test_child_tools_follow_investigation_admission_over_current_workspace_mode(
         ),
     )
 
-    def obter_detalhes_candidato():
+    def contratacao_detalhes():
         return None
 
-    def ler_documento():
+    def documento_ler():
         return None
 
     def extrair_tabela_de_precos():
@@ -1418,8 +1426,8 @@ def test_child_tools_follow_investigation_admission_over_current_workspace_mode(
 
     config = WorkspaceAgentRuntime._deep_analysis_subagent(
         [
-            obter_detalhes_candidato,
-            ler_documento,
+            contratacao_detalhes,
+            documento_ler,
             extrair_tabela_de_precos,
             comparar_candidato,
         ],
@@ -1428,8 +1436,8 @@ def test_child_tools_follow_investigation_admission_over_current_workspace_mode(
     )
 
     assert {tool.__name__ for tool in config.tools} == {
-        "obter_detalhes_candidato",
-        "ler_documento",
+        "contratacao_detalhes",
+        "documento_ler",
     }
 def test_native_child_registration_has_no_workspace_turn_dependency(database, monkeypatch):
     db = database()

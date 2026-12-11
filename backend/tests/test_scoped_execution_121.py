@@ -145,10 +145,10 @@ def test_agent_tool_denial_uses_agent_tool_origin_before_opening_invocation_sess
         return session
 
     def fake_create_domain_tools(db, **_kwargs):
-        def ferramenta(value):
-            return value
+        def contratacoes_listar(visao, busca, filtros, pagina):
+            pytest.fail("A operação não pode executar sem autorização.")
 
-        return [ferramenta]
+        return [contratacoes_listar]
 
     monkeypatch.setattr("app.domain.tools.create_domain_tools", fake_create_domain_tools)
     context = ExecutionContext.system(
@@ -165,7 +165,7 @@ def test_agent_tool_denial_uses_agent_tool_origin_before_opening_invocation_sess
 
     assert len(created_sessions) == 1  # prototype only
     with pytest.raises(AuthorizationDenied, match="negado"):
-        tools[0]("valor")
+        tools[0](visao="contratacoes", busca=None, filtros=None, pagina={"limite": 5, "continuacao": None})
     assert len(created_sessions) == 1
     assert policy.calls[0][0].origin is ExecutionOrigin.AGENT_TOOL
 
@@ -184,10 +184,10 @@ def test_maestro_agent_tool_preserves_http_principal_without_privilege_escalatio
         return session
 
     def fake_create_domain_tools(db, **_kwargs):
-        def ferramenta(value):
-            return value
+        def contratacoes_listar(visao, busca, filtros, pagina):
+            pytest.fail("A operação não pode executar sem autorização.")
 
-        return [ferramenta]
+        return [contratacoes_listar]
 
     monkeypatch.setattr("app.domain.tools.create_domain_tools", fake_create_domain_tools)
     service = MaestroAgentService(
@@ -212,7 +212,10 @@ def test_maestro_agent_tool_preserves_http_principal_without_privilege_escalatio
     )
 
     with pytest.raises(AuthorizationDenied, match="agent tool negada"):
-        tools[0]("valor")
+        tools[0].fn(
+            visao="contratacoes", busca=None, filtros=None,
+            pagina={"limite": 5, "continuacao": None},
+        )
     assert len(created_sessions) == 1  # only prototype; denied before invocation session
     tool_context, call = policy.calls[-1]
     assert tool_context.origin is ExecutionOrigin.AGENT_TOOL

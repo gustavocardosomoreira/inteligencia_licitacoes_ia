@@ -6,6 +6,8 @@
 
 This document defines how Maestro understands a workspace, collaborates with the user, selects candidate contratações, delegates document work, and produces auditable research. It complements the AGY runtime architecture: AGY owns the conversation and agent lifecycle, while application-owned research state remains durable outside chat history.
 
+**2026-12-07 — contratos de ferramentas:** a [spec #193](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/193) rege a interface ativa onde houver divergência com este documento. Em particular, a metodologia de score e os limiares percentuais da seção 7.1 permanecem como referência histórica. O método vigente registra grau qualitativo e uso explícito principal/complementar/fora, com validação objetiva e relatório da população canônica. A pergunta durável é aberta, atualizada e encerrada explicitamente. As consultas e a aquisição não abrem perguntas por efeito colateral. O redesenho geral de prompts e composição de contexto continua na #192.
+
 ## 1. Core model
 
 Maestro is the conversational orchestrator for one workspace. The application must give it enough structured awareness to act intelligently without injecting every item, file, extraction, and document into every turn.
@@ -190,6 +192,13 @@ The complete persisted archive manifest is distinct from the bounded projection 
 Manifest indexing reads archive directory metadata. Hashes, page counts, and document content are added only when already cached or when a selected member is explicitly read. Member extraction and document reading remain separate focused operations. Archive handling enforces bounded nesting, member-count and byte quotas, temporary-directory containment, and rejection of traversal paths, symlinks, device files, and encrypted archives unless a later policy explicitly supports them.
 
 ## 7. Price-research evidence protocol
+
+The current rules for observations, qualitative comparability, sample selection,
+conversions and report history are defined by [ADR-012](../adr/ADR-012-auditable-price-evidence-and-directional-objectives.md)
+and the [price-basis transformation specification](price_basis_transformation_spec.md).
+The prior rules for scoring and evidence validity in section 7.1 and price-basis
+transformations in section 7.5 describe the historical design superseded by those
+references.
 
 ### 7.1 Evidence identity and validity
 

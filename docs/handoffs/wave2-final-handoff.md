@@ -25,11 +25,58 @@ backend destacando tasks. Cancelamento usa o lifecycle/lock do AGY; reasoning pe
 e um processo que morre durante o turno pode perder apenas aquele turno.
 
 Seams customizados que permanecem: auth/workspace e contexto de licitações,
-RouterLLMBridge, `StopHook` de síntese, vínculo persistente conversa do produto ->
+RouterLLMBridge, vínculo persistente conversa do produto ->
 conversa/save-dir AGY, tradução temporária de subagentes para
 `SUBAGENT_*`, e a pequena extensão privada de config exigida pelas versões AGY/
 ag-ui-antigravity instaladas. Nenhum deles deve virar segundo transcript, fila ou
 state machine.
+
+Na branch `codex/maestro-tools`, a [spec #193](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/193)
+substitui o catálogo de domínio anterior. O runtime AG-UI não instala mais o
+`StopHook` de síntese: a pergunta e seu progresso são registrados explicitamente
+pelas ferramentas, inclusive quando há pesquisa de preços sem pergunta aberta.
+Os schemas executáveis ficam em `backend/app/domain/maestro_tool_contracts.schemas.json`.
+As metas de quantidade são aceitas como dados estruturados do usuário no turno,
+validadas contra os alvos confirmados, e não alteradas pelas consultas. Pedidos
+diretos de quantidade em texto, com alvos identificáveis pelo item, descrição ou
+escopo explícito por item, também são reconhecidos na entrada do turno. Pedidos
+ambíguos ou fora desse formato ficam para a interpretação do Maestro; a projeção
+mantém a meta padrão na ausência de um valor estruturado. A expansão é
+interpretada pelo Maestro no contexto do turno. Cabe ao Maestro decidir quando
+chamar `pncp_expandir` e quando o HITL nativo é apropriado; a política e a
+frequência dessa decisão ficam na #192, inclusive para trajetórias filhas. A
+ferramenta não acrescenta trava própria de autorização.
+O contrato determinístico da ferramenta está na [ADR-004](../adr/ADR-004-buscar-pncp-side-effects.md).
+
+Os ajustes pós-revisão da #193 foram implementados em `codex/maestro-tools`.
+A [ADR-012](../adr/ADR-012-auditable-price-evidence-and-directional-objectives.md) e a
+[spec de transformação](../architecture/price_basis_transformation_spec.md)
+definem as regras aprovadas para esta etapa e prevalecem sobre os trechos
+anteriores da #193 em conflito. A comparabilidade é qualitativa na escala ativa,
+com uso explícito por alvo; o score percentual fica somente como alternativa
+futura documentada. `precos_observacao_salvar` cria ou substitui integralmente a
+observação de uma contratação a partir de documento versionado, mantendo o ID
+na correção. Avaliações afetadas são substituídas explicitamente por alvo na
+revisão vigente, sem reaproveitamento de transformações incompatíveis.
+`precos_observacao_excluir_registro_indevido` exige referência exata e justificativa
+para uma observação errada ou duplicada. Alterar o referencial cria nova revisão.
+Conversões fundamentadas preservam o preço original, o convertido, fórmula,
+operandos e justificativa, e seguem a elegibilidade da amostra, sem aceite
+específico. O HITL nativo geral permanece. O histórico de PDFs emitidos (ID, data,
+Workspace e download dos bytes originais) substitui ambos os congelamentos
+de amostra de preços; o relatório de trabalho e a prévia usam os dados atuais.
+A #192 fica fora desta implementação salvo adequações mecânicas. Achados de
+Benchmarking (#100), `aprendizado_propor` (#126) e ferramentas web futuras
+seguem indisponíveis. O teste integrado pela rota AG-UI cobre criação, correção
+com o mesmo ID, conversão fundamentada e exclusão de um preço. O teste de
+relatório confirma que o histórico entrega os bytes originais após mudanças na
+pesquisa. A migração foi validada localmente com dados históricos de teste.
+
+A rodada seguinte removeu o catálogo legado de execução. O Maestro registra a
+comparabilidade e a conversão aplicável em `precos_comparabilidade_registrar`,
+em uma transação. O painel da prévia mostra referências aptas e pendentes antes
+da emissão. Falhas de download de PDF usam o aviso do aplicativo e identificam
+o Workspace de origem quando o usuário já mudou de espaço.
 
 Contrato atual: [ponte completa](../architecture/maestro_agui_full_bridge_contract.md)
 e [migração da conversa](../architecture/maestro_assistant_ui_migration.md).

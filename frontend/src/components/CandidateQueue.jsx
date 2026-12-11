@@ -36,6 +36,8 @@ export function CandidateQueue({
   const browserPageSize = useWorkspaceStore((state) => state.browserPageSize);
   const browserTotals = useWorkspaceStore((state) => state.browserTotals);
   const browserRevealLens = useWorkspaceStore((state) => state.browserRevealLens);
+  const browserContractFilter = useWorkspaceStore((state) => state.browserContractFilter);
+  const browserNavigationRequestId = useWorkspaceStore((state) => state.browserNavigationRequestId);
   const browserScrollTarget = useWorkspaceStore((state) => state.browserScrollTarget);
   const browserScrollPositions = useWorkspaceStore((state) => state.browserScrollPositions);
   const isLoadingBrowser = useWorkspaceStore((state) => state.isLoadingBrowser);
@@ -105,7 +107,12 @@ export function CandidateQueue({
 
   useEffect(() => {
     setTextSearch(browserQuery || '');
-  }, [browserQuery]);
+  }, [browserQuery, browserNavigationRequestId]);
+
+  useLayoutEffect(() => {
+    setRecentlyAddedOnly(false);
+    setHighlightedCandidateId(null);
+  }, [browserNavigationRequestId, workspaceId]);
 
   useEffect(() => {
     if (isLoadingBrowser || previousBrowserViewRef.current === browserView) return undefined;
@@ -163,6 +170,8 @@ export function CandidateQueue({
     list.scrollTop = lastScrollTopRef.current;
     setIsToolbarHidden(false);
     setHighlightedCandidateId(String(browserScrollTarget));
+    if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
+    highlightTimerRef.current = setTimeout(() => setHighlightedCandidateId(null), 3500);
     consumeBrowserScrollTarget();
   }, [
     browserScrollTarget,
@@ -256,6 +265,11 @@ export function CandidateQueue({
     <section
       className="candidate-queue workspace-browser"
       data-testid="workspace-browser"
+      data-maestro-browser-workspace={workspaceId}
+      data-maestro-browser-request={browserNavigationRequestId}
+      data-maestro-browser-loading={String(isLoadingBrowser)}
+      data-maestro-browser-view={browserView}
+      data-maestro-open-candidate={hasCandidateDetail ? selectedCandidateDetail?.candidate?.id : undefined}
       data-appearance={workspaceBrowserAppearance}
       data-detail-placement={workspaceDetailPlacement}
       data-toolbar-hidden={String(isToolbarHidden)}
@@ -366,6 +380,12 @@ export function CandidateQueue({
 
       )}
 
+      {browserContractFilter && (
+        <div className="workspace-browser-reveal" role="status">
+          <span>Filtro de contratações do Maestro ({filteredTotal} de {browserContractFilter.length}).</span>
+          <button type="button" onClick={() => searchBrowser('')}>Restaurar acervo</button>
+        </div>
+      )}
       {browserRevealLens && (
         <div className="workspace-browser-reveal" role="status">
           <span>Contratação revelada temporariamente fora do filtro “{browserRevealLens.query}”.</span>
@@ -402,6 +422,7 @@ export function CandidateQueue({
           ) : (
             rows.flatMap((candidate, index) => [
               <div key={candidate.id} data-candidate-id={candidate.id}
+                data-maestro-highlighted={String(String(candidate.id) === String(highlightedCandidateId))}
                 data-detail-attached={index === detailIndex && isPreviewOpen ? 'true' : undefined}>
                 <CandidateCard
                   candidate={candidate}

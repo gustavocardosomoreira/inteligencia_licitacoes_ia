@@ -55,9 +55,12 @@ removeu nem reinterpretou essas funcionalidades.
 
 O Maestro conserva somente extensões de produto que as bibliotecas não podem
 assumir: auth/escopo de workspace, contexto e ferramentas de licitações,
-RouterLLMBridge, a regra de síntese via `StopHook`, o vínculo persistente
+RouterLLMBridge, o vínculo persistente
 WorkspaceConversation -> conversa/save-dir do AGY, e pequenos adaptadores para
 lacunas comprovadas nas versões instaladas.
+
+A spec #193 substitui a regra de síntese via `StopHook` por registro de progresso
+e conclusão explícita de perguntas no catálogo de domínio.
 
 As duas lacunas técnicas atuais são delimitadas: tradução de subagentes AGY para
 eventos nativos `SUBAGENT_*` do AG-UI e persistência do payload de resultado de

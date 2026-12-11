@@ -490,9 +490,9 @@ export function CandidateCard({ candidate, isHighlighted = false, variant: _vari
                 Priorizar
               </button>}
               <button type="button"
-                onClick={event => handleDisposition(event, 'excluded', 'Excluído pelo usuário da fila automática e da amostra padrão')}
+                onClick={event => handleDisposition(event, 'excluded', 'Excluído pelo usuário da fila automática de pesquisa')}
                 disabled={isUpdatingDisposition || !hasReferentialRevision}
-                title={hasReferentialRevision ? 'Excluir da fila automática e da amostra padrão' : 'Aguardando revisão referencial ativa'}>
+                title={hasReferentialRevision ? 'Excluir da fila automática de pesquisa' : 'Aguardando revisão referencial ativa'}>
                 Excluir
               </button>
               {userDisposition === 'prioritized' && <button type="button"

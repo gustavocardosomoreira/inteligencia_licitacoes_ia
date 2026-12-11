@@ -17,6 +17,7 @@ from app.workspace_core import AuthorizationDenied, PermitAllAuthorizationPolicy
 @pytest.fixture
 def product(tmp_path):
     from app.api.agui_endpoints import create_product_agui_router
+    from app.investigation import progress_persistence
     from app.services.maestro_agui_runtime import MaestroAguiRuntime
     from app.services.maestro_agent import MaestroAgentService
     from tests.test_maestro_agui_bridge import LocalRouter
@@ -85,6 +86,7 @@ def test_scope_and_references_are_validated_before_starting_agent(product):
     assert client.post(BASE.replace("/w/", "/other/") + "/run", json=payload(workspace_id="other")).status_code == 404
     assert client.post(BASE + "/run", json=payload(workspace_id="other")).status_code == 400
     assert client.post(BASE + "/run", json=payload(candidate_ids=[99999])).status_code == 404
+    assert client.post(BASE + "/run", json=payload("Verifique @candidate-99999")).status_code == 404
     assert client.post(BASE + "/run", json=payload(investigation_id="missing")).status_code == 404
 
     class Deny(PermitAllAuthorizationPolicy):
@@ -220,8 +222,10 @@ def test_native_question_resume_and_domain_tool_stays_live_protocol_state(produc
         router.calls.append(messages)
         n = len(router.calls)
         if n <= 2:
-            name = "ask_question" if n == 1 else "listar_fontes_referenciais"
-            args = {"Questions": [{"Question": "Choose the demo option.", "Options": ["Alpha", "Beta"], "IsMultiSelect": False}]} if n == 1 else {}
+            name = "ask_question" if n == 1 else "contratacoes_listar"
+            args = {"Questions": [{"Question": "Choose the demo option.", "Options": ["Alpha", "Beta"], "IsMultiSelect": False}]} if n == 1 else {
+                "visao": "contratacoes", "pagina": {"limite": 5, "continuacao": None},
+            }
             yield {"choices": [{"delta": {"role": "assistant", "tool_calls": [{
                 "index": 0, "id": f"call-{n}", "type": "function", "function": {
                     "name": name, "arguments": json.dumps(args)}}]}, "finish_reason": "tool_calls"}]}
@@ -240,13 +244,413 @@ def test_native_question_resume_and_domain_tool_stays_live_protocol_state(produc
     done = events(client.post(BASE + "/run", json=resumed))
     assert done[-1]["type"] == "RUN_FINISHED", done
     assert "Alpha" in str(router.calls[1])
-    call = next(e for e in done if e["type"] == "TOOL_CALL_START" and e["toolCallName"] == "listar_fontes_referenciais")
+    call = next(e for e in done if e["type"] == "TOOL_CALL_START" and e["toolCallName"] == "contratacoes_listar")
     result = next(e for e in done if e["type"] == "TOOL_CALL_RESULT" and e["toolCallId"] == call["toolCallId"])
     assert result["content"]
     snapshot = client.get(BASE + "/history")
     assert snapshot.status_code == 200, snapshot.text
     assert not [m for m in snapshot.json()["messages"] if m["role"] == "tool"]
     assert [m["content"] for m in snapshot.json()["messages"] if m["role"] == "assistant"] == ["completed"]
+
+
+@pytest.mark.parametrize("explicit", [True, False])
+def test_expansion_uses_user_decision_before_ingestion(product, monkeypatch, explicit):
+    from types import SimpleNamespace
+    from app.db.workspace_models import WorkspaceCandidate, WorkspaceExpansionReceipt
+    from app.services.ingestion import IngestionService
+    from tests.test_maestro_agui_bridge import SubagentRouter
+
+    client, router, _, sessions = product
+    contract = SimpleNamespace(
+        numero_controle_pncp="00394411000109-1-000001/2026",
+        title="Água mineral", description="Água mineral", valorTotalEstimado=1000,
+        valorTotalHomologado=800, orgao_nome="Prefeitura", uf="RJ",
+        data_publicacao_pncp="2026-10-01",
+    )
+    queries = []
+
+    def contracts(self, term, **kwargs):
+        queries.append(term)
+        return {"items": [contract], "raw_count": 1, "has_more": False, "total": 1}
+
+    monkeypatch.setattr(IngestionService, "buscar_pagina_contratacoes", contracts)
+    monkeypatch.setattr("app.hydration_gateway.wake_after_candidate_commit", lambda _: None)
+
+    async def expand_then_reply(messages, **kwargs):
+        router.calls.append(messages)
+        if len(router.calls) == 1:
+            assert "propor uma ampliação exige decisão prévia" in str(messages)
+            expansion = next(tool["function"] for tool in kwargs["tools"]
+                             if tool["function"]["name"] == "pncp_expandir")
+            assert "propor uma ampliação não autoriza" in expansion["description"]
+            if not explicit:
+                yield SubagentRouter.tool("ask_question", {"Questions": [{
+                    "Question": "Autoriza ampliar o acervo para água mineral?",
+                    "Options": ["Autorizar", "Manter acervo"], "IsMultiSelect": False,
+                }]}, "expansion-decision")
+                return
+        if len(router.calls) == (1 if explicit else 2):
+            if not explicit:
+                assert "Autorizar" in str(messages)
+            yield SubagentRouter.tool("pncp_expandir", {
+                "consulta": "água mineral", "origem": "contratacoes",
+                "valor_informado": "sem_restricao", "pagina": 1, "tamanho_pagina": 5,
+                "alvo": None, "filtros": None, "incorporar": True,
+            }, "expand-acervo")
+            return
+        yield {"choices": [{"delta": {"role": "assistant", "content": "Acervo ampliado."},
+                            "finish_reason": "stop"}]}
+
+    router.astream_raw = expand_then_reply
+    initial = payload("Amplie o acervo com água mineral." if explicit else "Avalie o acervo atual.")
+    done = events(client.post(BASE + "/run", json=initial))
+    if not explicit:
+        assert done[-1]["outcome"]["interrupts"][0]["reason"] == "ask_question"
+        assert not queries
+        with sessions() as db:
+            assert db.query(WorkspaceCandidate).count() == 0
+            assert db.query(WorkspaceExpansionReceipt).count() == 0
+        interrupt = done[-1]["outcome"]["interrupts"][0]
+        resumed = {**initial, "runId": "expansion-resume", "resume": [{
+            "interruptId": interrupt["id"], "status": "resolved", "payload": "Autorizar",
+        }]}
+        done = events(client.post(BASE + "/run", json=resumed))
+    assert done[-1]["type"] == "RUN_FINISHED", done
+    assert not done[-1].get("outcome", {}).get("interrupts"), done
+    assert queries == ["água mineral"]
+    with sessions() as db:
+        assert db.query(WorkspaceCandidate).count() == 1
+        assert db.query(WorkspaceExpansionReceipt).count() == 1
+
+
+def test_active_catalog_read_and_multiple_references_do_not_open_question(product):
+    from app.db.workspace_models import WorkspaceCandidate
+    from app.investigation.persistence import WorkspaceInvestigation
+    from app.domain.maestro_tool_schema import tool_schema
+    from jsonschema import Draft202012Validator
+
+    client, router, _, sessions = product
+    with sessions() as db:
+        db.add_all([
+            WorkspaceCandidate(id=41, workspace_id="w", numero_controle_pncp="a", title="Água"),
+            WorkspaceCandidate(id=42, workspace_id="w", numero_controle_pncp="b", title="Água mineral"),
+        ])
+        db.commit()
+
+    async def read_then_reply(messages, **kwargs):
+        router.calls.append(messages)
+        if len(router.calls) == 1:
+            names = {tool["function"]["name"] for tool in kwargs["tools"]}
+            assert {
+                "contratacoes_listar", "contratacao_detalhes", "itens_referencia_listar",
+                "documentos_listar", "documento_ler", "pncp_expandir", "pergunta_iniciar",
+                "progresso_consultar", "progresso_registrar", "pergunta_concluir",
+                "precos_consultar", "precos_observacao_salvar",
+                "precos_observacao_excluir_registro_indevido",
+                "precos_comparabilidade_registrar",
+            } <= names
+            assert not names.intersection({
+                "consultar_pesquisa_precos", "salvar_analise", "registrar_sintese_pesquisa_precos",
+                "contratacao_analise_registrar", "aprendizado_propor", "web_pesquisar", "web_ler",
+                "precos_observacao_registrar", "precos_base_transformar",
+            })
+            assert "@candidate-41" in str(messages) and "@candidate-42" in str(messages)
+            yield {"choices": [{"delta": {"role": "assistant", "tool_calls": [{
+                "index": 0, "id": "read-acervo", "type": "function", "function": {
+                    "name": "contratacoes_listar", "arguments": json.dumps({
+                        "visao": "contratacoes", "pagina": {"limite": 5, "continuacao": None},
+                    })}}]}, "finish_reason": "tool_calls"}]}
+        else:
+            yield {"choices": [{"delta": {"role": "assistant", "content": "Duas contratações."}, "finish_reason": "stop"}]}
+
+    router.astream_raw = read_then_reply
+    done = events(client.post(BASE + "/run", json=payload("Quantas contratações? @candidate-42", candidate_ids=[41])))
+    assert done[-1]["type"] == "RUN_FINISHED", done
+    result = next(event for event in done if event["type"] == "TOOL_CALL_RESULT")
+    content = json.loads(result["content"])
+    Draft202012Validator(tool_schema("contratacoes_listar", "output")).validate(content)
+    assert content["dados"]["colecao"]["total"] == 2
+    with sessions() as db:
+        assert db.query(WorkspaceInvestigation).count() == 0
+
+
+def test_price_correction_and_conversion_through_public_agui(product, monkeypatch, tmp_path):
+    from reportlab.pdfgen import canvas
+
+    from app.db.workspace_models import WorkspaceCandidate
+    from app.domain.maestro_acervo import reference_item_id
+    from app.procurement import document_sources
+    from app.services.candidate_decision_service import CandidateDecisionService
+    from app.services.pdf_extraction import extrair_de_arquivo
+    from app.workspace_core.referential import ReferentialRevisionService
+    from tests.test_maestro_agui_bridge import SubagentRouter
+
+    client, router, _, sessions = product
+    referentials = ReferentialRevisionService(CandidateDecisionService())
+    with sessions() as db:
+        db.add(WorkspaceCandidate(id=41, workspace_id="w", numero_controle_pncp="a", title="Água"))
+        db.get(Workspace, "w").criterios_json = json.dumps({"entry_reference": {"itens": [
+            {"numero": "1", "descricao": "Água", "unidade": "UN", "quantidade": 1},
+        ]}})
+        db.commit()
+        referentials.confirm_revision(db, "w", "rev-1", actor="test")
+        scale = referentials.comparability_scale(db, "w", "rev-1")["referencia"]
+
+    monkeypatch.setattr(document_sources, "DEFAULT_DOCUMENT_STORAGE", tmp_path)
+    path = tmp_path / "contrato.pdf"
+    pdf = canvas.Canvas(str(path))
+    pdf.drawString(40, 760, "Caixa com 10 unidades. Preco por caixa: R$ 100,00.")
+    pdf.save()
+    document = document_sources.DocumentSourceStore().publish(
+        workspace_id="w", candidate_id=41,
+        source={"source_identity": "pncp:a:contrato:1:1", "arquivo_id": 1,
+                "source_type": "contrato", "numero_controle_pncp": "a"},
+        extraction=extrair_de_arquivo(str(path)), pdf_path=str(path),
+    )
+    target = reference_item_id("w", "rev-1:item:1")
+    report_args = {"visao": "relatorio", "alvos": [target], "contratacao": None,
+                   "observacao": None, "pagina": {"limite": 5, "continuacao": None},
+                   "transformacao": None, "incluir_historico": False}
+    fact = {"item_fonte": "1", "nivel": "item", "descricao": "Água em caixa",
+            "base_preco": "homologado", "unidade": "CAIXA", "quantidade": 1,
+            "preco_unitario": 100, "preco_total": 100, "data_preco": "2026-10-01",
+            "observacoes": "Unidade de fornecimento inferida do preço por caixa."}
+    evaluation = {"alvo": target, "escala": scale, "grau": "Alta",
+                  "justificativa": "Mesma água em embalagem identificada.",
+                  "uso": "principal", "justificativa_uso": "Base ajustada para unidade.",
+                  "dimensoes": [], "diferencas": [], "unidade_compreendida": True,
+                  "relacao_base": "convertida"}
+    async def research(messages, **kwargs):
+        router.calls.append(messages)
+        step = len(router.calls)
+        if step > 1:
+            result = json.loads(messages[-1].content.split("```json", 1)[-1].split("```", 1)[0])
+            assert result["estado"] in {"sucesso", "parcial", "vazio"}, result
+            data = result["dados"]
+        if step == 1:
+            name = "documento_ler"
+            args = {"documento": document["source_ref"], "selecao": {"tipo": "inicio"}}
+        elif step == 2:
+            fact.update(documento=data["documento_lido"], trechos=[row["referencia"] for row in data["trechos"]])
+            name, args = "precos_observacao_salvar", {"observacao": {**fact, "preco_unitario": 120}}
+        elif step == 3:
+            evaluation["observacao"] = data["observacao"]["referencia"]
+            evaluation["conversao"] = {
+                "base_origem": "caixa", "base_destino": "unidade", "campo_valor": "unitario",
+                "divisores": [{"nome": "conteúdo", "valor": 10,
+                               "suporte": [{"documento": fact["documento"], "trechos": fact["trechos"]}]}],
+                "justificativa": "A caixa contém 10 unidades.",
+            }
+            name, args = "precos_comparabilidade_registrar", {"avaliacao": evaluation}
+        elif step == 4:
+            assert data["transformacao"]["valor_resultante"] == 12
+            name = "precos_observacao_salvar"
+            args = {"observacao": fact, "substitui": evaluation["observacao"], "avaliacoes": [evaluation]}
+        elif step == 5:
+            assert data["observacao"]["referencia"] == evaluation["observacao"]
+            assert data["observacao"]["observacoes"] == fact["observacoes"]
+            name, args = "precos_consultar", report_args
+        elif step == 6:
+            assert data["relatorios"][0]["estatisticas"]["mediana"] == 10
+            assert data["transformacoes"][0]["valor_original"] == 100
+            assert data["transformacoes"][0]["valor_resultante"] == 10
+            name = "precos_observacao_excluir_registro_indevido"
+            args = {"observacao": evaluation["observacao"], "justificativa": "Conferência identificou duplicidade."}
+        elif step == 7:
+            name, args = "precos_consultar", report_args
+        else:
+            assert data["relatorios"][0]["estatisticas"]["quantidade"] == 0
+            yield {"choices": [{"delta": {"role": "assistant", "content": "Conferência concluída."},
+                                "finish_reason": "stop"}]}
+            return
+        yield SubagentRouter.tool(name, args, f"price-{step}")
+
+    router.astream_raw = research
+    done = events(client.post(BASE + "/run", json=payload("Confira o preço deste item e corrija duplicatas.")))
+    assert done[-1]["type"] == "RUN_FINISHED", done
+    assert len(router.calls) == 8
+
+
+def test_explicit_questions_and_price_progress_share_product_catalog(product):
+    from app.investigation.persistence import WorkspaceInvestigation
+    from app.db.workspace_models import WorkspaceCandidate
+    from app.services.candidate_decision_service import CandidateDecisionService
+    from app.workspace_core.referential import ReferentialRevisionService
+    from tests.test_maestro_agui_bridge import SubagentRouter
+
+    client, router, _, sessions = product
+    with sessions() as db:
+        db.add(WorkspaceCandidate(id=41, workspace_id="w", numero_controle_pncp="a", title="Água"))
+        db.get(Workspace, "w").criterios_json = json.dumps({"entry_reference": {"itens": [
+            {"numero": "1", "descricao": "Água", "unidade": "UN", "quantidade": 1}]}})
+        db.commit()
+        ReferentialRevisionService(CandidateDecisionService()).confirm_revision(db, "w", "rev-1", actor="test")
+
+    page = {"limite": 5, "continuacao": None}
+    question_refs = []
+    question_bases = []
+    price_scope = {"tipo": "pesquisa_precos"}
+
+    async def scripted_research(messages, **kwargs):
+        router.calls.append(messages)
+        step = len(router.calls)
+        if step > 1:
+            result = json.loads(messages[-1].content.split("```json", 1)[-1].split("```", 1)[0])
+            assert result["estado"] in {"sucesso", "vazio"}, result
+            data = result["dados"]
+            if step in (2, 3):
+                question_refs.append(data["pergunta"])
+                question_bases.append(data["base_progresso"])
+        if step in (1, 2):
+            name = "pergunta_iniciar"
+            args = {"pergunta": ["Prazo de entrega?", "Critérios de seleção?"][step - 1],
+                    "finalidade": "benchmarking", "contratacoes": ["@candidate-41"], "alvos": []}
+        elif step in (3, 4):
+            i = step - 3
+            name = "progresso_registrar"
+            args = {"escopo": {"tipo": "pergunta", "pergunta": question_refs[i]},
+                    "base_progresso": question_bases[i], "anotacao": f"Análise {i + 1}",
+                    "pendencias": ["Conferir edital"], "cobertura": None, "achados": []}
+        elif step == 5:
+            name = "precos_consultar"
+            args = {"visao": "resumo", "alvos": None, "contratacao": None, "observacao": None,
+                    "pagina": page, "transformacao": None, "incluir_historico": False}
+        elif step == 6:
+            assert len(data["alvos"]) == 1
+            name = "progresso_consultar"
+            args = {"escopo": price_scope, "contratacoes": None, "pagina": page,
+                    "populacao": None, "visao": "resumo"}
+        elif step == 7:
+            name = "progresso_registrar"
+            args = {"escopo": price_scope, "base_progresso": data["base_progresso"],
+                    "anotacao": "Preços ainda não localizados", "pendencias": None,
+                    "cobertura": None, "achados": []}
+        elif step == 8:
+            name = "pergunta_concluir"
+            args = {"pergunta": question_refs[0], "resultado": "concluida_com_limitacoes",
+                    "justificativa": "Edital incompleto", "achados": []}
+        else:
+            yield {"choices": [{"delta": {"role": "assistant", "content": "Resultado parcial."},
+                                "finish_reason": "stop"}]}
+            return
+        yield SubagentRouter.tool(name, args, f"research-{step}")
+
+    router.astream_raw = scripted_research
+    done = events(client.post(BASE + "/run", json=payload("Investigue as duas perguntas e consulte preços.")))
+    assert done[-1]["type"] == "RUN_FINISHED", (done, len(router.calls), router.calls[-1][-1])
+    assert len(router.calls) == 9
+    assert len(set(question_refs)) == 2
+    with sessions() as db:
+        assert db.query(WorkspaceInvestigation).filter_by(status="completed").count() == 1
+        assert db.query(WorkspaceInvestigation).filter_by(status="open").count() == 1
+
+
+@pytest.mark.parametrize("open_question", [False, True])
+def test_price_response_can_finish_without_compulsory_synthesis(product, open_question):
+    from app.investigation.persistence import WorkspaceInvestigation
+    from app.investigation.progress_persistence import WorkspaceProgressRevision
+    from app.services.candidate_decision_service import CandidateDecisionService
+    from app.workspace_core.referential import ReferentialRevisionService
+    from tests.test_maestro_agui_bridge import SubagentRouter
+
+    client, router, _, sessions = product
+    with sessions() as db:
+        db.get(Workspace, "w").modo_operacao = "pesquisa_precos"
+        db.commit()
+        ReferentialRevisionService(CandidateDecisionService()).confirm_revision(
+            db, "w", "rev-1", actor="test",
+        )
+
+    async def scripted_research(messages, **kwargs):
+        router.calls.append(messages)
+        if len(router.calls) == 1:
+            if open_question:
+                yield SubagentRouter.tool("pergunta_iniciar", {
+                    "pergunta": "Quais preços existem?", "finalidade": "pesquisa_precos",
+                    "contratacoes": [], "alvos": [],
+                }, "price-question")
+            else:
+                yield SubagentRouter.tool("precos_consultar", {
+                    "visao": "resumo", "alvos": None, "contratacao": None,
+                    "observacao": None, "pagina": {"limite": 5, "continuacao": None},
+                    "transformacao": None, "incluir_historico": False,
+                }, "price-read")
+            return
+        result = json.loads(messages[-1].content.split("```json", 1)[-1].split("```", 1)[0])
+        assert result["estado"] in {"sucesso", "vazio"}, result
+        yield {"choices": [{"delta": {"role": "assistant", "content": "Resultado parcial."},
+                            "finish_reason": "stop"}]}
+
+    router.astream_raw = scripted_research
+    done = events(client.post(BASE + "/run", json=payload("Consulte os preços.")))
+    assert done[-1]["type"] == "RUN_FINISHED", done
+    assert len(router.calls) == 2
+    with sessions() as db:
+        assert db.query(WorkspaceInvestigation).filter_by(status="open").count() == int(open_question)
+        assert db.query(WorkspaceProgressRevision).count() == int(open_question)
+
+
+@pytest.mark.parametrize("structured", [True, False])
+def test_explicit_price_collection_goals_are_scoped_to_the_user_turn(product, structured):
+    from app.api.workspace_endpoints import _validated_price_collection_goals
+    from app.domain.maestro_acervo import reference_item_id
+    from app.services.candidate_decision_service import CandidateDecisionService
+    from app.workspace_core.referential import ReferentialRevisionService
+    from tests.test_maestro_agui_bridge import SubagentRouter
+
+    client, router, _, sessions = product
+    with sessions() as db:
+        db.get(Workspace, "w").criterios_json = json.dumps({"entry_reference": {"itens": [
+            {"numero": "1", "descricao": "Água", "unidade": "UN", "quantidade": 1},
+            {"numero": "2", "descricao": "Copo", "unidade": "UN", "quantidade": 1},
+        ]}})
+        db.commit()
+        ReferentialRevisionService(CandidateDecisionService()).confirm_revision(db, "w", "rev-1", actor="test")
+    target = reference_item_id("w", "rev-1:item:1")
+    other = reference_item_id("w", "rev-1:item:2")
+    with sessions() as db:
+        assert _validated_price_collection_goals(db, "w", {}, "Busque 8 referências por item.") == {
+            target: 8, other: 8,
+        }
+        assert _validated_price_collection_goals(db, "w", {}, "Quero 4 preços para o item 2.") == {other: 4}
+        for message in (
+            "Temos 4 preços de água?", "Não quero 4 preços de água.",
+            "Quero 4 preços.", "Quero 4 preços de água ou 7 de copos.",
+            "Quero 4 preços de água e 7 de água.", "Quero 4 preços de outro objeto.",
+        ):
+            assert _validated_price_collection_goals(db, "w", {}, message) == {}, message
+    assert client.post(BASE + "/run", json=payload(
+        "Consulta", price_collection_goals={"refitem_invalid": 2},
+    )).status_code == 422
+    assert client.post(BASE + "/run", json=payload(
+        "Consulta", price_collection_goals={"todos": True},
+    )).status_code == 422
+
+    async def consult_then_reply(messages, **kwargs):
+        router.calls.append(messages)
+        if len(router.calls) % 2:
+            yield SubagentRouter.tool("precos_consultar", {
+                "visao": "resumo", "alvos": None, "contratacao": None, "observacao": None,
+                "pagina": {"limite": 5, "continuacao": None}, "transformacao": None,
+                "incluir_historico": False,
+            }, f"consult-{len(router.calls)}")
+        else:
+            yield {"choices": [{"delta": {"role": "assistant", "content": "Consulta feita."},
+                                "finish_reason": "stop"}]}
+
+    router.astream_raw = consult_then_reply
+    config = {"price_collection_goals": {"todos": 7, target: 2}} if structured else {}
+    first = events(client.post(BASE + "/run", json=payload(
+        "Quero dois preços de água e sete de copos.", **config,
+    )))
+    assert first[-1]["type"] == "RUN_FINISHED"
+    result = json.loads(next(event["content"] for event in first if event["type"] == "TOOL_CALL_RESULT"))
+    assert {row["alvo"]: row["meta"] for row in result["dados"]["alvos"]} == {target: 2, other: 7}
+    assert all(row["minimo"] == 3 for row in result["dados"]["alvos"])
+    second = events(client.post(BASE + "/run", json=payload("Consulte novamente.", "u2")))
+    assert second[-1]["type"] == "RUN_FINISHED"
+    result = json.loads(next(event["content"] for event in second if event["type"] == "TOOL_CALL_RESULT"))
+    assert {row["alvo"]: row["meta"] for row in result["dados"]["alvos"]} == {target: 5, other: 5}
 
 
 def test_delete_blocks_active_and_parked_native_runs_then_allows_cancelled_conversation(product):

@@ -263,13 +263,13 @@ async def test_runtime_enables_only_main_start_subagent_and_disables_nested_chil
         async def chat(self, _prompt):
             return Response()
 
-    def ler_documento():
+    def documento_ler():
         pass
 
-    def registrar_observacao_preco():
+    def precos_observacao_salvar():
         pass
 
-    def consultar_pesquisa_precos():
+    def precos_consultar():
         pass
 
     def buscar_pncp():
@@ -283,7 +283,7 @@ async def test_runtime_enables_only_main_start_subagent_and_disables_nested_chil
         maestro_instructions="",
         user_message="analisar profundamente o candidato 1",
         metadata={"system_prompt": "prompt"},
-        tools=[ler_documento, registrar_observacao_preco, consultar_pesquisa_precos, buscar_pncp],
+        tools=[documento_ler, precos_observacao_salvar, precos_consultar, buscar_pncp],
     )
     runtime = WorkspaceAgentRuntime(
         MagicMock(), bridge_factory=lambda **_: Bridge(), agent_factory=FakeAgent
@@ -302,9 +302,9 @@ async def test_runtime_enables_only_main_start_subagent_and_disables_nested_chil
     assert child.name == "deep-document-analysis"
     assert child.capabilities.enabled_tools == []
     assert {tool.__name__ for tool in child.tools} == {
-        "ler_documento",
-        "registrar_observacao_preco",
-        "consultar_pesquisa_precos",
+        "documento_ler",
+        "precos_observacao_salvar",
+        "precos_consultar",
     }
 
 
