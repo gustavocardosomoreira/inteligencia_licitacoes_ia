@@ -5,6 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useAgUiInterrupts } from '@assistant-ui/react-ag-ui';
 import { MaestroWorkspaceRuntimes } from '../components/MaestroWorkspaceRuntimes';
 import ChatComposer from '../components/ChatComposer';
+import { CandidateQueue } from '../components/CandidateQueue';
+import navigationParameters from './interfaceNavegar.schema.json';
 import { AgentChatWindow } from '../components/AgentChatWindow';
 import { useWorkspaceStore } from '../store/workspaceStore';
 
@@ -68,10 +70,10 @@ function NativeInterrupts() {
   return <output data-testid="native-interrupts">{interrupts.map(i => i.id).join(',')}</output>;
 }
 
-function mount({ withComposer = false } = {}) {
+function mount({ withComposer = false, withBrowser = false } = {}) {
   let adapter;
   render(<MaestroWorkspaceRuntimes workspaceId="ws" apiBase="http://maestro.test">
-    {current => { adapter = current; return withComposer ? <><ChatComposer handleSendMessage={current.onNewMessage} isRunning={current.isRunning} /><NativeInterrupts /></> : null; }}
+    {current => { adapter = current; return withBrowser ? <CandidateQueue /> : withComposer ? <><ChatComposer handleSendMessage={current.onNewMessage} isRunning={current.isRunning} /><NativeInterrupts /></> : null; }}
   </MaestroWorkspaceRuntimes>);
   return () => adapter;
 }
@@ -299,6 +301,39 @@ describe('Maestro native AG-UI bridge', () => {
     await waitFor(() => expect(http.runs).toHaveLength(2));
     expect(http.runs[1].body.resume ?? []).toEqual([]);
     expect(http.runs[1].body.messages).toEqual(expect.arrayContaining([expect.objectContaining({ role: 'tool', toolCallId: 'client-tool' })]));
+    await act(async () => http.runs[1].finish());
+  });
+  it('executes interface_navegar through the native frontend tool and resumes with its canonical result', async () => {
+    const http = transport();
+    useWorkspaceStore.setState({ activeTab: 'workspace', hydrationLifecycle: 'idle_complete',
+      browserView: 'editais', browserTotals: { editais: 1, atas: 0, filtered: 1 },
+      candidates: [{ id: 7, title: 'Elevadores' }] });
+    vi.stubGlobal('fetch', async (url, options) => {
+      if (String(url).includes('/browser?')) return json({ rows: [{ candidate_id: 7, title: 'Elevadores' }],
+        offset: 0, total: 1, total_candidates: 1, total_atas: 0 });
+      return http.fetch(url, options);
+    });
+    const current = mount({ withBrowser: true });
+    await waitFor(() => expect(current().runtime.thread.getState().isSendDisabled).toBe(false));
+    await act(async () => { await current().onNewMessage('Restaurar acervo'); });
+    await waitFor(() => expect(http.runs).toHaveLength(1));
+    expect(http.runs[0].body.tools).toEqual(expect.arrayContaining([
+      expect.objectContaining({ name: 'interface_navegar', parameters: navigationParameters }),
+    ]));
+    await act(async () => {
+      http.runs[0].emit({ type: 'TOOL_CALL_START', toolCallId: 'navigate-1', toolCallName: 'interface_navegar' });
+      http.runs[0].emit({ type: 'TOOL_CALL_ARGS', toolCallId: 'navigate-1',
+        delta: JSON.stringify({ destino: { acao: 'restaurar_acervo' } }) });
+      http.runs[0].emit({ type: 'TOOL_CALL_END', toolCallId: 'navigate-1' });
+      http.runs[0].finish({ type: 'success', pendingToolCallIds: ['navigate-1'] });
+    });
+    await waitFor(() => expect(http.runs).toHaveLength(2));
+    const messages = http.runs[1].body.messages;
+    expect(messages.filter(message => message.role === 'user')).toHaveLength(1);
+    const result = messages.find(message => message.role === 'tool' && message.toolCallId === 'navigate-1');
+    expect(JSON.parse(result.content)).toMatchObject({ estado: 'sucesso', dados: { entrega: 'aplicada' },
+      impedimentos: [], recibo: null });
+    expect(screen.getByText('Elevadores')).toBeTruthy();
     await act(async () => http.runs[1].finish());
   });
   it('materializes native AG-UI subagents as nested assistant-ui messages', async () => {

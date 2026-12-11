@@ -167,6 +167,50 @@ describe('ReportModal confirmed research targets', () => {
     expect(view.getByRole('button', { name: /JSON/ }).disabled).toBe(false);
   });
 
+  it('shows the recorded qualitative selection and blockers without substituting a candidate sample', async () => {
+    respondPreview = async () => jsonResponse({
+      ...preview(targets[0], null),
+      estatisticas: { quantidade_amostras: 0, media: null, mediana: null },
+      price_evidence: {
+        qualitative: true,
+        primary_blockers: [{ reason: 'acceptance_pending' }],
+        observations: [{
+          id: 'observation-1', description: 'Manutenção mensal documentada',
+          comparable_value: 1500, source_unit: 'ANO', comparable_unit: 'MÊS',
+          assessment: { qualitative: {
+            grau: 'Alta', uso: 'principal', justificativa: 'Mesmo equipamento.',
+            justificativa_uso: 'Preço documentado.',
+          } },
+          transformation: { source_value: 18000, formula: '18000 / 12', statistical_admission_state: 'pending' },
+          primary_sample: false,
+        }],
+      },
+    });
+    const view = render(<ReportModal />);
+    await view.findByText('Seleção registrada por alvo');
+    expect(view.getByText(/Alta · principal/)).toBeTruthy();
+    expect(view.getByText('Mesmo equipamento.')).toBeTruthy();
+    expect(view.getByText('Preço documentado.')).toBeTruthy();
+    expect(view.getByText(/Aceite pendente/)).toBeTruthy();
+    expect(view.getByText(/Cálculo bloqueado: acceptance_pending/)).toBeTruthy();
+    expect(view.getByText('Fora do cálculo atual')).toBeTruthy();
+    expect(view.queryByText(/Candidatos para a Amostragem/)).toBeNull();
+  });
+
+  it('renders canonical qualitative empty evidence without legacy samples or fabricated prices', async () => {
+    respondPreview = async () => jsonResponse({
+      ...preview(targets[0], null),
+      estimated_total: null,
+      estatisticas: { quantidade_amostras: 0, media: null, mediana: null },
+      price_evidence: { qualitative: true, observations: [], primary_blockers: [] },
+    });
+    const view = render(<ReportModal />);
+    await view.findByText('Nenhuma observação de preço registrada para este alvo.');
+    expect(view.queryByText(/Candidatos para a Amostragem/)).toBeNull();
+    expect(view.queryByText('R$ 0,00')).toBeNull();
+    expect(view.queryByText(/Total estimado:/)).toBeNull();
+  });
+
   it('shows a preview error and keeps export disabled until the selected target can be retried', async () => {
     const view = render(<ReportModal />);
     await waitFor(() => expect(view.getAllByText('R$ 3.200,00')).toHaveLength(2));

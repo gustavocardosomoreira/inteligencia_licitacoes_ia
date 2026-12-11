@@ -417,7 +417,7 @@ def test_contract_catalog_reference_reads_share_immutable_source_and_passages(mo
     storage = tmp_path / "references"
     folder = storage / "ws-reference"
     folder.mkdir(parents=True)
-    original_text = "Texto original: banco preto, preservar condições do TR."
+    original_text = "Texto original: banco preto, preservar condições do TR. Preço homologado R$ 215,00 por unidade, quantidade 2, total R$ 430,00."
     text_file = folder / "text.txt"
     text_file.write_text(original_text, encoding="utf-8")
     pdf_file = folder / "TR.pdf"
@@ -431,7 +431,7 @@ def test_contract_catalog_reference_reads_share_immutable_source_and_passages(mo
          "relative_path": f"ws-reference/{path.name}", "sha256": sha256(path.read_bytes()).hexdigest()}
         for source_id, path, kind in (("text-1", text_file, "text"), ("pdf-1", pdf_file, "pdf"))
     ]
-    criteria = {"entry_reference": {"source_hashes": {row["source_id"]: row["sha256"] for row in manifest}}}
+    criteria = {"entry_reference": {"source_hashes": {row["source_id"]: row["sha256"] for row in manifest}, "itens": [{"descricao": "Banco preto", "unidade": "unidade", "quantidade": 3, "incluir_na_pesquisa": True}]}}
     monkeypatch.setattr("app.workspace_core.referential_sources.ENTRY_REFERENCE_STORAGE_ROOT", storage)
     with factory() as db:
         db.add(Workspace(id="ws-reference", descricao_necessidade="Banco", criterios_json=json.dumps(criteria),
@@ -463,6 +463,58 @@ def test_contract_catalog_reference_reads_share_immutable_source_and_passages(mo
     resolved = store.resolve(version, workspace_id=confirmed.workspace_id, passage_ids=[passage])
     assert resolved["evidence_quote"] == confirmed.original_text
     assert resolved["candidate_id"] is None
+
+    from app.domain.maestro_acervo import reference_item_id
+    target = reference_item_id("ws-reference", "rev-1:item:1")
+    page = {"limite": 50, "continuacao": None}
+    def consult():
+        return tools["precos_consultar"]("relatorio", [target], None, None, page, None, True)
+
+    initial = consult()
+    assert initial["estado"] == "sucesso", initial
+    assert initial["dados"]["relatorios"][0]["estatisticas"]["media"] is None
+    fact = {
+        "documento": version, "trechos": [passage], "item_fonte": "1",
+        "nivel": "item", "descricao": "Banco preto", "base_preco": "homologado",
+        "unidade": "unidade", "quantidade": 2, "preco_unitario": 215,
+        "preco_total": 430, "data_preco": "2026-11-01",
+    }
+    admitted = tools["precos_observacao_registrar"](fact)
+    assert admitted["estado"] == "sucesso", admitted
+    observation = admitted["dados"]["observacao"]["referencia"]
+    repeat = tools["precos_observacao_registrar"](fact)
+    assert repeat["recibo"]["ja_existentes"] == [observation]
+    evaluation = {
+        "observacao": observation, "alvo": target,
+        "grau": "Alta", "escala": initial["dados"]["escala_ativa"]["referencia"],
+        "justificativa": "Mesmo objeto e unidade.", "uso": "principal",
+        "justificativa_uso": "Preço unitário homologado.",
+        "dimensoes": [], "diferencas": [], "unidade_compreendida": True,
+        "relacao_base": "mesma_base",
+    }
+    assessed = tools["precos_comparabilidade_registrar"](evaluation, None)
+    assert assessed["estado"] == "sucesso", assessed
+    assert assessed["dados"]["apta_ao_calculo"]
+    result = consult()
+    assert result["estado"] == "sucesso", result
+    report = result["dados"]["relatorios"][0]
+    assert report["observacoes_incluidas"] == [observation]
+    assert report["estatisticas"]["media"] == 215
+    assert report["total_estimado"] == 645
+    pending = tools["precos_observacao_registrar"]({
+        **fact, "item_fonte": "2", "unidade": None, "preco_unitario": None,
+        "preco_total": None, "quantidade": None, "data_preco": None,
+    })
+    assert pending["estado"] == "parcial", pending
+    pending_id = pending["dados"]["observacao"]["referencia"]
+    blocked = tools["precos_comparabilidade_registrar"]({
+        **evaluation, "observacao": pending_id, "unidade_compreendida": False,
+    }, None)
+    assert blocked["estado"] == "parcial", blocked
+    result = consult()
+    assert result["estado"] == "parcial", result
+    assert result["dados"]["relatorios"][0]["estatisticas"]["media"] is None
+    assert result["dados"]["relatorios"][0]["observacoes_incluidas"] == []
     assert tools["documento_ler"](version, {"tipo": "busca_literal", "texto": "inexistente"})["estado"] == "vazio"
     read = tools["documento_ler"](pdf["referencia"], {"tipo": "paginas", "paginas": [1]})
     assert read["estado"] == "sucesso"
@@ -658,6 +710,8 @@ async def test_acervo_contracts_are_published_and_executed_by_native_agy(tmp_pat
         "contratacoes_listar", "contratacao_detalhes", "itens_referencia_listar",
         "documentos_listar", "documento_ler", "pncp_expandir",
         "pergunta_iniciar", "progresso_consultar", "progresso_registrar", "pergunta_concluir",
+        "precos_consultar", "precos_observacao_registrar",
+        "precos_comparabilidade_registrar", "precos_base_transformar",
     }
     for name in runner.tool_names:
         declaration = callable_to_function_tool_dict(runner.get_public_callable(name), runner)

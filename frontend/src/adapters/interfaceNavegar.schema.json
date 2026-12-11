@@ -1,0 +1,92 @@
+{
+  "type": "object",
+  "properties": {
+    "destino": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "acao": {
+              "const": "abrir_contratacao"
+            },
+            "contratacao": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "acao",
+            "contratacao"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "acao": {
+              "const": "destacar_contratacao"
+            },
+            "contratacao": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "acao",
+            "contratacao"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "acao": {
+              "const": "filtrar_acervo"
+            },
+            "busca": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "contratacoes": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "minItems": 0
+            }
+          },
+          "required": [
+            "acao",
+            "busca",
+            "contratacoes"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "acao": {
+              "const": "restaurar_acervo"
+            }
+          },
+          "required": [
+            "acao"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    }
+  },
+  "required": [
+    "destino"
+  ],
+  "additionalProperties": false
+}

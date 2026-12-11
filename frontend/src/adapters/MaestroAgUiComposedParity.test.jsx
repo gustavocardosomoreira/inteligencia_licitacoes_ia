@@ -8,6 +8,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vite
 import { useAssistantTool } from '@assistant-ui/react';
 import { useAgUiInterrupts, useAgUiSubmitInterruptResponses } from '@assistant-ui/react-ag-ui';
 import { z } from 'zod';
+import navigationParameters from './interfaceNavegar.schema.json';
 import { MaestroWorkspaceRuntimes } from '../components/MaestroWorkspaceRuntimes';
 import ChatComposer from '../components/ChatComposer';
 import { MaestroCheckpointDialog } from '../components/MaestroCheckpointDialog';
@@ -162,6 +163,7 @@ it('frontend tool result resumes the native turn and preserves the public transc
   await send('client-tool'); await until(() => expect(runs()).toHaveLength(1));
   expect(runs()[0].body.tools).toEqual(expect.arrayContaining([
     expect.objectContaining({ name: 'client_lookup', parameters: expect.objectContaining({ type: 'object' }) }),
+    expect.objectContaining({ name: 'interface_navegar', parameters: navigationParameters }),
   ]));
   await complete(0);
   const state = await api('/fixture/state');
