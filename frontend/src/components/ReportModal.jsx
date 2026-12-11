@@ -2,10 +2,24 @@ import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useWorkspaceStore } from '../store/workspaceStore';
 import { useDialogFocusTrap } from '../hooks/useDialogFocusTrap';
 
+const PRIMARY_REASON_LABELS = {
+  duplicate_source: 'Há mais de uma referência da mesma fonte na seleção principal.',
+  no_target_basis_unit_value: 'Falta comprovar o preço unitário na base do alvo, a unidade ou a transformação aplicável.',
+  estimated_before_explicit_supplementation: 'O uso de preços estimados publicados ainda precisa ser autorizado.',
+  primary_population_blocked: 'Outra referência impede a conclusão do cálculo.',
+  excluded_from_report_sample: 'Desmarcada para este relatório.',
+  outside_primary_sample: 'Uso registrado fora da amostra principal.',
+  not_primary_eligible: 'A referência não atende aos requisitos da amostra principal.',
+  missing_indispensable_field: 'Falta preencher um dado indispensável.',
+};
+
+function primaryReasonLabel(reason) {
+  return PRIMARY_REASON_LABELS[reason] || 'Há uma pendência na seleção que precisa ser verificada.';
+}
+
 export function ReportModal() {
   const {
     currentWorkspace,
-    candidates,
     isReportModalOpen,
     setReportModalOpen,
     isFetchingReportPreview,
@@ -18,18 +32,21 @@ export function ReportModal() {
     reportTargetsError,
     isFetchingReportTargets,
     fetchReportTargets,
+    issuedReportHistory,
+    issuedReportHistoryError,
+    isFetchingIssuedReportHistory,
+    fetchIssuedReportHistory,
+    downloadIssuedReport,
     invalidateReportPreview,
     clearReportState,
     fetchReportPreview,
     exportReport
   } = useWorkspaceStore();
 
-  const [selectedIds, setSelectedIds] = useState([]);
   const [metricaRef, setMetricaRef] = useState('mediana');
   const [observacoes, setObservacoes] = useState('');
   const [targetSelection, setTargetSelection] = useState(null);
-  const [selectionReady, setSelectionReady] = useState(false);
-  const selectionEditedRef = useRef(false);
+  const [manualSelection, setManualSelection] = useState({});
   const [isExporting, setIsExporting] = useState(false);
   const [isClosing, setIsClosing] = useState(false);
   const isClosingRef = useRef(false);
@@ -65,72 +82,41 @@ export function ReportModal() {
   const selectedTarget = availableTargets.find(target => (
     targetSelection?.workspaceId === workspaceId && target.key === targetSelection.key
   )) || availableTargets[0] || null;
-  const selectedTargetKey = selectedTarget?.key || null;
+
+  const selectedTargetKey = selectedTarget?.key;
+  const selectedIds = manualSelection[selectedTargetKey] ?? null;
 
   useEffect(() => {
     if (!isReportModalOpen || !workspaceId) return undefined;
-    selectionEditedRef.current = false;
-    setSelectionReady(false);
     setTargetSelection(null);
+    setManualSelection({});
     setIsExporting(false);
     fetchReportTargets();
+    fetchIssuedReportHistory();
     return () => clearReportState();
-  }, [isReportModalOpen, workspaceId, fetchReportTargets, clearReportState]);
+  }, [isReportModalOpen, workspaceId, fetchReportTargets, fetchIssuedReportHistory, clearReportState]);
 
-  // Exclusions are a reversible user decision. Machine triage remains
-  // advisory and must not silently remove candidates from the default sample.
+  // A prévia usa a seleção registrada até o primeiro ajuste manual por alvo.
   useEffect(() => {
-    if (isReportModalOpen && candidates) {
-      const availableIds = new Set(candidates.map(c => c.id));
-      setSelectedIds(previous => {
-        const next = selectionEditedRef.current
-          ? previous.filter(id => availableIds.has(id))
-          : candidates.filter(c => c.user_disposition !== 'excluded').map(c => c.id);
-        return previous.length === next.length && previous.every((id, index) => id === next[index])
-          ? previous : next;
-      });
-      setSelectionReady(true);
-    } else {
-      setSelectionReady(false);
-    }
-  }, [isReportModalOpen, candidates, workspaceId]);
-
-  // Recarrega a prévia quando os selecionados ou a métrica mudam
-  useEffect(() => {
-    if (isReportModalOpen && !isClosing && selectionReady && workspaceId && selectedTargetKey) {
+    if (isReportModalOpen && !isClosing && workspaceId && selectedTargetKey) {
       fetchReportPreview(
-        selectedIds,
         metricaRef,
         observacoes,
-        selectedTargetKey
+        selectedTargetKey,
+        ...(selectedIds === null ? [] : [selectedIds])
       );
     }
-  }, [isReportModalOpen, isClosing, selectionReady, workspaceId, selectedTargetKey, selectedIds,
-    metricaRef, observacoes, fetchReportPreview]);
+  }, [isReportModalOpen, isClosing, workspaceId, selectedTargetKey,
+    metricaRef, observacoes, selectedIds, fetchReportPreview]);
 
   if (!isReportModalOpen) return null;
-
-  const handleToggleCandidate = (id) => {
-    selectionEditedRef.current = true;
-    setSelectedIds(prev =>
-      prev.includes(id) ? prev.filter(item => item !== id) : [...prev, id]
-    );
-  };
-
-  const handleSelectAll = () => {
-    selectionEditedRef.current = true;
-    if (selectedIds.length === candidates.length) {
-      setSelectedIds([]);
-    } else {
-      setSelectedIds(candidates.map(c => c.id));
-    }
-  };
 
   const handleExport = async (format) => {
     if (!canExport) return;
     setIsExporting(true);
     try {
-      await exportReport(selectedIds, metricaRef, observacoes, format, selectedTarget.key);
+      await exportReport(metricaRef, observacoes, format, selectedTarget.key,
+        ...(selectedIds === null ? [] : [selectedIds]));
     } finally {
       setIsExporting(false);
     }
@@ -144,17 +130,29 @@ export function ReportModal() {
     && reportPreviewData?.reference_target_key === selectedTarget.key
     && request.body.metrica_referencia === metricaRef
     && request.body.observacoes_usuario === observacoes
-    && JSON.stringify(request.body.candidate_ids) === JSON.stringify(selectedIds);
+    && JSON.stringify(request.body.report_observation_ids ?? null) === JSON.stringify(selectedIds);
   const previewData = previewIsCurrent ? reportPreviewData : null;
   const stats = previewData?.estatisticas || {};
   const evidence = previewData?.price_evidence;
   const qualitative = evidence?.qualitative;
+  const registeredIds = evidence?.registered_primary_observation_ids
+    ?? evidence?.intended_primary_observation_ids ?? [];
+  const checkedIds = selectedIds ?? registeredIds;
+  const toggleObservation = id => {
+    setManualSelection(previous => {
+      const current = previous[selectedTargetKey] ?? registeredIds;
+      return { ...previous, [selectedTargetKey]: current.includes(id)
+        ? current.filter(item => item !== id) : [...current, id] };
+    });
+  };
+  const previewEligible = Array.isArray(evidence?.preview_eligible)
+    ? new Set(evidence.preview_eligible.map(String)) : null;
+  const primaryBlockers = evidence?.primary_blockers || [];
+  const blockersByObservation = new Map(primaryBlockers.map(row => [String(row.observation_id), row.reason]));
   const money = value => value == null ? "—" : value.toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
-  const hasReportData = Number(stats.quantidade_amostras) > 0;
-  const showReportControls = Boolean(selectedTarget && !reportPreviewError && (!previewData || hasReportData || qualitative));
   const targetsLoading = isFetchingReportTargets || (!targetsReady && !reportTargetsError);
-  const canExport = Boolean(previewData && !isFetchingReportPreview
-    && !reportPreviewError && !reportTargetsError && !isExporting && !isClosing && (qualitative || (hasReportData && selectedIds.length)));
+  const canExport = Boolean(previewData && qualitative && !isFetchingReportPreview
+    && !reportPreviewError && !reportTargetsError && !isExporting && !isClosing);
 
   return (
     <div className={`fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-sm p-4 overflow-y-auto report-modal-overlay${isClosing ? ' is-closing' : ''}`}>
@@ -232,7 +230,8 @@ export function ReportModal() {
               <div role="alert" className="p-3 rounded-xl bg-red-50 text-sm text-red-800">
                 {reportPreviewError}
                 <button
-                  onClick={() => fetchReportPreview(selectedIds, metricaRef, observacoes, selectedTarget.key)}
+                  onClick={() => fetchReportPreview(metricaRef, observacoes, selectedTarget.key,
+                    ...(selectedIds === null ? [] : [selectedIds]))}
                   className="ml-3 underline"
                 >Tentar novamente</button>
               </div>
@@ -240,18 +239,10 @@ export function ReportModal() {
               <div className="p-8 text-center bg-slate-50 rounded-xl border border-slate-200 text-slate-500 animate-pulse">
                 Calculando estatísticas e sintetizando dados da amostra...
               </div>
-            ) : !hasReportData ? (
-              <div className="report-unavailable" role="status">
-                <div className="report-unavailable-title">Relatório Art. 23 indisponível</div>
-                <p>A Pesquisa de Preços ainda não possui evidências admitidas para gerar este relatório.</p>
-                <p className="report-unavailable-hint">
-                  Conclua a coleta e a avaliação das observações de preço para habilitar as estatísticas e os arquivos de exportação.
-                </p>
-              </div>
             ) : (
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 report-stats-grid">
                 <div className="bg-teal-50 border border-teal-200 rounded-xl p-3 text-center">
-                  <div className="text-xs text-teal-700 font-semibold uppercase">Amostras Válidas</div>
+                  <div className="text-xs text-teal-700 font-semibold uppercase">Amostras no cálculo</div>
                   <div className="text-2xl font-black text-teal-900 mt-1">{stats.quantidade_amostras}</div>
                 </div>
 
@@ -278,7 +269,7 @@ export function ReportModal() {
               </div>
             )}
 
-            {hasReportData && previewData?.collection && (
+            {previewData?.collection && (
               <div role="status" className="mt-3 p-3 rounded-xl border border-amber-200 bg-amber-50 text-xs text-slate-800">
                 <p className="font-semibold">
                   {previewData.collection.below_minimum ? 'Amostra insuficiente'
@@ -291,7 +282,7 @@ export function ReportModal() {
             )}
 
             {/* Seleção de Métrica de Referência */}
-            {showReportControls && <div className="mt-4 bg-slate-50 p-4 rounded-xl border border-slate-200 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 report-metric-row">
+            <div className="mt-4 bg-slate-50 p-4 rounded-xl border border-slate-200 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 report-metric-row">
               <span className="text-xs font-bold text-slate-700 uppercase">Preço de Referência Escolhido:</span>
               <div className="flex items-center gap-4 text-xs font-medium report-metric-options">
                 <label className="flex items-center gap-2 cursor-pointer">
@@ -318,13 +309,13 @@ export function ReportModal() {
                   <span>Média Aritmética</span>
                 </label>
               </div>
-            </div>}
+            </div>
 
-            {showReportControls && <div className="mt-3 bg-slate-50 p-4 rounded-xl border border-slate-200 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 report-quantity-row">
+            <div className="mt-3 bg-slate-50 p-4 rounded-xl border border-slate-200 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
               <span className="text-xs font-bold text-slate-700 uppercase">
                 Quantidade confirmada no Referencial
               </span>
-              <div className="flex items-center gap-3 report-quantity-controls">
+              <div className="flex items-center gap-3">
                 <span className="text-sm font-semibold text-slate-800">
                   {selectedTarget?.quantity != null ? selectedTarget.quantity : 'não informada'}
                 </span>
@@ -337,122 +328,132 @@ export function ReportModal() {
                   </span>
                 )}
               </div>
-            </div>}
+            </div>
           </div>
 
-          {qualitative ? (
+          {selectedIds !== null && !qualitative && !isFetchingReportPreview && (
+            <button type="button" className="text-sm font-semibold text-teal-700" onClick={() => setManualSelection(previous => ({ ...previous, [selectedTargetKey]: null }))}>Restaurar seleção registrada</button>
+          )}
+          {qualitative && (
             <section aria-label="Seleção registrada" className="space-y-2">
               <h3 className="text-sm font-bold text-slate-700 uppercase">Seleção registrada por alvo</h3>
-              {evidence.primary_blockers?.length > 0 && (
+              <p className="text-xs text-slate-600">Marque as observações principais para compor a amostra deste relatório. As avaliações registradas pelo Maestro permanecem intactas.</p>
+              <div className="flex flex-wrap gap-3 text-xs">
+                <button type="button" className="font-semibold text-teal-700" onClick={() => setManualSelection(previous => ({ ...previous, [selectedTargetKey]: checkedIds.length ? [] : registeredIds }))}>
+                  {checkedIds.length ? 'Desmarcar todas' : 'Marcar todas'}
+                </button>
+                <button type="button" className="font-semibold text-teal-700" onClick={() => setManualSelection(previous => ({ ...previous, [selectedTargetKey]: null }))}>
+                  Restaurar seleção registrada
+                </button>
+              </div>
+              {previewEligible !== null && (
+                <p className="text-sm text-slate-700">
+                  Referências aptas na prévia: <strong>{previewEligible.size}</strong>.
+                  A inclusão definitiva depende da seleção validada.
+                </p>
+              )}
+              {primaryBlockers.length > 0 && (
                 <div role="alert" className="p-3 rounded-xl bg-amber-50 text-sm">
-                  Cálculo bloqueado: {evidence.primary_blockers.map(row => row.reason).join(", ")}
+                  Cálculo bloqueado: {Array.from(new Set(primaryBlockers.map(row => primaryReasonLabel(row.reason)))).join(' ')}
                 </div>
               )}
               {!evidence.observations?.length && (
                 <p role="status" className="text-sm text-slate-600">Nenhuma observação de preço registrada para este alvo.</p>
               )}
-              {(evidence.observations || []).map(row => (
-                <div key={row.id} className="border rounded-lg p-3 text-xs">
-                  <p className="font-semibold">{row.description}</p>
-                  <p>{row.assessment?.qualitative?.grau} · {row.assessment?.qualitative?.uso} · {money(row.comparable_value)}</p>
-                  <p>{row.assessment?.qualitative?.justificativa}</p>
-                  <p>{row.assessment?.qualitative?.justificativa_uso}</p>
-                  {row.transformation && (
-                    <p>
-                      Base original: {money(row.transformation.source_value)} ({row.source_unit || "unidade não informada"}).
-                      Base comparável: {money(row.comparable_value)} ({row.comparable_unit || "unidade não informada"}).
-                      {row.transformation.formula && ` Fórmula: ${row.transformation.formula}.`}
-                      {row.transformation.statistical_admission_state === "pending" && " Aceite pendente."}
-                    </p>
-                  )}
-                  <p>{row.primary_sample ? "Incluída no cálculo" : "Fora do cálculo atual"}</p>
-                </div>
-              ))}
-            </section>
-          ) : (
-          <div>
-            <div className="flex items-center justify-between mb-2 report-sample-heading">
-              <h3 className="text-sm font-bold text-slate-700 uppercase tracking-wider flex items-center gap-2">
-                <span>📋</span> Candidatos para a Amostragem ({selectedIds.length}/{candidates?.length || 0})
-              </h3>
-              <button
-                onClick={handleSelectAll}
-                className="text-xs font-semibold text-teal-700 hover:text-teal-900 transition-colors"
-              >
-                {selectedIds.length === candidates?.length ? 'Desmarcar Todos' : 'Marcar Todos'}
-              </button>
-            </div>
-
-            <div className="max-h-56 overflow-y-auto border border-slate-200 rounded-xl divide-y divide-slate-100 bg-slate-50/50 report-candidate-list">
-              {candidates && candidates.length > 0 ? (
-                candidates.map(cand => {
-                  const isChecked = selectedIds.includes(cand.id);
-                  const isPrioritized = cand.user_disposition === 'prioritized';
-                  const isExcluded = cand.user_disposition === 'excluded';
-                  const simPct = Math.round((cand.semantic_similarity || 0.5) * 100);
-
-                  return (
-                    <label
-                      key={cand.id}
-                      className={`flex items-center justify-between p-3 hover:bg-slate-100/80 cursor-pointer transition-colors text-xs report-candidate-row ${
-                        isChecked ? 'bg-teal-50/40' : 'opacity-75'
-                      }`}
-                    >
-                      <div className="flex items-center gap-3 pr-2 min-w-0 report-candidate-copy">
-                        <input
-                          type="checkbox"
-                          checked={isChecked}
-                          onChange={() => handleToggleCandidate(cand.id)}
-                          className="accent-teal-600 w-4 h-4 rounded shrink-0"
-                        />
-                        <div className="truncate">
-                          <div className="font-semibold text-slate-800 truncate">
-                            {cand.title || cand.numero_controle_pncp}
-                          </div>
-                          <div className="text-slate-500 text-[11px] truncate">
-                            {cand.orgao_nome} ({cand.uf}) • {cand.numero_controle_pncp}
-                          </div>
-                        </div>
-                      </div>
-
-                      <div className="flex items-center gap-3 shrink-0 report-candidate-meta">
-                        <span className={`px-2.5 py-0.5 rounded-full font-bold text-[10px] ${
-                          isExcluded
-                            ? 'bg-amber-100 text-amber-800'
-                            : isPrioritized || simPct >= 80
-                              ? 'bg-emerald-100 text-emerald-800'
-                              : 'bg-slate-100 text-slate-700'
-                        }`}>
-                          {isExcluded
-                            ? 'Excluído pelo usuário'
-                            : isPrioritized
-                              ? 'Priorizado pelo usuário'
-                              : simPct >= 80
-                                ? 'Alta similaridade'
-                                : 'Amostra Art. 23'}
-                        </span>
-
-                        <span className="font-bold text-slate-700">
-                          {cand.valor_estimado ? `R$ ${cand.valor_estimado.toLocaleString('pt-BR')}` : 'S/ Valor'}
-                        </span>
-                      </div>
+              {(evidence.observations || []).map(row => {
+                const isPreviewEligible = previewEligible?.has(String(row.id));
+                const reason = blockersByObservation.get(String(row.id)) || row.primary_exclusion_reason;
+                return (
+                  <div key={row.id} className="border rounded-lg p-3 text-xs">
+                    <label className="flex items-center gap-2 font-semibold">
+                      <input type="checkbox" className="accent-teal-600" checked={checkedIds.includes(row.id)}
+                        disabled={!registeredIds.includes(row.id)}
+                        onChange={() => toggleObservation(row.id)} />
+                      {row.description}
                     </label>
-                  );
-                })
-              ) : (
-                <div className="p-4 text-center text-slate-400">Nenhum candidato encontrado no workspace.</div>
-              )}
-            </div>
-          </div>
-
+                    <p>{row.assessment?.qualitative?.grau} · {row.assessment?.qualitative?.uso} · {money(row.comparable_value)}</p>
+                    <p>{row.assessment?.qualitative?.justificativa}</p>
+                    <p>{row.assessment?.qualitative?.justificativa_uso}</p>
+                    {row.notes && <p>Observações do preço: {row.notes}</p>}
+                    {row.transformation && (
+                      <p>
+                        Base original: {money(row.transformation.source_value)} ({row.source_unit || "unidade não informada"}).
+                        Base comparável: {money(row.comparable_value)} ({row.comparable_unit || "unidade não informada"}).
+                        {row.transformation.formula && ` Fórmula: ${row.transformation.formula}.`}
+                        {row.transformation.rationale && ` Justificativa: ${row.transformation.rationale}.`}
+                      </p>
+                    )}
+                    {previewEligible !== null && (
+                      <p className={isPreviewEligible ? 'font-semibold text-teal-800' : 'font-semibold text-slate-700'}>
+                        {isPreviewEligible ? 'Apta para a prévia'
+                          : reason === 'excluded_from_report_sample' ? 'Desmarcada para este relatório'
+                          : reason === 'outside_primary_sample' ? 'Fora da seleção principal'
+                            : `Aguardando ajuste: ${primaryReasonLabel(reason)}`}
+                      </p>
+                    )}
+                    <p>{row.primary_sample ? "Incluída no cálculo" : "Fora do cálculo atual"}</p>
+                  </div>
+                );
+              })}
+            </section>
           )}
 
+          <section aria-label="Histórico de PDFs emitidos" className="space-y-2">
+            <div className="flex items-center justify-between gap-3">
+              <h3 className="text-sm font-bold text-slate-700 uppercase">PDFs emitidos</h3>
+              <button
+                type="button"
+                onClick={fetchIssuedReportHistory}
+                disabled={isFetchingIssuedReportHistory}
+                className="text-xs font-semibold text-slate-600 hover:text-slate-900 disabled:opacity-50"
+              >
+                Atualizar
+              </button>
+            </div>
+            {issuedReportHistoryError && (
+              <p role="alert" className="text-sm text-red-800">{issuedReportHistoryError}</p>
+            )}
+            {isFetchingIssuedReportHistory ? (
+              <p role="status" className="text-sm text-slate-600">Carregando PDFs emitidos...</p>
+            ) : issuedReportHistory.length === 0 ? (
+              <p className="text-sm text-slate-600">Nenhum PDF foi emitido neste workspace.</p>
+            ) : (
+              <div className="space-y-2">
+                {issuedReportHistory.map(report => (
+                  <div key={report.id} className="border border-slate-200 rounded-lg p-3 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <p className="font-semibold text-slate-800">{report.filename}</p>
+                        <p className="text-slate-600">
+                          {report.created_at ? new Date(report.created_at).toLocaleString('pt-BR') : 'data não informada'}
+                          {' · '}ID {report.id}
+                        </p>
+                        <p className="text-slate-600">
+                          Workspace {report.workspace_id}
+                          {' · '}Consulta: {report.query?.reference_target_key || 'alvo padrão'}
+                          {' · '}{report.query?.metrica_referencia || 'mediana'}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => downloadIssuedReport(report.id, report.filename)}
+                        className="px-3 py-2 rounded-lg border border-slate-300 bg-white font-semibold hover:bg-slate-50"
+                      >
+                        Baixar original
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+
           {/* Prévia da Síntese Executiva / Parecer */}
-          {hasReportData && (
+          {previewData && (
             <div className="space-y-3">
               <div>
                 <h4 className="text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">
-                  📝 Síntese Executiva
+                  📝 Síntese Executiva Gerada pelo Maestro LLM
                 </h4>
                 <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-700 leading-relaxed max-h-32 overflow-y-auto">
                   {previewData.sintese_executiva}
@@ -471,7 +472,7 @@ export function ReportModal() {
           )}
 
           {/* Observações Customizadas */}
-          {showReportControls && <div>
+          <div>
             <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">
               💬 Observações / Notas Adicionais do Usuário
             </label>
@@ -481,7 +482,7 @@ export function ReportModal() {
               placeholder="Adicione ressalvas, regras locais ou observações técnicas adicionais..."
               className="w-full text-xs p-3 border border-slate-200 rounded-xl focus:ring-2 focus:ring-teal-500 focus:border-transparent outline-none resize-none h-20"
             />
-          </div>}
+          </div>
           {reportExportError && <p role="alert" className="text-sm text-red-800">{reportExportError}</p>}
         </div>
 

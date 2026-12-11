@@ -14,17 +14,18 @@ This document defines the ubiquitous domain language, architectural decisions (A
 
 ### 2. Candidatos e Ordem de Busca PNCP
 - **Ordem Natural de Relevância PNCP**: Ordem-base retornada pelo PNCP após deduplicação. A agenda de trabalho pode priorizar intenção explícita, prioridade do usuário e triagem sem reescrever a origem/rank natural do candidato.
-- **Avaliação de Comparabilidade (Pesquisa de Preços)**: Avaliação estruturada e revisionada que relaciona evidência de preço ao Research Referential. O score atual de 0 a 100 auxilia a política de amostra, mas não define “análise profunda” nem aprova/rejeita automaticamente a contratação:
-  - **Diretamente comparável ($\ge 80\%$)**: pode integrar a amostra primária somente quando a evidência e os demais requisitos também são válidos.
-  - **Parcial / análoga ($50\%$ a $79\%$)**: permanece visível com diferenças e fora da estatística primária por padrão.
-  - **Baixa comparabilidade ($< 50\%$)**: permanece disponível como inteligência do Workspace, sem apagamento ou descarte implícito.
+- **Avaliação de Comparabilidade (Pesquisa de Preços)**: Avaliação qualitativa por observação, alvo e revisão do Referencial da Pesquisa. Registra grau na escala ativa (padrão: Muito alta, Alta, Média, Baixa, Incerta), justificativa, diferenças relevantes, relação de base e uso explícito na amostra: principal, complementar ou fora. A escala específica da pesquisa/referencial pode ser adotada com fundamento e usada consistentemente. A escolha do Maestro está sujeita aos requisitos determinísticos de elegibilidade; o grau não é convertido em percentual.
+- **Observação de Preço**: Fato fundamentado por item/lote de documento versionado vinculado a uma contratação. `precos_observacao_salvar` cria ou substitui explicitamente o registro completo mantendo o ID na correção; as avaliações vigentes afetadas são substituídas explicitamente por alvo, sem reaproveitar transformação incompatível. O referencial continua revisionado. Documentos de Início permanecem consultáveis como referenciais da necessidade, mas não constituem fonte elegível sem contratação. Evidências válidas incompletas ou fora da amostra permanecem registradas.
+- **Exclusão de Registro Indevido**: `precos_observacao_excluir_registro_indevido` exclui uma observação errada ou duplicada, mediante referência exata e justificativa, tratando avaliações, transformações e vínculos de achados vigentes afetados.
+- **Transformação de Base**: Preserva valor original e registra separadamente valor convertido, fórmula, operandos, fundamento documental e justificativa. `converted_basis` segue a seleção qualitativa e os requisitos determinísticos para cálculo, sem aceite/HITL específico de conversão. O HITL nativo geral continua disponível.
+- **Histórico de PDFs Emitidos**: Registro dos PDFs efetivamente exportados, com ID, data e Workspace, consultáveis e baixáveis pelos bytes originais. Prévia e relatório de trabalho usam a pesquisa atual. Os dois mecanismos anteriores de congelamento de amostra de relatório foram supersedidos.
 
 ### 3. Mecanismos Agênticos e Interface
 - **Harness Agêntico (`google.antigravity` SDK)**: O orquestrador nativo que gerencia conversa, ferramentas, compactação, interações suportadas e trajetórias filhas. A aplicação projeta apenas atividade segura e nunca persiste raciocínio oculto.
 - **RouterLLM**: Camada de infraestrutura que executa chamadas reais aos modelos, dividida em tiers:
   - `maestro`: Modelo primário configurado para planejamento, síntese e orquestração; pode ser um modelo Flash capaz.
   - `worker`: Modelo leve compatível com a tarefa para investigação, extração, implementação e testes, com escalonamento somente quando necessário.
-- **Validade Direta**: Uma observação com evidência verificável e comparabilidade $\ge 80\%$ pode integrar automaticamente o conjunto elegível. Um candidato, isoladamente, não equivale a uma observação de preço válida.
+- **Validade Direta**: Uma observação sustentada por evidência de contratação e comparável na mesma base pode integrar a amostra principal mediante a seleção explícita do Maestro e atendimento aos requisitos objetivos. Um candidato, isoladamente, não equivale a uma observação de preço válida.
 - **Pedido de Decisão da Pesquisa (`solicitar_decisao_usuario`)**: HITL bloqueante usado somente quando uma escolha material é necessária para continuar responsavelmente, como ampliar candidatos, trocar termos de busca, parar abaixo da amostra, mudar abordagem ou confirmar alteração material do Referencial. O usuário sempre pode pedir busca adicional.
 - **Proposta de Aprendizado**: Sugestão não bloqueante de promover um achado sustentado para Memória Experiencial. Pode aparecer numa projeção persistente do Workspace ou numa sugestão conversacional dispensável; não suspende a pesquisa.
 - **Steering de turno**: Nova orientação do usuário durante trabalho ativo, sempre endereçada ao Maestro e aplicada imediatamente quando seguro ou enfileirada para a próxima fronteira segura.
@@ -47,7 +48,7 @@ This document defines the ubiquitous domain language, architectural decisions (A
 
 ### 6. Critérios e Similaridade
 - **`criterios_atuais`**: Projeção de compatibilidade dos critérios normalizados da revisão ativa do Referencial da Pesquisa; não é um estado mutável independente.
-- **`similaridadeScore`**: Nome de compatibilidade para o score de 0 a 100 produzido por `comparar_candidato`. O limiar atual participa da elegibilidade revisionada de uma observação; não auto-aprova candidatos, não substitui evidência e não transforma toda faixa intermediária em HITL bloqueante.
+- **Metodologia percentual (histórica / alternativa futura)**: `similaridadeScore` e `comparar_candidato` pertenciam ao método de 0 a 100, com faixas de 80% ou mais, 50–79% e abaixo de 50%. O método permanece documentado na ADR-012 como alternativa futura; não integra o catálogo, cálculo, consulta, relatório ou UI ativos. Descrição, especificações, escopo, unidade, quantidade e condições comerciais continuam úteis ao julgamento qualitativo.
 - **Dirigido**: Flag que indica se uma especificação do TR parece direcionada a um fornecedor específico. Detectado por LLM durante a análise.
 
 ### 7. Memória e Aprendizado
@@ -58,6 +59,8 @@ This document defines the ubiquitous domain language, architectural decisions (A
 - **Learning Curation Policy**: Diretriz futura configurável, alimentada por instruções explícitas e feedback de aceitar/editar/rejeitar, sobre quais achados Maestro deve propor. Prompts não estabelecem evidência nem promovem memória sozinhos.
 - **`hitRate`**: Proporção de candidatos com preços utilizáveis vs total avaliado. Falhas técnicas (timeouts PNCP, PDFs ilegíveis) são excluídas do denominador.
 - **Conhecimento de Domínio Estático**: Classificações, técnicas e orientações procedurais mantidas pelo produto. É distinto de Memória Experiencial e não deve reintroduzir os prompts ou scores da pré-triagem aposentada.
+
+**Escopo pós-revisão #193 (2026-12-09):** a metodologia de prompt e contexto da #192 permanece fora desta entrega, salvo adequações mecânicas aos contratos retirados. A admissão de achados de Benchmarking (#100), `aprendizado_propor` (#126) e as ferramentas web futuras continuam indisponíveis. A decisão sobre expansão PNCP e eventual HITL pertence ao Maestro, sem trava de autorização na ferramenta.
 
 ---
 

@@ -1,7 +1,6 @@
 """Regression tests for the #97 AGY cutover boundaries."""
 
 from pathlib import Path
-from unittest.mock import MagicMock, patch
 
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
@@ -29,50 +28,6 @@ def test_domain_tools_do_not_construct_a_legacy_router():
     assert not compatibility_path.exists()
 
     assert not (Path(__file__).parents[1] / "app" / "api" / "analysis_stream.py").exists()
-
-
-def test_document_reader_returns_grounded_text_for_the_maestro():
-    """ler_documento extracts source text; the AGY Maestro answers the question."""
-    engine = create_engine("sqlite:///:memory:")
-    Base.metadata.create_all(bind=engine)
-    session = sessionmaker(bind=engine)()
-    try:
-        workspace = Workspace(id="ws-97", descricao_necessidade="objeto", criterios_json="{}")
-        candidate = WorkspaceCandidate(
-            workspace_id=workspace.id,
-            numero_controle_pncp="pncp-97",
-            arquivos_json='[{"id": 7, "titulo": "edital.pdf"}]',
-        )
-        session.add_all([workspace, candidate])
-        session.commit()
-
-        file_path = Path(__file__)
-        with patch("app.domain.tools.IngestionService") as ingestion_cls, patch(
-            "app.services.pdf_extraction.extrair_de_arquivo",
-            return_value={
-                "texto": "Prazo de garantia de doze meses.",
-                "paginas_processadas": 1,
-                "ocr_aplicado": False,
-                "metodo": "fake",
-            },
-        ):
-            ingestion_cls.return_value.download_e_armazenar_arquivo.return_value = str(file_path)
-            model = MagicMock()
-            tools = {
-                tool.__name__: tool
-                for tool in create_domain_tools(
-                    db=session, workspace_id=workspace.id, router_llm=model
-                )
-            }
-            result = tools["ler_documento"](
-                candidate_id=candidate.id,
-                pergunta="Qual o prazo?",
-                arquivo="compra__7",
-            )
-        assert "status" in result or "candidate_id" in result
-        model.invoke.assert_not_called()
-    finally:
-        session.close()
 
 
 def test_maestro_injects_its_model_into_domain_tools(monkeypatch):
@@ -145,10 +100,13 @@ def test_legacy_report_values_are_not_report_evidence():
                 db=session, workspace_id=workspace.id, router_llm=object()
             )
         }
-        report = tools["gerar_relatorio_art23"](referential_revision="rev-1")
+        data = tools["precos_consultar"](
+            visao="relatorio", alvos=None, contratacao=None, observacao=None,
+            pagina={"limite": 5, "continuacao": None},
+            transformacao=None, incluir_historico=False,
+        )["dados"]
 
-        assert report["total_analisados"] == 0
-        assert report["reference_target_key"] == "rev-1:scope"
-        assert report["price_evidence"]["observations"] == []
+        assert data["observacoes"] == []
+        assert data["relatorios"][0]["estatisticas"]["quantidade"] == 0
     finally:
         session.close()

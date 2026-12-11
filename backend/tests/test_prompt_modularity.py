@@ -1,19 +1,11 @@
 import pytest
-from unittest.mock import patch, MagicMock
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from app.db.models import Base
 from app.db.workspace_models import Workspace
 from app.domain.agent_contract import AgentInputContext
-
-
-# Mock the google.antigravity SDK before importing MaestroAgentService
-with patch.dict("sys.modules", {
-    "google": MagicMock(),
-    "google.antigravity": MagicMock(),
-}):
-    from app.services.maestro_agent import _load_skill_prompt
+from app.services.maestro_agent import _load_skill_prompt
 
 
 @pytest.fixture
@@ -41,9 +33,9 @@ class TestLoadSkillPrompt:
         """Price research is driven by the research goal and canonical state."""
         content = _load_skill_prompt("pesquisa_precos_skill")
         assert "Research Goal" in content
-        assert "research_state" in content
-        assert "terminal_state=satisfied" in content
-        assert "remaining_target_keys" in content
+        assert "precos_consultar" in content
+        assert "estado=satisfeito" in content
+        assert "alvos pendentes" in content
         assert "ordem mecânica obrigatória" in content
 
     def test_load_pesquisa_precos_skill_has_non_hallucination(self):

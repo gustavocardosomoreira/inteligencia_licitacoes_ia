@@ -48,6 +48,35 @@ def mock_workflow(mock_router):
     return MockCompiledGraph(router=mock_router)
 
 
+@pytest.fixture
+def qualitative_assessment():
+    """Seed a recorded qualitative judgment for projection/HTTP tests."""
+    from app.domain.maestro_acervo import reference_item_id
+    from app.services.candidate_decision_service import CandidateDecisionService
+    from app.workspace_core import ReferentialRevisionService
+
+    def record(service, db, workspace_id, observation_id, revision, target,
+               *, use="principal", relation="mesma_base", supersedes=None):
+        scale = ReferentialRevisionService(CandidateDecisionService()).comparability_scale(
+            db, workspace_id, revision,
+        )
+        return service.assess_qualitative(
+            db, workspace_id, observation_id,
+            referential_revision=revision, reference_target_key=target,
+            evaluation={
+                "observacao": observation_id,
+                "alvo": reference_item_id(workspace_id, target),
+                "escala": scale["referencia"], "grau": "Alta",
+                "justificativa": "Objeto e unidade conferidos.",
+                "uso": use, "justificativa_uso": "Seleção explícita no teste.",
+                "dimensoes": [], "diferencas": [],
+                "unidade_compreendida": True, "relacao_base": relation,
+            },
+            supersedes=supersedes,
+        )
+    return record
+
+
 @pytest.fixture(scope="session", autouse=True)
 def mock_background_scheduler():
     """Prevents the background thread from running and locking the database during tests."""

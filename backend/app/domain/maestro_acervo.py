@@ -71,6 +71,14 @@ def reference_item_id(workspace_id: str, target_key: str) -> str:
     return "refitem_" + hashlib.sha256(_json([workspace_id, target_key]).encode("utf-8")).hexdigest()
 
 
+def price_research_targets(workspace_id: str, targets: list[dict]) -> dict[str, dict]:
+    return {
+        reference_item_id(workspace_id, target["key"]): target
+        for target in targets
+        if target["included"]
+    }
+
+
 def _contract_reference(row: dict) -> str:
     return f'@candidate-{row["candidate_id"]}'
 

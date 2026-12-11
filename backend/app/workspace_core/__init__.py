@@ -24,7 +24,6 @@ _EXPORTS = {
     "CandidateNavigationNotFound": ".errors",
     "CandidateDecisionCases": ".cases",
     "ConversationCases": ".cases",
-    "FrozenReportCases": ".cases",
     "ResearchCohortCases": ".cases",
     "WorkspaceBrowserCases": ".cases",
     "WorkspaceLifecycleCases": ".cases",

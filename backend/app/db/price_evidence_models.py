@@ -19,7 +19,7 @@ from app.db.models import Base
 
 
 class PriceObservation(Base):
-    """Immutable item- or lot-level price fact with explicit provenance."""
+    """Item- or lot-level price fact with explicit provenance."""
 
     __tablename__ = "price_observations"
     __table_args__ = (
@@ -56,6 +56,7 @@ class PriceObservation(Base):
     observation_level = Column(String, nullable=False, default="item")  # item | lot
     item_key = Column(String, nullable=False)
     description = Column(Text, nullable=False)
+    notes = Column(Text, nullable=True)
     quantity = Column(Float, nullable=True)
     unit = Column(String, nullable=True)
     unit_price = Column(Float, nullable=True)
@@ -88,7 +89,7 @@ class PriceObservation(Base):
 
 
 class PriceComparabilityAssessment(Base):
-    """Append-only interpretation of an observation for one revision."""
+    """Interpretation of an observation for one target and revision."""
 
     __tablename__ = "price_comparability_assessments"
     __table_args__ = (
@@ -296,14 +297,11 @@ def _reject_immutable_delete(mapper, connection, target) -> None:
     raise ValueError(f"{target.__class__.__name__} é imutável; a remoção não é permitida")
 
 
-# Facts, interpretations, and frozen snapshots are append-only domain records.
-# Transformation acceptance is the one controlled state transition on its
-# exact audit record.
+# Facts and assessments may be explicitly corrected through the price ledger.
+# Historical findings, receipts and frozen snapshots retain immutability.
 for _immutable_model in (
-    PriceObservation,
     PriceResearchFinding,
     PriceSearchReceipt,
-    PriceComparabilityAssessment,
     FrozenPriceObservation,
 ):
     event.listen(_immutable_model, "before_update", _reject_immutable_update)

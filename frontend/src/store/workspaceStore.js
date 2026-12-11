@@ -333,6 +333,9 @@ export const useWorkspaceStore = create((set, get) => ({
   reportTargetsWorkspaceId: null,
   reportTargetsError: null,
   isFetchingReportTargets: false,
+  issuedReportHistory: [],
+  issuedReportHistoryError: null,
+  isFetchingIssuedReportHistory: false,
   reportSessionId: 0,
 
   invalidateReportPreview: () => set({
@@ -345,6 +348,8 @@ export const useWorkspaceStore = create((set, get) => ({
     reportExportError: null, isFetchingReportPreview: false,
     reportTargetsRequest: null, reportTargets: [], reportTargetsWorkspaceId: null,
     reportTargetsError: null, isFetchingReportTargets: false,
+    issuedReportHistory: [], issuedReportHistoryError: null,
+    isFetchingIssuedReportHistory: false,
   })),
   setReportModalOpen: (open) => {
     get().clearReportState();
@@ -1718,13 +1723,65 @@ export const useWorkspaceStore = create((set, get) => ({
     }
   },
 
-  fetchReportPreview: async (candidateIds = null, metricaReferencia = 'mediana', observacoesUsuario = '', referenceTargetKey = null) => {
+  fetchIssuedReportHistory: async () => {
+    const ws = get().currentWorkspace;
+    if (!ws) return null;
+    const sessionId = get().reportSessionId;
+    const isCurrent = () => get().currentWorkspace?.id === ws.id
+      && get().reportSessionId === sessionId;
+    set({ issuedReportHistoryError: null, isFetchingIssuedReportHistory: true });
+    try {
+      const res = await fetch(`${API_BASE}/workspace/${ws.id}/relatorio/pdfs-emitidos`);
+      if (!res.ok) {
+        const error = await res.json().catch(() => ({}));
+        throw new Error(error.detail || `Erro ao carregar histórico de PDFs: ${res.status}`);
+      }
+      const data = await res.json();
+      if (!Array.isArray(data)) {
+        throw new Error('O histórico de PDFs emitidos retornou um formato inválido.');
+      }
+      if (!isCurrent()) return null;
+      set({ issuedReportHistory: data, isFetchingIssuedReportHistory: false });
+      return data;
+    } catch (err) {
+      if (isCurrent()) {
+        set({ issuedReportHistoryError: err.message, isFetchingIssuedReportHistory: false });
+      }
+      return null;
+    }
+  },
+
+  downloadIssuedReport: async (reportId, filename = 'Relatorio_Pesquisa_Mercado.pdf') => {
+    const ws = get().currentWorkspace;
+    if (!ws || !reportId) return false;
+    const downloadFilename = filename || 'Relatorio_Pesquisa_Mercado.pdf';
+    const workspaceName = ws.nome || ws.descricao_necessidade || ws.id;
+    try {
+      const res = await fetch(
+        `${API_BASE}/workspace/${ws.id}/relatorio/pdfs-emitidos/${encodeURIComponent(reportId)}/download`
+      );
+      if (!res.ok) {
+        const error = await res.json().catch(() => ({}));
+        throw new Error(error.detail || `Erro ao baixar PDF emitido: ${res.status}`);
+      }
+      const blob = await res.blob();
+      triggerBlobDownload(blob, downloadFilename);
+      return true;
+    } catch (err) {
+      const origin = get().currentWorkspace?.id !== ws.id ? ` (workspace “${workspaceName}”)` : '';
+      publishStatusNotice('error', `Falha ao baixar “${downloadFilename}”${origin}: ${err.message}`);
+      return false;
+    }
+  },
+
+  fetchReportPreview: async (metricaReferencia = 'mediana', observacoesUsuario = '', referenceTargetKey = null, reportObservationIds = null) => {
     const ws = get().currentWorkspace;
     if (!ws) return null;
     const body = {
-      candidate_ids: candidateIds, metrica_referencia: metricaReferencia,
+      metrica_referencia: metricaReferencia,
       observacoes_usuario: observacoesUsuario,
       ...(referenceTargetKey ? { reference_target_key: referenceTargetKey } : {}),
+      ...(reportObservationIds !== null ? { report_observation_ids: reportObservationIds } : {}),
     };
     const request = { workspaceId: ws.id, sessionId: get().reportSessionId, body };
     const isCurrent = () => get().reportPreviewRequest === request
@@ -1757,7 +1814,7 @@ export const useWorkspaceStore = create((set, get) => ({
     }
   },
 
-  exportReport: async (candidateIds = null, metricaReferencia = 'mediana', observacoesUsuario = '', format = 'excel', referenceTargetKey = null) => {
+  exportReport: async (metricaReferencia = 'mediana', observacoesUsuario = '', format = 'excel', referenceTargetKey = null, reportObservationIds = null) => {
     const ws = get().currentWorkspace;
     if (!ws) return false;
     const sessionId = get().reportSessionId;
@@ -1771,11 +1828,11 @@ export const useWorkspaceStore = create((set, get) => ({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          candidate_ids: candidateIds,
           metrica_referencia: metricaReferencia,
           observacoes_usuario: observacoesUsuario,
           format: format,
-          ...(referenceTargetKey ? { reference_target_key: referenceTargetKey } : {})
+          ...(referenceTargetKey ? { reference_target_key: referenceTargetKey } : {}),
+          ...(reportObservationIds !== null ? { report_observation_ids: reportObservationIds } : {}),
         })
       });
 
@@ -1799,6 +1856,9 @@ export const useWorkspaceStore = create((set, get) => ({
       a.click();
       a.remove();
       window.URL.revokeObjectURL(url);
+      if (format === 'pdf') {
+        await get().fetchIssuedReportHistory();
+      }
       return true;
     } catch (err) {
       if (isCurrent()) set({ reportExportError: `Falha ao exportar relatório: ${err.message}` });

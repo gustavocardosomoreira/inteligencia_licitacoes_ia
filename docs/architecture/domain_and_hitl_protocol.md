@@ -1,16 +1,29 @@
 # Domain Tools Catalog, Art. 23 & HITL Protocol
 
 `date`: `2026-08-26`
-`updated`: `2026-11-12`
+`updated`: `2026-12-09`
 `status`: `ACTIVE CANONICAL REFERENCE`
 
 > **Canonical Technical Reference** detailing the Domain Tool Catalog (`tools.py`), dual-payload JSON schemas, Art. 23 market research protocol, and the Stateless Suspension HITL Protocol for **Inteligência de Licitações IA**.
 
+> **2026-12-07 — catálogo e evidência vigentes:** a [spec #193](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/193) substitui os nomes e contratos das seções 1–3 onde divergirem, inclusive a escala percentual e a antiga meta informada como argumento mutável de consulta. O catálogo executável está em `backend/app/domain/maestro_tool_contracts.schemas.json`. A pesquisa vigente usa avaliação qualitativa, seleção explícita da amostra e consulta de `precos_consultar` sem alteração da meta. Metas estruturadas do usuário são recebidas no contexto confiável do turno. As descrições anteriores permanecem como referência histórica. `pncp_expandir` não possui trava própria de autorização; Maestro interpreta intenção e decide quando o HITL nativo é apropriado, política comportamental tratada na #192.
+
+> **Decisões pós-revisão da #193 (2026-12-09).** O contrato atualizado de expansão está na [ADR-004](../adr/ADR-004-buscar-pncp-side-effects.md). As regras vigentes de gravação de preços, conversão sem aceite específico e relatório estão na [ADR-012](../adr/ADR-012-auditable-price-evidence-and-directional-objectives.md) e na [spec de transformação](price_basis_transformation_spec.md). Esses documentos prevalecem sobre as descrições históricas nas seções 1–3 e sobre requisitos anteriores da #193 que conflitem com essas decisões.
+
+### Contratos vigentes de Pesquisa de Preços
+
+- `precos_observacao_salvar` cria ou substitui integralmente uma observação, com referência existente explícita e ID preservado na correção. O documento versionado deve estar vinculado a uma contratação; referenciais da Início continuam legíveis, sem constituir fonte elegível por si sós. Nulos excepcionais permanecem representáveis e impedem o cálculo quando faltar dado indispensável.
+- `precos_comparabilidade_registrar` registra ou substitui explicitamente a avaliação por observação/alvo na revisão vigente: grau qualitativo na escala ativa, justificativa, diferenças, relação de base e uso principal, complementar ou fora. Correções factuais não reaproveitam silenciosamente avaliações ou transformações incompatíveis. O referencial continua versionado. O julgamento semântico pertence ao Maestro.
+- `precos_observacao_excluir_registro_indevido` exclui uma única observação errada ou duplicada, com referência exata e justificativa, tratando os vínculos de avaliação, transformação e achados vigentes. Evidência válida permanece registrada qualquer que seja a comparabilidade.
+- `precos_base_transformar` preserva original, convertido, fórmula, operandos e justificativa. A seleção qualitativa e a elegibilidade objetiva governam a entrada nas estatísticas, sem aceite/HITL específico de conversão.
+- `precos_consultar`, prévia e relatório de trabalho usam o estado atual. O histórico de PDFs guarda os arquivos efetivamente emitidos por ID, data e Workspace, com consulta e download dos bytes originais. Os mecanismos anteriores de congelamento por avaliação e por candidato são supersedidos; snapshots documentais e de cobertura e pacotes imutáveis de avaliação continuam independentes.
+- Maestro decide quando executar `pncp_expandir` ou usar o HITL nativo geral; a ferramenta não possui trava adicional de autorização. A #192 trata a política e as instruções de comportamento, salvo ajustes mecânicos dos contratos. A admissão de achados de Benchmarking (#100), `aprendizado_propor` (#126) e ferramentas web futuras seguem indisponíveis.
+
 ---
 
-## 1. Domain Tool Catalog (`tools.py`)
+## 1. Former Domain Tool Catalog (`tools.py`) — historical
 
-The platform exposes the following canonical domain tools created via `create_domain_tools(db: Session, workspace_id: str) -> list[Callable]`:
+The former catalog exposed the following domain tools via `create_domain_tools(db: Session, workspace_id: str) -> list[Callable]`. The list is preserved as historical context; #193 and the post-review contracts above govern the current catalog.
 
 1. `ler_documento(...) -> dict`: Resolves one canonical candidate document and returns bounded source text, durable `source_ref`, real `passage_ids`, coverage and continuation state. It does not call a hidden LLM.
 2. `registrar_observacao_preco(source_ref, observacao) -> dict`: Deterministically admits one Maestro/child-interpreted price observation after validating source/version, passages, scope and canonical fields.
@@ -32,7 +45,7 @@ second evidence ledger. ADR-005 defines the source/interpretation/admission seam
 
 ---
 
-## 2. Analysis and Evidence Payloads
+## 2. Analysis and Evidence Payloads — historical
 
 Analysis results delivered via `salvar_analise` retain a compatibility payload for the candidate UI, while report evidence is persisted separately in the immutable observation ledger:
 
@@ -70,9 +83,9 @@ Analysis results delivered via `salvar_analise` retain a compatibility payload f
 
 ---
 
-## 3. Price Research Evidence Protocol
+## 3. Former Price Research Evidence Protocol — historical
 
-The complete active flow is defined in [maestro_workspace_intelligence.md](./maestro_workspace_intelligence.md). The following rules are invariants for Pesquisa de Preços:
+The active flow is defined in [maestro_workspace_intelligence.md](./maestro_workspace_intelligence.md), ADR-012 and the post-review contracts above. The following records the former protocol; its percentage, conversion acceptance and old tool contracts are superseded:
 
 1. **Validity is observation-level, not candidate-level**:
    - One contratação may produce zero, one, or several item/lot Price Observations.

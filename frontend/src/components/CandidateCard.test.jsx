@@ -120,8 +120,8 @@ describe('CandidateCard Component - Scope Isolation TDD', () => {
   });
 
   it.each([
-    ['neutral', 'Excluir', 'excluded', 'Excluído pelo usuário da fila automática e da amostra padrão'],
-    ['prioritized', 'Excluir', 'excluded', 'Excluído pelo usuário da fila automática e da amostra padrão'],
+    ['neutral', 'Excluir', 'excluded', 'Excluído pelo usuário da fila automática de pesquisa'],
+    ['prioritized', 'Excluir', 'excluded', 'Excluído pelo usuário da fila automática de pesquisa'],
     ['prioritized', 'Neutralizar', 'neutral', 'Prioridade removida pelo usuário'],
   ])('preserves the %s → %s decision from the menu', async (initial, label, disposition, reason) => {
     const setCandidateDisposition = vi.fn().mockResolvedValue({});

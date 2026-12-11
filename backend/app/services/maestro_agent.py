@@ -27,13 +27,10 @@ from app.investigation import (
     InvestigationCases,
     InvestigationTrajectoryIntent,
     InvestigationTrajectoryMode,
-    InvestigationWideCoveragePlan,
     PrepareFocusedInvestigationRequest,
 )
 from app.domain.tools import (
     InvestigationToolContext,
-    InvestigationWideCoverageRecord,
-    create_domain_tools,
     create_scoped_domain_tools,
 )
 from app.llm.router import RouterLLM, provider_to_router_config
@@ -69,7 +66,6 @@ logger = logging.getLogger(__name__)
 SYSTEM_ERROR_LIVENESS_TIMEOUT_SECONDS = 50.0
 SYSTEM_ERROR_CANCEL_GRACE_SECONDS = 5.0
 HITL_RECOVERY_LIMIT = 3
-SYNTHESIS_CONTINUATION_LIMIT = 6
 EMPTY_HITL_RECOVERY_PROMPT = (
     "Continue the interrupted turn after the invalid ask_question call. "
     "The user's previous HITL answer was already accepted. If the requested next step is "
@@ -438,31 +434,13 @@ class WorkspaceAgentRuntime:
         has no subagent capability of its own, which keeps unsupported nested
         trajectories out of the public contract.
         """
-        plan_admission = getattr(trajectory_plan, "capability_admission", None)
-        if plan_admission is CapabilityAdmission.CONVERSATIONAL_ONLY:
-            resolved_capability = ResearchCapability.BENCHMARKING
-        elif plan_admission is CapabilityAdmission.PRICE_RESEARCH:
-            resolved_capability = ResearchCapability.PRICE_RESEARCH
-        else:
-            resolved_capability = ResearchCapability.parse(capability)
+        # Children use the same evidence and discovery contracts in either mode.
         deep_tool_names = {
-            "listar_fontes_referenciais",
-            "ler_fonte_referencial",
-            "obter_detalhes_candidato",
-            "ler_documento",
-            "registrar_observacao_preco",
-            "consultar_pesquisa_precos",
-            "registrar_comparabilidade_preco",
-            "transformar_base_preco",
-            "buscar_evidencias_preco",
+            "contratacoes_listar", "contratacao_detalhes",
+            "itens_referencia_listar", "documentos_listar", "documento_ler",
+            "pncp_expandir", "precos_consultar", "precos_observacao_salvar",
+            "precos_observacao_excluir_registro_indevido", "precos_comparabilidade_registrar",
         }
-        if resolved_capability is ResearchCapability.BENCHMARKING:
-            deep_tool_names = {
-                "listar_fontes_referenciais",
-                "ler_fonte_referencial",
-                "obter_detalhes_candidato",
-                "ler_documento",
-            }
         child_tools = [
             tool
             for tool in (domain_tools or [])
@@ -525,42 +503,28 @@ class WorkspaceAgentRuntime:
             name="deep-document-analysis",
             description="Analisa profundamente os documentos do candidato solicitado.",
             system_instructions=(
-                "Execute a análise profunda solicitada pelo Maestro. "
-                "Use obter_detalhes_candidato e ler_documento para consultar somente "
-                "os arquivos necessários. Toda afirmação factual deve preservar a identidade "
-                "da fonte. Quando a análise depender da necessidade original, consulte as fontes "
-                "referenciais. Preserve a origem da evidência e não conclua ausência de informação "
-                "a partir de cobertura parcial. Toda afirmação deve ter origem "
-                "verificável da fonte e do texto; informe página, OCR ou outro locator somente "
-                "quando esse locator tiver sido comprovado pela ferramenta. "
-                "Consulte consultar_pesquisa_precos para conhecer os alvos confirmados, "
-                "suas descrições/unidades e os observation_ids já persistidos. Interprete "
-                "os trechos devolvidos por ler_documento e registre uma observação por "
-                "chamada de registrar_observacao_preco, usando source_ref e passage_ids "
-                "reais. Informe price_basis explícito da fonte; não há outra LLM na "
-                "operação de registro. Para cada Price Observation "
-                "relevante, decida semanticamente a price_basis_relation e registre-a com "
-                "registrar_comparabilidade_preco com reference_target_key, score_percent "
-                "0–100, unit_understood e price_basis_relation explícitos. Use same_basis para equivalência comercial; "
-                "derived_from_global somente quando quantidade/período/composição necessários "
-                "estiverem evidenciados; converted_basis quando houver mudança da base comercial; "
-                "unclear quando faltar evidência. Quando a relação exigir aritmética, identifique "
-                "os operandos a partir de trechos comprovados e chame transformar_base_preco; "
-                "não invente quantidade, período ou composição. O backend executará a conta; "
-                "preserve evidence_quote e página/trecho da fonte para auditoria. "
-                "converted_basis pode ser proposto e exibido, mas não deve ser tratado como "
-                "admitido em estatística antes do aceite explícito do usuário. Use "
-                "a consulta do estado canônico para reconciliar os preços e a amostra por alvo. "
-                "Não use salvar_analise para estabelecer verdade canônica. Em Benchmarking, "
-                "antes da capacidade possuir seu ledger próprio, retorne apenas síntese "
-                "conversacional, hipóteses e fontes verificáveis, sem inventar Findings canônicos. "
-                "Se o registro retornar needs_more_evidence, leia o cabeçalho, outra página "
-                "ou um trecho novo e corrija somente a proposta pendente, preservando as "
-                "observações já registradas. Não preencha unidade ou quantidade ausente "
-                "com UN ou 1. Use source_ref para continuar a leitura sem reextrair o PDF. "
-                "Não repita uma falha sem adquirir informação nova. Retorne "
-                "achados estruturados e limitações; "
-                "não inicie subagentes adicionais."
+                "Execute a análise profunda solicitada pelo Maestro. Consulte os itens "
+                "e documentos necessários com contratacao_detalhes, itens_referencia_listar, "
+                "documentos_listar e documento_ler. Preserve a referência da versão lida "
+                "e os trechos reais de suporte. Não conclua ausência a partir de cobertura parcial. "
+                "Quando houver pesquisa de preços, consulte precos_consultar para conhecer a "
+                "escala ativa, os fatos já registrados e a situação de cada alvo. Registre "
+                "somente fatos comprovados com precos_observacao_salvar e avalie sua "
+                "comparabilidade por alvo com precos_comparabilidade_registrar. Justifique "
+                "as diferenças relevantes, o grau na escala ativa, a relação entre bases "
+                "e a escolha de uso principal, complementar ou fora da amostra. Preserve "
+                "campos desconhecidos como nulos. Na mesma chamada de avaliação, informe a "
+                "conversão aplicável em avaliacao.conversao, com operandos comprovados. Ao substituir "
+                "a avaliação, confira os operandos vigentes e informe null se a conversão "
+                "não se aplicar. A conversão comercial fundamentada pode integrar "
+                "a estatística principal conforme a avaliação. Consulte a projeção canônica "
+                "para reconciliar amostra e impedimentos. Se uma busca adicional for "
+                "necessária, use pncp_expandir conforme a estratégia indicada pelo Maestro; "
+                "por padrão a operação consulta, deduplica e incorpora, enquanto "
+                "incorporar=false realiza somente consulta. A decisão de executar a expansão "
+                "diretamente ou recorrer ao HITL geral pertence ao Maestro. "
+                "Em Benchmarking, retorne síntese conversacional e fontes verificáveis "
+                "para o Maestro. Retorne achados e limitações sem iniciar outros filhos."
             ) + focused_instructions,
             capabilities=agy_types.SubagentCapabilities(enabled_tools=[]),
             tools=child_tools,
@@ -703,8 +667,6 @@ class WorkspaceAgentRuntime:
                          persistence: Optional[Any] = None,
                          turn_control: Optional[TurnControl] = None) -> AsyncGenerator[AgentEvent, None]:
         tools = context.tools
-        # A prior turn's checkpoint cannot satisfy this turn's write obligation.
-        context.metadata.pop("investigation_synthesis_record", None)
         trajectory_plan = context.metadata.get("investigation_trajectory_plan")
         if (
             trajectory_plan is not None
@@ -851,65 +813,17 @@ class WorkspaceAgentRuntime:
             while bridge_publish_tasks:
                 await asyncio.gather(*tuple(bridge_publish_tasks))
 
-        synthesis_available = "registrar_sintese_pesquisa_precos" in local_tool_names
-
-        def synthesis_required() -> bool:
-            # Domain tools can acquire the Investigation during this very turn.
-            return (
-                synthesis_available
-                and bool(context.metadata.get("investigation_id"))
-                and _investigation_capability(context) is ResearchCapability.PRICE_RESEARCH
-            )
-
-        synthesis_continuations = 0
         root_system_error = False
-        stop_failure = ""
-
-        def synthesis_pending() -> bool:
-            return synthesis_required() and not (
-                context.metadata.get("investigation_synthesis_record") or {}
-            ).get("checkpoint_id")
-
-        async def require_terminal_synthesis(args: agy_types.StopArgs):
-            nonlocal synthesis_continuations, stop_failure
-            if main_trajectory_id and normalize_sdk_trajectory_id(args.trajectory_id) != main_trajectory_id:
-                return agy_types.StopHookResult()
-            if args.error_message or args.stop_reason != agy_types.StopReason.UNSPECIFIED:
-                stop_failure = "erro do modelo" if args.error_message else args.stop_reason.value
-                return agy_types.StopHookResult()
-            if (
-                (turn_control is not None and turn_control.cancel_requested)
-                or root_system_error
-                or not synthesis_pending()
-                or synthesis_continuations >= SYNTHESIS_CONTINUATION_LIMIT
-                or args.continuation_count >= SYNTHESIS_CONTINUATION_LIMIT
-            ):
-                return agy_types.StopHookResult()
-            # Count across SDK instances: RESUME can reset continuation_count.
-            synthesis_continuations += 1
-            return agy_types.StopHookResult(
-                decision=agy_types.StopDecision.CONTINUE,
-                reason=(
-                    "The required price research synthesis has not been admitted. "
-                    "Complete the original request and register the supported findings "
-                    "with registrar_sintese_pesquisa_precos (achados=[] only if warranted). "
-                    "Preserve accepted decisions and completed work before answering."
-                ),
-            )
 
         def validate_terminal_response(main_response_observed: bool) -> None:
             if turn_control is not None and turn_control.cancel_requested:
                 raise asyncio.CancelledError
             reason = getattr(response, "stop_reason", agy_types.StopReason.UNSPECIFIED)
-            if stop_failure or root_system_error or reason != agy_types.StopReason.UNSPECIFIED:
+            if root_system_error or reason != agy_types.StopReason.UNSPECIFIED:
                 raise RuntimeError(
                     "A execução do agente falhou: " + (
-                        stop_failure or ("erro do modelo" if root_system_error else str(reason))
+                        "erro do modelo" if root_system_error else str(reason)
                     )
-                )
-            if synthesis_pending():
-                raise RuntimeError(
-                    "A execução do agente não conseguiu concluir o registro da síntese de preços."
                 )
             if not main_response_observed:
                 raise RuntimeError(
@@ -1348,7 +1262,6 @@ class WorkspaceAgentRuntime:
                             agy_hooks.pre_tool_call_decide(guard_turn_tool_calls),
                             agy_hooks.post_tool_call(capture_local_tool_result),
                             agy_hooks.on_tool_error(capture_local_tool_error),
-                            *([agy_hooks.stop(require_terminal_synthesis)] if synthesis_available else []),
                             *(
                                 [agy_hooks.on_interaction(handle_turn_interaction)]
                                 if turn_control is not None
@@ -1426,8 +1339,6 @@ class WorkspaceAgentRuntime:
                         if turn_control is None:
                             if callable(receive_steps):
                                 main_response_observed = False
-                                withheld = None
-                                withheld_text = ""
                                 try:
                                     async for item_type, item in receive_steps_with_live_reasoning(
                                         receive_steps
@@ -1446,24 +1357,9 @@ class WorkspaceAgentRuntime:
                                                     and event.payload.get("status") == "completed"
                                                 ):
                                                     continue
-                                                if event.event_type is AgentEventType.MESSAGE:
-                                                    if synthesis_pending():
-                                                        if (withheld is not None
-                                                                and withheld.payload.get("step_id") != event.payload.get("step_id")):
-                                                            withheld_text = ""
-                                                        withheld = event
-                                                        fragment = event.payload.get("text", "")
-                                                        withheld_text = (fragment if event.payload.get("delta") is False
-                                                                         else withheld_text + fragment)
-                                                        continue
-                                                    withheld = None
-                                                    withheld_text = ""
                                             yield event
                                     validate_terminal_response(main_response_observed)
                                 except Exception:
-                                    if withheld is not None and withheld_text.strip():
-                                        withheld.payload.update(text=withheld_text, delta=False)
-                                        yield withheld
                                     for event in flush_pending_local_tool_results():
                                         yield event
                                     raise
@@ -1472,45 +1368,13 @@ class WorkspaceAgentRuntime:
                                 for event in events_for_omitted_child_trajectory():
                                     yield event
                             else:
-                                if synthesis_required():
-                                    raise RuntimeError("A conversa do agente perdeu o fluxo de eventos.")
                                 async for chunk in response.chunks:
                                     persist_active_identity()
                                     yield self._event_for(chunk)
-                                if synthesis_required():
-                                    raise RuntimeError("A conversa do agente perdeu o fluxo de eventos.")
                         else:
                             async def consume_response():
-                                nonlocal response, agent, root_system_error, stop_failure
+                                nonlocal response, agent, root_system_error
                                 recovery_agent_context = None
-                                withheld_main_text = ""
-                                withheld_main_step_id = None
-
-                                def remember_withheld_main_message(event: AgentEvent) -> None:
-                                    """Keep useful root text while a required durable write is pending."""
-                                    nonlocal withheld_main_text, withheld_main_step_id
-                                    fragment = event.payload.get("text")
-                                    if not isinstance(fragment, str) or not fragment:
-                                        return
-                                    step_id = event.payload.get("step_id")
-                                    if event.payload.get("delta") is False or step_id != withheld_main_step_id:
-                                        withheld_main_text = fragment
-                                    else:
-                                        withheld_main_text += fragment
-                                    withheld_main_step_id = step_id
-
-                                async def publish_withheld_main_message() -> None:
-                                    """Expose useful text if the turn cannot replace it with a final answer."""
-                                    nonlocal withheld_main_text
-                                    if not withheld_main_text.strip():
-                                        return
-                                    await turn_control.publish_event(
-                                        AgentEvent(
-                                            AgentEventType.MESSAGE,
-                                            {"text": withheld_main_text, "delta": False},
-                                        )
-                                    )
-                                    withheld_main_text = ""
                                 try:
                                     if callable(receive_steps):
                                         hitl_recovery_attempts = 0
@@ -1639,18 +1503,6 @@ class WorkspaceAgentRuntime:
                                                         if not public_text:
                                                             continue
                                                         event.payload["text"] = public_text
-                                                        is_root_message = (
-                                                            is_root_step(step)
-                                                            and event.payload.get("trajectory_kind") != "child"
-                                                        )
-                                                        if (
-                                                            synthesis_pending()
-                                                            and is_root_message
-                                                        ):
-                                                            remember_withheld_main_message(event)
-                                                            continue
-                                                        if is_root_message:
-                                                            withheld_main_text = ""
                                                     await turn_control.publish_event(event)
 
                                             if recovery_prompt is None and system_error_deadline is None:
@@ -1659,7 +1511,6 @@ class WorkspaceAgentRuntime:
                                                         "A execução do agente encerrou sem resposta terminal concluída."
                                                     )
                                                 validate_terminal_response(main_response_observed)
-                                                await publish_withheld_main_message()
                                                 break
                                             if recovery_prompt is not None:
                                                 if hitl_recovery_attempts >= HITL_RECOVERY_LIMIT:
@@ -1742,7 +1593,6 @@ class WorkspaceAgentRuntime:
                                             if turn_control.cancel_requested:
                                                 raise asyncio.CancelledError
                                             root_system_error = False
-                                            stop_failure = ""
                                             response = await agent.chat(recovery_prompt)
                                             await turn_control.attach_response(response)
                                             persist_active_identity()
@@ -1752,18 +1602,12 @@ class WorkspaceAgentRuntime:
                                         for event in events_for_omitted_child_trajectory():
                                             await turn_control.publish_event(event)
                                     else:
-                                        if synthesis_required():
-                                            raise RuntimeError("A conversa do agente perdeu o fluxo de eventos.")
                                         async for chunk in response.chunks:
                                             persist_active_identity()
                                             await turn_control.publish_event(self._event_for(chunk))
-                                        if synthesis_required():
-                                            raise RuntimeError("A conversa do agente perdeu o fluxo de eventos.")
                                 except asyncio.CancelledError as exc:
-                                    await publish_withheld_main_message()
                                     await turn_control.publish_error(exc)
                                 except Exception as exc:
-                                    await publish_withheld_main_message()
                                     await turn_control.publish_error(exc)
                                 finally:
                                     if recovery_agent_context is not None:
@@ -1950,7 +1794,9 @@ class MaestroAgentService:
         conversation_id = str(
             context.metadata.get("conversation_id") or ""
         ).strip() or None
-        if requested_id is None and conversation_id is None and not required:
+        # A durable question is opened only by the explicit pergunta_iniciar
+        # contract. Conversation intent or a child run cannot create one.
+        if requested_id is None:
             return None
         candidate_id, focus_packet = self._focused_candidate_context(context)
         if force_unresumable:
@@ -2018,9 +1864,7 @@ class MaestroAgentService:
                     ),
                     new_trajectory_reason=independent_reason or None,
                     focus_packet=focus_packet,
-                    create_if_missing=(
-                        required or intent is not InvestigationTrajectoryIntent.DIRECT_READ
-                    ),
+                    create_if_missing=False,
                 ),
                 can_resume_provider_trajectory=resume_probe,
                 refresh_successor_checkpoint=force_unresumable,
@@ -2072,13 +1916,6 @@ class MaestroAgentService:
         if not child_turns:
             return plan
         if plan is None:
-            plan = self._prepare_investigation_plan(
-                session_factory,
-                turn_context,
-                context,
-                required=True,
-            )
-        if plan is None:
             return None
         with session_factory() as investigation_db:
             cases = InvestigationCases(self._authorization_policy)
@@ -2126,6 +1963,19 @@ class MaestroAgentService:
             "semanticamente equivalente se repete no mesmo turno. "
             "Uma pergunta ou opções semanticamente diferentes representam uma nova interação e "
             "devem abrir um checkpoint distinto."
+        )
+        system_parts.append(
+            "\n\n# EXPANSÃO DO ACERVO\n"
+            "Um pedido explícito do usuário para executar uma expansão PNCP já "
+            "autoriza a expansão correspondente com `pncp_expandir` (por exemplo, "
+            "'amplie o acervo com água mineral'). Um pedido para avaliar o acervo, "
+            "decidir se precisa ampliar ou propor uma ampliação exige decisão prévia "
+            "antes de executá-la. Quando você propuser autonomamente uma expansão "
+            "material, use `ask_question` e aguarde a aceitação do usuário antes "
+            "da chamada. Apresente o motivo e as alternativas pertinentes. "
+            "A incorporação não exige nova confirmação depois da expansão autorizada. "
+            "Ao delegar uma expansão a uma trajetória filha, indique a expansão "
+            "que o usuário autorizou. Trate novas propostas da filha da mesma forma."
         )
         system_parts.append(
             "\n\n# CONTINUIDADE E CONTAGEM NO MESMO TURNO\n"
@@ -2177,38 +2027,52 @@ class MaestroAgentService:
                 f"{workspace_context}"
             )
 
+        references = context.metadata.get("referenced_candidate_ids", [])
+        if references:
+            system_parts.append(
+                "\n\nContratações explicitamente referenciadas neste turno: "
+                + ", ".join(f"@candidate-{candidate_id}" for candidate_id in references)
+                + ". Considere todas as referências pertinentes ao pedido."
+            )
+
         system_parts.append(
             "\n\n# INVESTIGAÇÃO TRANSVERSAL E CRESCIMENTO DE ESCOPO\n"
-            "Quando a pergunta atravessar muitos candidatos, preparar_cobertura_investigacao e "
-            "registrar_cobertura_investigacao ficam disponíveis para externalizar e reconciliar "
-            "um snapshot de cobertura. Essas projeções ajudam a preservar casos não resolvidos, "
+            "Quando o trabalho exigir acompanhamento durável, abra explicitamente uma pergunta "
+            "com pergunta_iniciar, ou retome a pergunta existente por sua referência. "
+            "Use progresso_consultar e progresso_registrar para externalizar e reconciliar "
+            "a população de cobertura. Essas projeções ajudam a preservar casos não resolvidos, "
             "excluídos e contraditórios, mas não são pré-condição para leitura, expansão, "
             "aprofundamento ou trajetória filha. O Maestro escolhe a estratégia mínima suficiente "
             "a partir da pergunta, do Workspace Directory e da evidência atual; pode trabalhar em "
             "batch, aprofundar seletivamente, delegar ou reformular a busca sem uma ordem imposta "
             "pelo runtime. Não crie um filho por candidato como topologia fixa. Quando usar cobertura "
             "ampla, identifique o snapshot realmente considerado e declare cobertura incompleta e "
-            "contradições em uma única síntese do Maestro. Uma query/paginação para a mesma necessidade amplia descoberta "
+            "contradições na síntese do Maestro. Conclua uma pergunta explicitamente com "
+            "pergunta_concluir quando apropriado. Uma query/paginação para a mesma necessidade amplia descoberta "
             "sem criar por si só uma Referential Revision."
+        )
+        system_parts.append(
+            "\n\n# AVALIAÇÃO DE PREÇOS POR ALVO\n"
+            "Ao registrar ou substituir uma avaliação com precos_comparabilidade_registrar, "
+            "decida a comparabilidade, o uso da amostra e a conversão aplicável na mesma chamada. "
+            "Informe em avaliacao.conversao os operandos fundamentados para a base do alvo, ou null quando "
+            "não se aplicar. Ao corrigir uma avaliação, confira novamente os operandos e a "
+            "necessidade da conversão. O aplicativo calcula e preserva o preço original e a "
+            "conversão de forma auditável."
         )
         if _investigation_capability(context) is ResearchCapability.PRICE_RESEARCH:
             system_parts.append(
                 "\n\n# SÍNTESE CANÔNICA DE PESQUISA DE PREÇOS\n"
-                "Quando a Investigation ativa produzir uma conclusão factual durável, "
-                "inclusive reutilizando estado admitido/cacheado ou reconciliando uma cobertura "
-                "ampla, chame registrar_sintese_pesquisa_precos imediatamente antes da resposta "
-                "terminal. Em cada achado, `texto` deve ser a frase factual exata que aparecerá "
-                "na resposta final e `evidence_ids` deve conter somente PriceObservations verificadas "
-                "que realmente sustentam aquela frase. Conclusões dependentes de comparabilidade "
-                "devem informar `assessment_ids` da Referential Revision ativa; a capability "
-                "classifica deterministicamente se o claim é comparativo e não confia em flags do "
-                "modelo. Em respostas que consolidem vários itens/alvos, apresente-os livremente "
-                "ao usuário, mas registre cada conclusão comparativa ou estatística como um achado "
-                "separado, sustentado apenas pelos assessments do respectivo alvo. Uma "
-                "PriceObservation é um fato neutro à revisão: não a "
-                "descarte só porque foi descoberta sob revisão anterior. Se não houver conclusão "
-                "canônica suportada, registre `achados=[]` e declare a limitação na resposta. Não "
-                "use checkpoint, texto de conversa ou salvar_analise como ledger de Findings."
+                "Consulte o relatório canônico com precos_consultar antes de apresentar "
+                "estatísticas. Quando houver conclusão factual durável, registre-a "
+                "explicitamente com progresso_registrar, vinculada à pergunta ou à pesquisa "
+                "de preços e aos fatos e avaliações que realmente a sustentam. Em respostas "
+                "sobre vários alvos, apresente-os livremente ao usuário e mantenha as "
+                "referências de evidência de cada alvo separadas. Uma observação de preço "
+                "é um fato neutro à revisão e pode ser "
+                "reutilizada com nova avaliação. Declare as limitações da evidência. "
+                "Uma consulta simples pode terminar diretamente, sem abertura de pergunta "
+                "ou persistência obrigatória."
             )
 
         if not settings.DEEP_ANALYSIS_ENABLED:
@@ -2242,47 +2106,27 @@ class MaestroAgentService:
             workspace_id=context.workspace_id,
         )
 
-        def publish_wide_plan(plan: InvestigationWideCoveragePlan) -> None:
-            # The tool and runtime share this turn-local metadata projection so
-            # later tools and the prompt can observe the Maestro's chosen coverage
-            # projection. Canonical state remains in Investigation snapshots.
-            context.metadata.pop("investigation_wide_coverage_record", None)
-            context.metadata["investigation_wide_coverage_plan"] = plan
-
-        def publish_wide_coverage(record: InvestigationWideCoverageRecord) -> None:
-            context.metadata["investigation_wide_coverage_record"] = record
-
-        def publish_synthesis(record: dict[str, Any]) -> None:
-            context.metadata["investigation_synthesis_record"] = record
-
-        def publish_investigation_id(investigation_id: str) -> None:
-            context.metadata["investigation_id"] = investigation_id
-
-        def publish_investigation_capability(primary_capability: str) -> None:
-            context.metadata["investigation_primary_capability"] = primary_capability
-
-        return create_scoped_domain_tools(
+        tools = create_scoped_domain_tools(
             session_factory,
             context.workspace_id,
             router_llm=self.llm,
             referential_revision=referential_revision,
             execution_context=tool_context,
             authorization_policy=self._authorization_policy,
+            price_collection_goals=context.metadata.get("price_collection_goals"),
             investigation_context=InvestigationToolContext(
-                investigation_id=(
-                    str(context.metadata.get("investigation_id") or "").strip() or None
-                ),
                 trigger_ref=(
                     str(context.metadata.get("turn_id") or "").strip() or None
                 ),
-                question=context.user_message,
-                wide_plan_callback=publish_wide_plan,
-                wide_coverage_callback=publish_wide_coverage,
-                synthesis_callback=publish_synthesis,
-                investigation_id_callback=publish_investigation_id,
-                investigation_capability_callback=publish_investigation_capability,
             ),
         )
+        from google.antigravity.tools.tool_runner import ToolWithSchema
+
+        return [
+            ToolWithSchema(tool, tool.input_schema)
+            if hasattr(tool, "input_schema") and not isinstance(tool, ToolWithSchema) else tool
+            for tool in tools
+        ]
 
     async def stream_run(
         self,

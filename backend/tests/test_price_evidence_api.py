@@ -9,7 +9,9 @@ from sqlalchemy.pool import StaticPool
 from app.db.models import Base
 from app.db.session import get_db
 from app.db.workspace_models import Workspace, WorkspaceCandidate
+from app.services.candidate_decision_service import CandidateDecisionService
 from app.services.price_evidence_service import PriceEvidenceService
+from app.workspace_core.referential import ReferentialRevisionService
 
 
 ENGINE = create_engine(
@@ -22,13 +24,20 @@ SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=ENGINE)
 
 @pytest.fixture()
 def api_client():
-    from main import app
+    from fastapi import FastAPI
+    from app.api.price_evidence_endpoints import router
+
+    app = FastAPI()
+    app.include_router(router)
 
     Base.metadata.create_all(bind=ENGINE)
     db = SessionLocal()
     workspace = Workspace(
         descricao_necessidade="Aquisição de notebooks",
-        criterios_json=json.dumps({"objeto": "notebook"}),
+        criterios_json=json.dumps({
+            "objeto": "notebook",
+            "entry_reference": {"comparison_scope": "integrated_scope", "unidade": "UN", "quantidade": 1},
+        }),
     )
     db.add(workspace)
     db.flush()
@@ -71,7 +80,7 @@ def test_api_cannot_self_declare_price_observation_verified(api_client):
     assert response.status_code == 422
 
 
-def test_api_exposes_observation_assessment_summary_and_freeze(api_client):
+def test_api_exposes_observation_assessment_and_current_summary(api_client, qualitative_assessment):
     client, workspace, candidate, db = api_client
     observation = PriceEvidenceService().create_observation(
         db,
@@ -95,18 +104,18 @@ def test_api_exposes_observation_assessment_summary_and_freeze(api_client):
     assert listed.status_code == 200
     assert listed.json()["observations"][0]["source_identity"] == "authority-a"
 
-    assessment = client.post(
-        f"/api/workspace/{workspace.id}/price-observations/{observation_id}/assessments",
-        json={
-            "referential_revision": "rev-1",
-            "reference_target_key": "rev-1:scope",
-            "score": 90,
-            "rationale": "Escopo conferido",
-            "dimension_scores": {"scope": 90},
-        },
+    ReferentialRevisionService(CandidateDecisionService()).confirm_revision(
+        db, workspace.id, "rev-1", actor="test",
     )
-    assert assessment.status_code == 200
-    assessment_id = assessment.json()["id"]
+    assessment = qualitative_assessment(
+        PriceEvidenceService(), db, workspace.id, observation_id, "rev-1", "rev-1:scope",
+    )
+    listed = client.get(
+        f"/api/workspace/{workspace.id}/price-observations/{observation_id}/assessments",
+        params={"referential_revision": "rev-1", "reference_target_key": "rev-1:scope"},
+    )
+    assert listed.status_code == 200
+    assert [row["id"] for row in listed.json()["assessments"]] == [assessment.id]
 
     summary = client.get(
         f"/api/workspace/{workspace.id}/price-evidence/summary",
@@ -121,24 +130,33 @@ def test_api_exposes_observation_assessment_summary_and_freeze(api_client):
     assert summary.json()["below_minimum"] is True
     assert summary.json()["objective"] == "upper"
 
-    frozen = client.post(
-        f"/api/workspace/{workspace.id}/price-evidence/freeze",
-        json={
-            "assessment_ids": [assessment_id],
-            "referential_revision": "rev-1",
-            "reference_target_key": "rev-1:scope",
-            "objective": "upper",
-            "objective_threshold": 5000,
-        },
-    )
-    assert frozen.status_code == 200
-    assert frozen.json()["entries"][0]["observation"]["id"] == observation_id
-    assert frozen.json()["objective"] == "upper"
-    assert frozen.json()["objective_threshold"] == 5000
 
 
-def test_api_exposes_price_basis_transformation_and_explicit_acceptance(api_client):
+def test_api_exposes_price_basis_transformation_without_separate_acceptance(
+    api_client, qualitative_assessment, tmp_path, monkeypatch,
+):
+    from reportlab.pdfgen import canvas
+
+    from app.procurement import document_sources
+    from app.services.pdf_extraction import extrair_de_arquivo
+
     client, workspace, candidate, db = api_client
+    path = tmp_path / "contrato.pdf"
+    pdf = canvas.Canvas(str(path))
+    pdf.drawString(40, 760, "Caixa com 100 unidades. Preco por caixa: R$ 500,00.")
+    pdf.save()
+    store = document_sources.DocumentSourceStore(tmp_path)
+    extraction = extrair_de_arquivo(str(path))
+    source = store.publish(
+        workspace_id=workspace.id, candidate_id=candidate.id,
+        source={"source_identity": "authority-a", "arquivo_id": 1,
+                "source_type": "contrato", "numero_controle_pncp": candidate.numero_controle_pncp},
+        extraction=extraction, pdf_path=str(path),
+    )
+    document = source["source_ref"]
+    read = store.read(document, workspace_id=workspace.id)
+    passages = [row["passage_id"] for row in read["trechos_selecionados"]]
+    monkeypatch.setattr(document_sources, "DocumentSourceStore", lambda: store)
     observation = PriceEvidenceService().create_observation(
         db,
         workspace.id,
@@ -150,54 +168,41 @@ def test_api_exposes_price_basis_transformation_and_explicit_acceptance(api_clie
         unit="CAIXA",
         unit_price=500,
         price_basis="homologated",
-        evidence_quote="Caixa com 100 unidades — R$ 500,00",
-        evidence_page=4,
+        evidence_quote=read["texto"],
+        evidence_locator=json.dumps({"source_ref": document, "passage_ids": passages}),
+        evidence_page=1,
         verification_state="verified",
     )
     observation_id = observation.id
 
-    assessment = client.post(
-        f"/api/workspace/{workspace.id}/price-observations/{observation_id}/assessments",
-        json={
-            "referential_revision": "rev-box",
-            "reference_target_key": "rev-box:scope",
-            "score": 92,
-            "rationale": "A fonte publica preço por caixa.",
-            "price_basis_relation": "converted_basis",
-        },
+    ReferentialRevisionService(CandidateDecisionService()).confirm_revision(
+        db, workspace.id, "rev-box", actor="test",
     )
-    assert assessment.status_code == 200
-    assessment_id = assessment.json()["id"]
+    assessment = qualitative_assessment(
+        PriceEvidenceService(), db, workspace.id, observation_id, "rev-box", "rev-box:scope",
+        relation="convertida",
+    )
+    assessment_id = assessment.id
 
-    transformed = client.post(
-        (
-            f"/api/workspace/{workspace.id}/price-observations/{observation_id}"
-            f"/assessments/{assessment_id}/price-basis-transformations"
-        ),
-        json={
-            "relation": "converted_basis",
-            "source_basis": "caixa",
-            "target_basis": "unidade",
-            "source_value_field": "unit_price",
-            "divisors": [
-                {
-                    "name": "conteúdo da caixa",
-                    "value": 100,
-                    "unit": "unidades",
-                    "evidence": {
-                        "quote": "Caixa com 100 unidades — R$ 500,00",
-                        "page": 4,
-                    },
-                }
-            ],
-            "rationale": "Converte caixa para unidade.",
-            "provenance": "api-test",
-        },
+    # Historical transformations remain readable after the split write is retired.
+    transformation = PriceEvidenceService().create_price_basis_transformation(
+        db, workspace.id, observation_id=observation_id, assessment_id=assessment_id,
+        relation="converted_basis", source_basis="caixa", target_basis="unidade",
+        source_value_field="unit_price",
+        divisors=[{
+            "name": "conteúdo da caixa", "value": 100, "unit": "unidades",
+            "evidence": {"quote": read["texto"], "page": 1,
+                         "pdf_path": str(path), "verification_state": "verified"},
+        }],
+        rationale="Converte caixa para unidade.", provenance="legacy-api-test",
     )
-    assert transformed.status_code == 200
-    transformation_id = transformed.json()["id"]
-    assert transformed.json()["result"] == 5
-    assert transformed.json()["statistical_admission_state"] == "pending"
+    transformation_id = transformation.id
+    assert transformation.result == 5
+    assert client.post(
+        f"/api/workspace/{workspace.id}/price-observations/{observation_id}"
+        f"/assessments/{assessment_id}/price-basis-transformations",
+        json={},
+    ).status_code in {404, 405}
 
     listed = client.get(
         f"/api/workspace/{workspace.id}/price-basis-transformations",
@@ -206,32 +211,13 @@ def test_api_exposes_price_basis_transformation_and_explicit_acceptance(api_clie
     assert listed.status_code == 200
     assert listed.json()["transformations"][0]["id"] == transformation_id
 
-    before = client.get(
+    report = client.get(
         f"/api/workspace/{workspace.id}/price-evidence/report",
-        params={
-            "referential_revision": "rev-box",
-            "reference_target_key": "rev-box:scope",
-        },
+        params={"referential_revision": "rev-box", "reference_target_key": "rev-box:scope"},
     )
-    assert before.status_code == 200
-    assert before.json()["primary_values"] == []
-
-    accepted = client.post(
-        f"/api/workspace/{workspace.id}/price-basis-transformations/{transformation_id}/accept",
-        json={"actor": "user-1", "rationale": "Conversão conferida."},
-    )
-    assert accepted.status_code == 200
-    assert accepted.json()["statistical_admission_state"] == "accepted"
-
-    after = client.get(
-        f"/api/workspace/{workspace.id}/price-evidence/report",
-        params={
-            "referential_revision": "rev-box",
-            "reference_target_key": "rev-box:scope",
-        },
-    )
-    assert after.status_code == 200
-    assert after.json()["primary_values"] == [5.0]
+    assert report.status_code == 200
+    assert report.json()["primary_values"] == [5.0]
+    assert report.json()["observations"][0]["unit_price"] == 500.0
 
     assert (
         client.post(f"/api/workspace/{workspace.id}/normalization-proposals").status_code

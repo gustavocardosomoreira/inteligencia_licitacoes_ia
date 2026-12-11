@@ -85,12 +85,12 @@ def record(
     )
 
 
-def confirm_integrated_scope(db, workspace, revision: str) -> str:
+def confirm_integrated_scope(db, workspace, revision: str, *, quantity: int = 1) -> str:
     workspace.criterios_json = json.dumps({
         "entry_reference": {
             "comparison_scope": "integrated_scope",
             "unidade": "UN",
-            "quantidade": 1,
+            "quantidade": quantity,
         }
     })
     ReferentialRevisionService(CandidateDecisionService()).confirm_revision(
@@ -141,9 +141,10 @@ def test_one_candidate_can_supply_multiple_item_observations_without_collapsing_
     } == {"item-1", "item-2"}
 
 
-def test_report_projection_calculates_total_from_adopted_unit_price_and_research_quantity(db):
+def test_report_projection_calculates_total_from_adopted_unit_price_and_research_quantity(db, qualitative_assessment):
     session, workspace, candidates = db
     service = PriceEvidenceService()
+    confirm_integrated_scope(session, workspace, "rev-total")
     observation = record(
         service,
         session,
@@ -151,13 +152,8 @@ def test_report_projection_calculates_total_from_adopted_unit_price_and_research
         candidates[0],
         source="authority-total",
     )
-    service.assess_comparability(
-        session,
-        workspace.id,
-        observation.id,
-        referential_revision="rev-total",
-        score=95,
-        rationale="Preço unitário diretamente comparável.",
+    qualitative_assessment(
+        service, session, workspace.id, observation.id, "rev-total", "rev-total:scope",
     )
 
     projection = service.report_projection(
@@ -291,28 +287,18 @@ def test_concurrent_observation_admission_replay_converges_to_one_row(tmp_path):
     engine.dispose()
 
 
-def test_comparability_is_revisioned_and_partial_is_visible_not_primary(db):
+def test_comparability_is_revisioned_and_partial_is_visible_not_primary(db, qualitative_assessment):
     session, workspace, candidates = db
     service = PriceEvidenceService()
+    confirm_integrated_scope(session, workspace, "rev-1")
+    confirm_integrated_scope(session, workspace, "rev-2", quantity=2)
     observation = record(service, session, workspace, candidates[0], source="authority-a")
 
-    direct = service.assess_comparability(
-        session,
-        workspace.id,
-        observation.id,
-        referential_revision="rev-1",
-        score=85,
-        rationale="Escopo, unidade e quantidade conferidos.",
-        dimension_scores={"scope": 90, "unit": 85},
+    direct = qualitative_assessment(
+        service, session, workspace.id, observation.id, "rev-1", "rev-1:scope",
     )
-    partial = service.assess_comparability(
-        session,
-        workspace.id,
-        observation.id,
-        referential_revision="rev-2",
-        score=65,
-        rationale="Prazo de garantia diverge.",
-        mismatches=["garantia"],
+    partial = qualitative_assessment(
+        service, session, workspace.id, observation.id, "rev-2", "rev-2:scope", use="complementar",
     )
 
     assert direct.comparability_status == "direct"
@@ -323,9 +309,11 @@ def test_comparability_is_revisioned_and_partial_is_visible_not_primary(db):
     assert len(service.list_assessments(session, workspace.id, observation.id)) == 2
 
 
-def test_finding_reuses_referential_neutral_observation_but_requires_current_assessment(db):
+def test_finding_reuses_referential_neutral_observation_but_requires_current_assessment(db, qualitative_assessment):
     session, workspace, candidates = db
     service = PriceEvidenceService()
+    confirm_integrated_scope(session, workspace, "rev-old")
+    confirm_integrated_scope(session, workspace, "rev-current", quantity=2)
     observation = service.create_observation(
         session,
         workspace.id,
@@ -343,21 +331,11 @@ def test_finding_reuses_referential_neutral_observation_but_requires_current_ass
         discovery_referential_revision="rev-old",
         admission_operation_id="admit:neutral-observation",
     )
-    old_assessment = service.assess_comparability(
-        session,
-        workspace.id,
-        observation.id,
-        referential_revision="rev-old",
-        score=90,
-        rationale="Comparável sob o referencial anterior.",
+    old_assessment = qualitative_assessment(
+        service, session, workspace.id, observation.id, "rev-old", "rev-old:scope",
     )
-    current_assessment = service.assess_comparability(
-        session,
-        workspace.id,
-        observation.id,
-        referential_revision="rev-current",
-        score=88,
-        rationale="A mesma observação foi reavaliada sob o referencial atual.",
+    qualitative_assessment(
+        service, session, workspace.id, observation.id, "rev-current", "rev-current:scope",
     )
 
     with pytest.raises(ValueError, match="mesma Referential Revision"):
@@ -520,9 +498,10 @@ def test_finding_admission_rejects_numeric_match_without_semantic_field_support(
 
 def test_multi_observation_statistical_finding_requires_eligible_active_assessments(
     db,
-):
+qualitative_assessment):
     session, workspace, candidates = db
     service = PriceEvidenceService()
+    confirm_integrated_scope(session, workspace, "rev-1")
     observations = (
         record(
             service,
@@ -569,13 +548,8 @@ def test_multi_observation_statistical_finding_requires_eligible_active_assessme
         )
 
     assessments = tuple(
-        service.assess_comparability(
-            session,
-            workspace.id,
-            observation.id,
-            referential_revision="rev-1",
-            score=90,
-            rationale="Escopo, unidade e especificação compatíveis.",
+        qualitative_assessment(
+            service, session, workspace.id, observation.id, "rev-1", "rev-1:scope",
         )
         for observation in observations
     )
@@ -597,7 +571,7 @@ def test_multi_observation_statistical_finding_requires_eligible_active_assessme
     assert payload["requires_comparability"] is True
 
 
-def test_statistical_finding_rejects_assessments_from_different_reference_targets(db):
+def test_statistical_finding_rejects_assessments_from_different_reference_targets(db, qualitative_assessment):
     session, workspace, candidates = db
     workspace.criterios_json = json.dumps(
         {
@@ -648,23 +622,11 @@ def test_statistical_finding_rejects_assessments_from_different_reference_target
         ),
     )
     assessments = (
-        service.assess_comparability(
-            session,
-            workspace.id,
-            observations[0].id,
-            referential_revision="rev-1",
-            reference_target_key="rev-1:item:1",
-            score=90,
-            rationale="Compatível com o primeiro alvo confirmado.",
+        qualitative_assessment(
+            service, session, workspace.id, observations[0].id, "rev-1", "rev-1:item:1",
         ),
-        service.assess_comparability(
-            session,
-            workspace.id,
-            observations[1].id,
-            referential_revision="rev-1",
-            reference_target_key="rev-1:item:2",
-            score=90,
-            rationale="Compatível com o segundo alvo confirmado.",
+        qualitative_assessment(
+            service, session, workspace.id, observations[1].id, "rev-1", "rev-1:item:2",
         ),
     )
 
@@ -714,79 +676,17 @@ def test_statistical_finding_rejects_assessments_from_different_reference_target
     } == {assessments[0].id, assessments[1].id}
 
 
-def test_partial_promotion_is_explicit_and_append_only(db):
+def test_collection_requires_five_distinct_sources_and_reports_minimum_limitation(db, qualitative_assessment):
     session, workspace, candidates = db
     service = PriceEvidenceService()
-    observation = record(service, session, workspace, candidates[0], source="authority-a")
-    partial = service.assess_comparability(
-        session,
-        workspace.id,
-        observation.id,
-        referential_revision="rev-1",
-        score=65,
-        rationale="Garantia diverge, aguardando decisão documentada.",
-    )
-
-    promoted = service.promote_partial_assessment(
-        session,
-        workspace.id,
-        partial.id,
-        actor="user-1",
-        rationale="A área requisitante aprovou a divergência de garantia.",
-    )
-
-    assert promoted.id != partial.id
-    assert partial.comparability_status == "partial"
-    assert promoted.comparability_status == "direct"
-    assert promoted.eligible_for_statistics is True
-    assert promoted.promotion_actor == "user-1"
-    assert len(service.list_assessments(session, workspace.id, observation.id)) == 2
-
-
-def test_promoted_assessment_remains_latest_when_clock_precision_is_coarse(db):
-    session, workspace, candidates = db
-    service = PriceEvidenceService(clock=lambda: datetime(2026, 8, 30))
-    observation = record(service, session, workspace, candidates[0], source="authority-fixed-clock")
-    partial = service.assess_comparability(
-        session,
-        workspace.id,
-        observation.id,
-        referential_revision="rev-fixed-clock",
-        score=65,
-        rationale="Divergência documentada antes de promoção.",
-    )
-    promoted = service.promote_partial_assessment(
-        session,
-        workspace.id,
-        partial.id,
-        actor="user-1",
-        rationale="A divergência foi aprovada explicitamente.",
-    )
-
-    projection = service.report_projection(
-        session, workspace.id, referential_revision="rev-fixed-clock"
-    )
-
-    assert promoted.id != partial.id
-    assert projection["primary_statistics"]["quantidade_amostras"] == 1
-    assert projection["observations"][0]["assessment"]["id"] == promoted.id
-
-
-def test_collection_requires_five_distinct_sources_and_reports_minimum_limitation(db):
-    session, workspace, candidates = db
-    service = PriceEvidenceService()
+    confirm_integrated_scope(session, workspace, "rev-1")
     observations = [
         record(service, session, workspace, candidate, source=f"authority-{index}")
         for index, candidate in enumerate(candidates[:3], start=1)
     ]
     for observation in observations:
-        service.assess_comparability(
-            session,
-            workspace.id,
-            observation.id,
-            referential_revision="rev-1",
-            score=90,
-            rationale="Conferido",
+        qualitative_assessment(
+            service, session, workspace.id, observation.id, "rev-1", "rev-1:scope",
         )
 
     status = service.collection_status(session, workspace.id, "rev-1")
@@ -805,21 +705,17 @@ def test_collection_requires_five_distinct_sources_and_reports_minimum_limitatio
     assert supplemented_status["estimated_supplement_authorized"] is True
 
 
-def test_collection_target_does_not_cap_the_primary_statistical_population(db):
+def test_collection_target_does_not_cap_the_primary_statistical_population(db, qualitative_assessment):
     session, workspace, candidates = db
     service = PriceEvidenceService()
+    confirm_integrated_scope(session, workspace, "rev-1")
     observations = [
         record(service, session, workspace, candidate, source=f"authority-{index}")
         for index, candidate in enumerate(candidates[:7], start=1)
     ]
     for observation in observations:
-        service.assess_comparability(
-            session,
-            workspace.id,
-            observation.id,
-            referential_revision="rev-1",
-            score=90,
-            rationale="Conferido",
+        qualitative_assessment(
+            service, session, workspace.id, observation.id, "rev-1", "rev-1:scope",
         )
 
     projection = service.report_projection(session, workspace.id, referential_revision="rev-1")
@@ -830,9 +726,10 @@ def test_collection_target_does_not_cap_the_primary_statistical_population(db):
     assert sum(item["primary_sample"] for item in projection["observations"]) == 7
 
 
-def test_homologated_first_does_not_admit_estimated_until_supplement_is_explicit(db):
+def test_homologated_first_does_not_admit_estimated_until_supplement_is_explicit(db, qualitative_assessment):
     session, workspace, candidates = db
     service = PriceEvidenceService()
+    confirm_integrated_scope(session, workspace, "rev-1")
     homologated = record(service, session, workspace, candidates[0], source="authority-h")
     estimated = record(
         service,
@@ -843,13 +740,8 @@ def test_homologated_first_does_not_admit_estimated_until_supplement_is_explicit
         basis="estimated",
     )
     for observation in (homologated, estimated):
-        service.assess_comparability(
-            session,
-            workspace.id,
-            observation.id,
-            referential_revision="rev-1",
-            score=90,
-            rationale="Conferido",
+        qualitative_assessment(
+            service, session, workspace.id, observation.id, "rev-1", "rev-1:scope",
         )
 
     before_supplement = service.select_primary_sample(
@@ -858,7 +750,7 @@ def test_homologated_first_does_not_admit_estimated_until_supplement_is_explicit
     after_supplement = service.select_primary_sample(
         session, workspace.id, "rev-1", estimated_supplement_authorized=True
     )
-    assert [item.id for item in before_supplement] == [homologated.id]
+    assert before_supplement == []
     assert [item.id for item in after_supplement] == [homologated.id, estimated.id]
     projection = service.report_projection(
         session,
@@ -872,9 +764,10 @@ def test_homologated_first_does_not_admit_estimated_until_supplement_is_explicit
     }
 
 
-def test_directional_objective_changes_estimator_only_and_preserves_contrary_evidence(db):
+def test_directional_objective_changes_estimator_only_and_preserves_contrary_evidence(db, qualitative_assessment):
     session, workspace, candidates = db
     service = PriceEvidenceService()
+    confirm_integrated_scope(session, workspace, "rev-objective")
     direct_values = [100.0, 200.0, 300.0]
     for index, value in enumerate(direct_values):
         observation = service.create_observation(
@@ -893,13 +786,8 @@ def test_directional_objective_changes_estimator_only_and_preserves_contrary_evi
             evidence_page=2,
             verification_state="verified",
         )
-        service.assess_comparability(
-            session,
-            workspace.id,
-            observation.id,
-            referential_revision="rev-objective",
-            score=90,
-            rationale="Conferido",
+        qualitative_assessment(
+            service, session, workspace.id, observation.id, "rev-objective", "rev-objective:scope",
         )
 
     partial = record(
@@ -909,14 +797,8 @@ def test_directional_objective_changes_estimator_only_and_preserves_contrary_evi
         candidates[3],
         source="authority-contrary",
     )
-    service.assess_comparability(
-        session,
-        workspace.id,
-        partial.id,
-        referential_revision="rev-objective",
-        score=65,
-        rationale="Divergência de garantia mantida para auditoria.",
-        mismatches=["garantia"],
+    qualitative_assessment(
+        service, session, workspace.id, partial.id, "rev-objective", "rev-objective:scope", use="complementar",
     )
 
     neutral = service.report_projection(
@@ -939,18 +821,13 @@ def test_directional_objective_changes_estimator_only_and_preserves_contrary_evi
     assert upper["contrary_evidence_preserved"] is True
 
 
-def test_converted_basis_acceptance_does_not_mutate_source_observation(db):
+def test_converted_basis_keeps_original_and_enters_selected_sample(db, qualitative_assessment):
     session, workspace, candidates = db
     service = PriceEvidenceService()
+    confirm_integrated_scope(session, workspace, "rev-box")
     source = record(service, session, workspace, candidates[0], source="authority-box")
-    assessment = service.assess_comparability(
-        session,
-        workspace.id,
-        source.id,
-        referential_revision="rev-box",
-        score=92,
-        rationale="A fonte publica caixa e a referência exige unidade.",
-        price_basis_relation="converted_basis",
+    assessment = qualitative_assessment(
+        service, session, workspace.id, source.id, "rev-box", "rev-box:scope", relation="convertida",
     )
     transformation = service.create_price_basis_transformation(
         session,
@@ -978,23 +855,18 @@ def test_converted_basis_acceptance_does_not_mutate_source_observation(db):
         provenance="test",
     )
     assert transformation.result == 45
-    service.accept_price_basis_transformation(
-        session,
-        workspace.id,
-        transformation.id,
-        actor="user-1",
-        rationale="Conteúdo da caixa conferido.",
-    )
     assert source.unit_price == 4500
-    with pytest.raises(ValueError, match="imutável"):
-        source.unit_price = 45
-        session.commit()
-    session.rollback()
+    projection = service.report_projection(
+        session, workspace.id, referential_revision="rev-box",
+        reference_target_key="rev-box:scope",
+    )
+    assert projection["primary_values"] == [45.0]
 
 
-def test_failed_evidence_never_becomes_direct_and_legacy_values_are_not_promoted(db):
+def test_failed_evidence_never_becomes_direct_and_legacy_values_are_not_promoted(db, qualitative_assessment):
     session, workspace, candidates = db
     service = PriceEvidenceService()
+    confirm_integrated_scope(session, workspace, "rev-1")
     failed = record(
         service,
         session,
@@ -1003,123 +875,17 @@ def test_failed_evidence_never_becomes_direct_and_legacy_values_are_not_promoted
         source="authority-f",
         verification="failed",
     )
-    assessment = service.assess_comparability(
-        session,
-        workspace.id,
-        failed.id,
-        referential_revision="rev-1",
-        score=99,
-        rationale="Score cannot override failed citation verification.",
+    assessment = qualitative_assessment(
+        service, session, workspace.id, failed.id, "rev-1", "rev-1:scope",
     )
-    assert assessment.comparability_status == "ineligible"
+    assert assessment.evidence_satisfied is False
     assert assessment.eligible_for_statistics is False
     projection = service.report_projection(session, workspace.id, referential_revision="rev-1")
     assert projection["primary_statistics"]["quantidade_amostras"] == 0
     assert "legacy_candidate_values_excluded" not in projection
 
 
-def test_frozen_sample_preserves_transformed_value_and_audit_record(db):
-    session, workspace, candidates = db
-    service = PriceEvidenceService()
-    source = record(service, session, workspace, candidates[0], source="authority-global")
-    assessment = service.assess_comparability(
-        session,
-        workspace.id,
-        source.id,
-        referential_revision="rev-1",
-        score=95,
-        rationale="Valor global e quantidade são evidenciados.",
-        price_basis_relation="derived_from_global",
-    )
-    transformation = service.create_price_basis_transformation(
-        session,
-        workspace.id,
-        observation_id=source.id,
-        assessment_id=assessment.id,
-        relation="derived_from_global",
-        source_basis="global",
-        target_basis="unidade",
-        source_value_field="total_price",
-        divisors=[
-            {
-                "name": "quantidade",
-                "value": 10,
-                "unit": "unidades",
-                "evidence": {
-                    "quote": source.evidence_quote,
-                    "page": source.evidence_page,
-                    "verification_state": "verified",
-                    "verification_details": "fixture already verified",
-                },
-            }
-        ],
-        rationale="Decompõe o global pela quantidade evidenciada.",
-        provenance="test",
-    )
-    frozen = service.freeze_sample(
-        session,
-        workspace.id,
-        [assessment.id],
-        referential_revision="rev-1",
-        research_quantity=10,
-    )
-    snapshot = service.get_frozen_sample(session, workspace.id, frozen.id)
-    assert snapshot["entries"][0]["transformation"]["id"] == transformation.id
-    assert snapshot["statistics_measure"] == "unit"
-    assert snapshot["statistics_method"] == "deterministic_unit_price_population"
-    assert snapshot["statistics_result"]["included_values"] == [450.0]
-    assert snapshot["projection"]["primary_statistics"] == snapshot["statistics_result"]
-    assert snapshot["projection"]["primary_values"] == [450.0]
-    assert snapshot["statistics_result"]["population"][0]["relation"] == "derived_from_global"
-    assert snapshot["statistics_result"]["population"][0]["transformation_id"] == transformation.id
-    assert snapshot["statistics_result"]["research_quantity"] == 10.0
-    assert snapshot["statistics_result"]["estimated_total"] == 4500.0
-    assert snapshot["projection"]["research_quantity"] == 10.0
-    assert snapshot["projection"]["estimated_total"] == 4500.0
-    compiled = ReportService().compilar_dados_candidatos(
-        session,
-        workspace.id,
-        frozen_report_id=frozen.id,
-    )
-    assert "valores_para_estatistica" not in compiled
-    assert compiled["price_evidence"]["primary_values"] == [450.0]
-    assert compiled["itens_tabela"][0]["transformed_value"] == 450.0
-    assert compiled["itens_tabela"][0]["unidade_coletada"] == "global"
-    assert compiled["itens_tabela"][0]["unidade_comparavel"] == "unidade"
-    assert compiled["itens_tabela"][0]["unidade"] == "unidade"
-
-
-def test_frozen_sample_keeps_observation_and_assessment_snapshots(db):
-    session, workspace, candidates = db
-    service = PriceEvidenceService()
-    observation = record(service, session, workspace, candidates[0], source="authority-a")
-    assessment = service.assess_comparability(
-        session,
-        workspace.id,
-        observation.id,
-        referential_revision="rev-1",
-        score=90,
-        rationale="Conferido",
-    )
-    frozen = service.freeze_sample(
-        session,
-        workspace.id,
-        [assessment.id],
-        referential_revision="rev-1",
-        created_by="user-1",
-    )
-    snapshot = service.get_frozen_sample(session, workspace.id, frozen.id)
-    assert snapshot["sample_hash"]
-    assert snapshot["entries"][0]["observation"]["source_identity"] == "authority-a"
-    observation.description = "Mutated after freeze"
-    with pytest.raises(ValueError, match="imutável"):
-        session.commit()
-    session.rollback()
-    after = service.get_frozen_sample(session, workspace.id, frozen.id)
-    assert after["entries"][0]["observation"]["description"] == "Notebook i7 16GB"
-
-
-def test_report_adapter_uses_only_revisioned_observations_and_keeps_partial_visible(db):
+def test_report_adapter_uses_only_revisioned_observations_and_keeps_partial_visible(db, qualitative_assessment):
     session, workspace, candidates = db
     candidates[0].valor_estimado = 999999
     session.commit()
@@ -1131,23 +897,10 @@ def test_report_adapter_uses_only_revisioned_observations_and_keeps_partial_visi
     target_key = confirm_integrated_scope(session, workspace, "rev-1")
     direct = record(service, session, workspace, candidates[0], source="authority-direct")
     partial = record(service, session, workspace, candidates[1], source="authority-partial")
-    service.assess_comparability(
-        session,
-        workspace.id,
-        direct.id,
-        referential_revision="rev-1",
-        score=90,
-        rationale="Fonte homologada e unidade conferida.",
-        reference_target_key=target_key,
-    )
-    service.assess_comparability(
-        session,
-        workspace.id,
-        partial.id,
-        referential_revision="rev-1",
-        score=65,
-        rationale="Pequena divergência documentada.",
-        reference_target_key=target_key,
+    qualitative_assessment(service, session, workspace.id, direct.id, "rev-1", target_key)
+    qualitative_assessment(
+        service, session, workspace.id, partial.id, "rev-1", target_key,
+        use="complementar",
     )
 
     compiled = report_service.compilar_dados_candidatos(
@@ -1160,7 +913,7 @@ def test_report_adapter_uses_only_revisioned_observations_and_keeps_partial_visi
     assert all("is_legacy_candidate_value" not in row for row in compiled["itens_tabela"])
 
 
-def test_report_adapter_preserves_distinct_source_primary_sample_after_candidate_filter(db):
+def test_report_adapter_preserves_distinct_source_primary_sample(db, qualitative_assessment):
     session, workspace, candidates = db
     service = PriceEvidenceService()
     target_key = confirm_integrated_scope(session, workspace, "rev-shared-source")
@@ -1180,104 +933,23 @@ def test_report_adapter_preserves_distinct_source_primary_sample_after_candidate
         source="authority-shared",
         item_key="item-2",
     )
-    for observation in (first, second):
-        service.assess_comparability(
-            session,
-            workspace.id,
-            observation.id,
-            referential_revision="rev-shared-source",
-            score=95,
-            rationale="Mesma fonte, itens distintos; apenas uma observação pode compor a amostra.",
-            reference_target_key=target_key,
-        )
+    qualitative_assessment(
+        service, session, workspace.id, first.id, "rev-shared-source", target_key,
+    )
+    qualitative_assessment(
+        service, session, workspace.id, second.id, "rev-shared-source", target_key,
+        use="complementar",
+    )
 
     compiled = ReportService().compilar_dados_candidatos(
         session,
         workspace.id,
-        candidate_ids=[candidates[0].id, candidates[1].id],
         referential_revision="rev-shared-source",
         reference_target_key=target_key,
     )
 
     assert compiled["price_evidence"]["collection"]["direct_observations"] == 1
     assert compiled["price_evidence"]["collection"]["distinct_sources"] == 1
-    assert compiled["price_evidence"]["primary_statistics"]["quantidade_amostras"] == 1
-    assert sum(row["primary_sample"] for row in compiled["itens_tabela"]) == 1
-
-
-def test_report_adapter_reads_frozen_observation_snapshot(db):
-    session, workspace, candidates = db
-    service = PriceEvidenceService()
-    observation = record(service, session, workspace, candidates[0], source="authority-frozen")
-    assessment = service.assess_comparability(
-        session,
-        workspace.id,
-        observation.id,
-        referential_revision="rev-1",
-        score=90,
-        rationale="Fonte conferida antes do congelamento.",
-    )
-    frozen = service.freeze_sample(
-        session,
-        workspace.id,
-        [assessment.id],
-        referential_revision="rev-1",
-        created_by="user-1",
-    )
-    observation.unit_price = 1
-    observation.total_price = 1
-    observation.source_identity = "mutated-source"
-    with pytest.raises(ValueError, match="imutável"):
-        session.commit()
-    session.rollback()
-
-    compiled = ReportService().compilar_dados_candidatos(
-        session, workspace.id, frozen_report_id=frozen.id
-    )
-    assert compiled["itens_tabela"][0]["valor_total"] == 4500
-    assert compiled["itens_tabela"][0]["source_identity"] == "authority-frozen"
-    assert "valores_para_estatistica" not in compiled
-    assert compiled["price_evidence"]["primary_values"] == [4500]
-
-
-def test_frozen_report_keeps_distinct_source_primary_sample(db):
-    session, workspace, candidates = db
-    service = PriceEvidenceService()
-    observations = [
-        record(
-            service,
-            session,
-            workspace,
-            candidates[index],
-            source="authority-frozen-shared",
-            item_key=f"item-{index}",
-        )
-        for index in range(2)
-    ]
-    assessments = [
-        service.assess_comparability(
-            session,
-            workspace.id,
-            observation.id,
-            referential_revision="rev-frozen-shared",
-            score=95,
-            rationale="Itens da mesma fonte; a amostra primária deduplica a fonte.",
-        )
-        for observation in observations
-    ]
-    frozen = service.freeze_sample(
-        session,
-        workspace.id,
-        [assessment.id for assessment in assessments],
-        referential_revision="rev-frozen-shared",
-        created_by="user-1",
-    )
-
-    compiled = ReportService().compilar_dados_candidatos(
-        session, workspace.id, frozen_report_id=frozen.id
-    )
-
-    assert compiled["price_evidence"]["collection"]["direct_observations"] == 1
     assert compiled["price_evidence"]["primary_statistics"]["quantidade_amostras"] == 1
     assert sum(row["primary_sample"] for row in compiled["itens_tabela"]) == 1
 

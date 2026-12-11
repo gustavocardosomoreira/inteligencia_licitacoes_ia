@@ -31,11 +31,10 @@ def validate_tool_responses(monkeypatch):
     from jsonschema import Draft202012Validator
     from app.domain import maestro_tool_schema
 
-    publish = maestro_tool_schema.publish_tool
+    prepare = maestro_tool_schema.prepare_tool
 
-    def validating_publish(fn):
-        tool = publish(fn)
-        execute = tool.fn
+    def validating_prepare(fn):
+        execute = prepare(fn)
         validator = Draft202012Validator(
             maestro_tool_schema.tool_schema(fn.__name__, "output"),
             format_checker=Draft202012Validator.FORMAT_CHECKER,
@@ -47,10 +46,9 @@ def validate_tool_responses(monkeypatch):
             validator.validate(result)
             return result
 
-        tool.fn = checked
-        return tool
+        return checked
 
-    monkeypatch.setattr(maestro_tool_schema, "publish_tool", validating_publish)
+    monkeypatch.setattr(maestro_tool_schema, "prepare_tool", validating_prepare)
 
 
 def test_local_collection_uses_browser_population_and_scoped_frozen_continuations():
@@ -89,7 +87,7 @@ def test_local_collection_uses_browser_population_and_scoped_frozen_continuation
 
     def tool(workspace):
         return next(
-            tool for tool in create_scoped_domain_tools(factory, workspace, contract_catalog=True)
+            tool for tool in create_scoped_domain_tools(factory, workspace)
             if tool.__name__ == "contratacoes_listar"
         )
 
@@ -166,7 +164,7 @@ def test_reference_items_preserve_confirmed_rows_in_both_modes():
 
     def tool(workspace):
         return next(
-            tool for tool in create_scoped_domain_tools(factory, workspace, contract_catalog=True)
+            tool for tool in create_scoped_domain_tools(factory, workspace)
             if tool.__name__ == "itens_referencia_listar"
         )
 
@@ -240,7 +238,7 @@ def test_details_and_document_index_share_references_and_paginate_beyond_dossier
         reference = f"@candidate-{candidate.id}"
 
     def tools(workspace):
-        return {t.__name__: t for t in create_scoped_domain_tools(factory, workspace, contract_catalog=True)}
+        return {t.__name__: t for t in create_scoped_domain_tools(factory, workspace)}
 
     public = tools("ws-detail")
     first = public["contratacao_detalhes"](reference)
@@ -352,7 +350,7 @@ def test_public_document_reader_pages_continuation_and_archive_members(monkeypat
     store = DocumentSourceStore(tmp_path)
     def tools(workspace):
         return {tool.__name__: tool for tool in create_scoped_domain_tools(
-            factory, workspace, contract_catalog=True, document_source_store=store)}
+            factory, workspace, document_source_store=store)}
 
     public = tools("docs")
     expanded = public["pncp_expandir"]("elevadores", "contratacoes", "sem_restricao", 1, 5)
@@ -446,7 +444,7 @@ def test_contract_catalog_reference_reads_share_immutable_source_and_passages(mo
     store = DocumentSourceStore(tmp_path / "versions")
     confirmed = SimpleNamespace(sessions=factory, workspace_id="ws-reference", original_text=original_text)
     tools = {tool.__name__: tool for tool in create_scoped_domain_tools(
-        factory, "ws-reference", referential_revision="rev-1", contract_catalog=True, document_source_store=store)}
+        factory, "ws-reference", referential_revision="rev-1", document_source_store=store)}
     listing = tools["documentos_listar"]({"tipo": "referencia"}, None, None,
                                         {"limite": 50, "continuacao": None})
     assert listing["estado"] == "sucesso"
@@ -479,42 +477,13 @@ def test_contract_catalog_reference_reads_share_immutable_source_and_passages(mo
         "unidade": "unidade", "quantidade": 2, "preco_unitario": 215,
         "preco_total": 430, "data_preco": "2026-11-01",
     }
-    admitted = tools["precos_observacao_registrar"](fact)
-    assert admitted["estado"] == "sucesso", admitted
-    observation = admitted["dados"]["observacao"]["referencia"]
-    repeat = tools["precos_observacao_registrar"](fact)
-    assert repeat["recibo"]["ja_existentes"] == [observation]
-    evaluation = {
-        "observacao": observation, "alvo": target,
-        "grau": "Alta", "escala": initial["dados"]["escala_ativa"]["referencia"],
-        "justificativa": "Mesmo objeto e unidade.", "uso": "principal",
-        "justificativa_uso": "Preço unitário homologado.",
-        "dimensoes": [], "diferencas": [], "unidade_compreendida": True,
-        "relacao_base": "mesma_base",
-    }
-    assessed = tools["precos_comparabilidade_registrar"](evaluation, None)
-    assert assessed["estado"] == "sucesso", assessed
-    assert assessed["dados"]["apta_ao_calculo"]
-    result = consult()
-    assert result["estado"] == "sucesso", result
-    report = result["dados"]["relatorios"][0]
-    assert report["observacoes_incluidas"] == [observation]
-    assert report["estatisticas"]["media"] == 215
-    assert report["total_estimado"] == 645
-    pending = tools["precos_observacao_registrar"]({
-        **fact, "item_fonte": "2", "unidade": None, "preco_unitario": None,
-        "preco_total": None, "quantidade": None, "data_preco": None,
-    })
-    assert pending["estado"] == "parcial", pending
-    pending_id = pending["dados"]["observacao"]["referencia"]
-    blocked = tools["precos_comparabilidade_registrar"]({
-        **evaluation, "observacao": pending_id, "unidade_compreendida": False,
-    }, None)
-    assert blocked["estado"] == "parcial", blocked
-    result = consult()
-    assert result["estado"] == "parcial", result
-    assert result["dados"]["relatorios"][0]["estatisticas"]["media"] is None
-    assert result["dados"]["relatorios"][0]["observacoes_incluidas"] == []
+    rejected = tools["precos_observacao_salvar"](observacao=fact)
+    assert rejected["estado"] == "rejeitado", rejected
+    blocker = rejected["impedimentos"][0]
+    assert blocker["codigo"] == "source_candidate_mismatch"
+    assert "contratação do workspace" in blocker["mensagem"]
+    assert "tela Início" in blocker["mensagem"]
+    assert consult()["dados"]["observacoes"] == []
     assert tools["documento_ler"](version, {"tipo": "busca_literal", "texto": "inexistente"})["estado"] == "vazio"
     read = tools["documento_ler"](pdf["referencia"], {"tipo": "paginas", "paginas": [1]})
     assert read["estado"] == "sucesso"
@@ -526,7 +495,7 @@ def test_contract_catalog_reference_reads_share_immutable_source_and_passages(mo
         db.add(Workspace(id="foreign", descricao_necessidade="Outros", criterios_json="{}"))
         db.commit()
     other = {tool.__name__: tool for tool in create_scoped_domain_tools(
-        confirmed.sessions, "foreign", contract_catalog=True, document_source_store=store)}
+        confirmed.sessions, "foreign", document_source_store=store)}
     assert other["documento_ler"](version, {"tipo": "inicio"})["estado"] == "rejeitado"
     assert other["documento_ler"](text["referencia"], {"tipo": "inicio"})["estado"] == "rejeitado"
 
@@ -569,7 +538,7 @@ def test_pncp_expansion_preserves_source_provenance_and_reconciles_turn(monkeypa
 
     def tools(turn):
         return {tool.__name__: tool for tool in create_scoped_domain_tools(
-            factory, "expansion", contract_catalog=True,
+            factory, "expansion",
             investigation_context=InvestigationToolContext(trigger_ref=turn),
         )}
 
@@ -659,7 +628,7 @@ def test_pncp_expansion_requires_actual_homologated_route_for_target(monkeypatch
 
     def tools(turn):
         return {tool.__name__: tool for tool in create_scoped_domain_tools(
-            factory, "target", contract_catalog=True,
+            factory, "target",
             investigation_context=InvestigationToolContext(trigger_ref=turn),
         )}
 
@@ -696,6 +665,8 @@ async def test_acervo_contracts_are_published_and_executed_by_native_agy(tmp_pat
     from google.antigravity.tools.tool_runner import ToolRunner
     from jsonschema import Draft202012Validator
     from app.domain.maestro_tool_schema import tool_schema
+    from app.domain.agent_contract import AgentInputContext
+    from app.services.maestro_agent import MaestroAgentService
 
     factory = sessionmaker(bind=create_engine(f"sqlite:///{tmp_path / 'tools.sqlite'}"),
                            expire_on_commit=False)
@@ -704,14 +675,20 @@ async def test_acervo_contracts_are_published_and_executed_by_native_agy(tmp_pat
         db.add(Workspace(id="agy", descricao_necessidade="Água", criterios_json="{}"))
         db.commit()
 
-    public = create_scoped_domain_tools(factory, "agy", contract_catalog=True)
+    service = MaestroAgentService(llm=object(), session_factory=factory)
+    context = AgentInputContext(
+        workspace_id="agy", workspace_type="benchmarking", descricao_necessidade="Água",
+        criterios={}, maestro_instructions="", user_message="Consulte.",
+    )
+    public = service._create_isolated_domain_tools(factory, context, ExecutionContext.system("agy"))
     runner = ToolRunner(public)
     assert set(runner.tool_names) == {
         "contratacoes_listar", "contratacao_detalhes", "itens_referencia_listar",
         "documentos_listar", "documento_ler", "pncp_expandir",
         "pergunta_iniciar", "progresso_consultar", "progresso_registrar", "pergunta_concluir",
-        "precos_consultar", "precos_observacao_registrar",
-        "precos_comparabilidade_registrar", "precos_base_transformar",
+        "precos_consultar", "precos_observacao_salvar",
+        "precos_observacao_excluir_registro_indevido",
+        "precos_comparabilidade_registrar",
     }
     for name in runner.tool_names:
         declaration = callable_to_function_tool_dict(runner.get_public_callable(name), runner)
@@ -780,7 +757,7 @@ def test_expansion_reports_unreadable_hits_without_losing_valid_results(monkeypa
 
     monkeypatch.setattr(IngestionService, "buscar_pagina_contratacoes", page)
     monkeypatch.setattr("app.hydration_gateway.wake_after_candidate_commit", lambda _: None)
-    expand = next(tool for tool in create_scoped_domain_tools(factory, "partial", contract_catalog=True)
+    expand = next(tool for tool in create_scoped_domain_tools(factory, "partial")
                   if tool.__name__ == "pncp_expandir")
     result = expand("água", "contratacoes", "sem_restricao", 1, 5, None, None)
     assert result["estado"] == "parcial"
@@ -814,7 +791,7 @@ def test_expansion_authorization_precedes_external_acquisition(monkeypatch):
 
     monkeypatch.setattr(IngestionService, "buscar_pagina_contratacoes", unexpected_acquisition)
     expand = next(tool for tool in create_scoped_domain_tools(
-        factory, "denied-expansion", contract_catalog=True,
+        factory, "denied-expansion",
         authorization_policy=DenyExpansion(),
     ) if tool.__name__ == "pncp_expandir")
     with pytest.raises(AuthorizationDenied, match="Expansão não autorizada"):

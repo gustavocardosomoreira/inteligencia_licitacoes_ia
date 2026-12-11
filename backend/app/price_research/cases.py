@@ -11,6 +11,7 @@ from pydantic import ValidationError
 
 from app.domain.research_capability import is_price_research
 from app.procurement.discovery import ProcurementDiscovery
+from app.investigation.progress_persistence import lock_progress_workspace
 from app.services.price_evidence_service import PriceEvidenceService
 from app.price_research.source_observations import PriceObservationProposal
 from app.workspace_core.execution import AuthorizationPolicy, ExecutionContext
@@ -263,8 +264,11 @@ class PriceResearchCases:
         document_sources: Optional[Any] = None,
         contract_fact: bool = False,
         observed_at: Optional[str] = None,
+        notes: Optional[str] = None,
+        replace_id: Optional[str] = None,
+        replacement_evaluations: Optional[list[tuple[str, dict]]] = None,
     ) -> dict[str, Any]:
-        """Admit an agent interpretation against server-owned document evidence."""
+        """Admit or explicitly correct a fact against server-owned document evidence."""
         self.revalidate_scope(
             db, context, workspace_id, action="price_research.observation.admit"
         )
@@ -319,8 +323,12 @@ class PriceResearchCases:
             self._evidence._candidate(db, workspace_id, int(candidate_id))
             if candidate_id is not None else None
         )
-        if candidate is None and not contract_fact:
-            return {"status": "rejected", "code": "source_candidate_mismatch"}
+        if candidate is None:
+            return {
+                "status": "rejected", "code": "source_candidate_mismatch",
+                "error": "A fonte de preço deve pertencer a uma contratação do workspace. "
+                         "Documentos referenciais da tela Início servem para compreender a necessidade.",
+            }
         if candidate is not None and str(candidate.numero_controle_pncp) != str(source["numero_controle_pncp"]):
             return {"status": "rejected", "code": "source_candidate_mismatch"}
         pending = []
@@ -368,34 +376,79 @@ class PriceResearchCases:
                 if hasattr(candidate.data_publicacao, "isoformat")
                 else str(candidate.data_publicacao) if candidate.data_publicacao else None
             )
-        result = self.create_observation(
-            db, context, workspace_id,
-            candidate_id=candidate_id,
-            source_identity=source["source_identity"],
-            source_kind=source.get("source_type"),
-            source_reference=source["numero_controle_pncp"],
-            source_document_id=str(source["arquivo_id"]),
-            source_document_name=source.get("source_document_name"),
-            source_hash=source["source_hash"],
-            evidence_quote=quote,
-            evidence_page=source.get("evidence_page"),
-            evidence_locator=json.dumps({"source_ref": source_ref,
-                "passage_ids": proposed.passage_ids}, sort_keys=True),
-            evidence_pdf_path=source.get("pdf_path"),
-            verification_state="verified",
-            verification_reason=verification.details,
-            discovery_referential_revision=revision,
-            price_origin="source_document",
-            admission_operation_id=operation_id,
-            allow_incomplete_source=contract_fact,
-            **facts,
-        )
+        evaluations = replacement_evaluations or []
+        current_by_target = {}
+        if replace_id is not None:
+            lock_progress_workspace(db, workspace_id)
+            self._authorize(context, action="price_research.observation.create",
+                            workspace_id=workspace_id, resource_kind="price_observation",
+                            resource_id=replace_id)
+            self._evidence._observation(db, workspace_id, replace_id)
+            current_by_target = {
+                row.reference_target_key: row
+                for row in self._evidence.list_assessments(
+                    db, workspace_id, replace_id, referential_revision=revision,
+                )
+                if row.qualitative_json
+            }
+            current_targets = set(current_by_target)
+            if not current_targets.issubset({key for key, _ in evaluations}):
+                raise ValueError("Informe as avaliações completas de todos os alvos já avaliados.")
+        elif evaluations:
+            raise ValueError("Avaliações nesta operação são exigidas somente na correção de um fato.")
+        try:
+            result = self.create_observation(
+                db, context, workspace_id,
+                candidate_id=candidate_id,
+                source_identity=source["source_identity"],
+                source_kind=source.get("source_type"),
+                source_reference=source["numero_controle_pncp"],
+                source_document_id=str(source["arquivo_id"]),
+                source_document_name=source.get("source_document_name"),
+                source_hash=source["source_hash"],
+                evidence_quote=quote,
+                evidence_page=source.get("evidence_page"),
+                evidence_locator=json.dumps({"source_ref": source_ref,
+                    "passage_ids": proposed.passage_ids}, sort_keys=True),
+                evidence_pdf_path=source.get("pdf_path"),
+                notes=notes,
+                verification_state="verified",
+                verification_reason=verification.details,
+                discovery_referential_revision=revision,
+                price_origin="source_document",
+                admission_operation_id=operation_id,
+                allow_incomplete_source=contract_fact,
+                replace_id=replace_id,
+                commit=replace_id is None,
+                **facts,
+            )
+            if replace_id is not None:
+                for key, evaluation in evaluations:
+                    current = current_by_target.get(key)
+                    self.assess_qualitative(
+                        db, context, workspace_id, revision=revision, target_key=key,
+                        evaluation=evaluation,
+                        supersedes=current.id if current is not None else None,
+                        commit=False,
+                    )
+                db.commit()
+        except Exception:
+            db.rollback()
+            raise
         return {
-            "status": "already_recorded" if existing is not None else "recorded",
+            "status": "replaced" if replace_id else "already_recorded" if existing is not None else "recorded",
             "observation_id": result["id"],
             "observation": result,
             "source_ref": source_ref,
         }
+
+    def delete_observation(self, db, context, workspace_id, observation_id, *, rationale):
+        self._authorize(context, action="price_research.observation.delete",
+                        workspace_id=workspace_id, resource_kind="price_observation",
+                        resource_id=observation_id)
+        self._evidence.delete_observation(
+            db, workspace_id, observation_id, rationale=rationale,
+        )
 
     def list_observations(
         self,
@@ -444,6 +497,7 @@ class PriceResearchCases:
         candidate_id: Optional[int] = None,
         observation_id: Optional[str] = None,
         cursor: Optional[str] = None,
+        qualitative: Optional[bool] = None,
     ) -> dict[str, Any]:
         """Project a bounded continuation view from the actual evidence ledger."""
         self.revalidate_scope(db, context, workspace_id)
@@ -490,6 +544,8 @@ class PriceResearchCases:
         for assessment in self.list_assessments(
             db, context, workspace_id, referential_revision=revision
         ):
+            if not assessment.get("qualitative"):
+                continue
             key = assessment.get("reference_target_key")
             if assessment["observation_id"] not in page_ids:
                 continue
@@ -519,6 +575,7 @@ class PriceResearchCases:
             target["key"]: self.collection_status(
                 db, context, workspace_id, revision,
                 reference_target_key=target["key"],
+                qualitative=qualitative,
             )
             for target in targets if target.get("included", True)
         }
@@ -833,46 +890,16 @@ class PriceResearchCases:
             )
         ]
 
-    def assess_observation(
-        self,
-        db: Session,
-        context: ExecutionContext,
-        workspace_id: str,
-        observation_id: str,
-        **fields: Any,
-    ) -> dict[str, Any]:
-        self._authorize(
-            context,
-            action="price_research.assessment.create",
-            workspace_id=workspace_id,
-            resource_kind="price_observation",
-            resource_id=observation_id,
-        )
-        fields["referential_revision"] = self.require_active_revision(
-            db, context, workspace_id, fields["referential_revision"]
-        )
-        target_key = fields.get("reference_target_key")
-        if not target_key:
-            raise ValueError("reference_target_key confirmado é obrigatório para nova comparabilidade")
-        target = self._referentials.require_target(
-            db, workspace_id, fields["referential_revision"], target_key,
-        )
-        if not target.get("included", True):
-            raise ValueError("O alvo não participa da pesquisa confirmada")
-        assessment = self._evidence.assess_comparability(
-            db, workspace_id, observation_id, **fields
-        )
-        return self._evidence.assessment_payload(assessment)
-
     def assess_qualitative(
         self, db: Session, context: ExecutionContext, workspace_id: str, *,
         revision: str, target_key: str, evaluation: dict[str, Any],
-        supersedes: Optional[str],
+        supersedes: Optional[str], commit: bool = True,
     ) -> dict[str, Any]:
         self._authorize(
             context, action="price_research.assessment.create", workspace_id=workspace_id,
             resource_kind="price_observation", resource_id=evaluation["observacao"],
         )
+        lock_progress_workspace(db, workspace_id)
         self.require_active_revision(db, context, workspace_id, revision)
         self._referentials.require_target(db, workspace_id, revision, target_key)
         scale = self._referentials.comparability_scale(db, workspace_id, revision)
@@ -880,11 +907,35 @@ class PriceResearchCases:
             category["rotulo"] for category in scale["categorias"]
         }:
             raise ValueError("Avaliação deve utilizar uma categoria da escala vigente.")
-        row = self._evidence.assess_qualitative(
-            db, workspace_id, evaluation["observacao"], referential_revision=revision,
-            reference_target_key=target_key, evaluation=evaluation, supersedes=supersedes,
-        )
-        return self._evidence.assessment_payload(row)
+        evaluation = {**evaluation, "conversao": evaluation.get("conversao")}
+        conversion = evaluation["conversao"]
+        relation = evaluation["relacao_base"]
+        if conversion is not None and relation not in {"derivada_global", "convertida"}:
+            raise ValueError("Conversão incompatível com a relação de base avaliada.")
+        try:
+            row = self._evidence.assess_qualitative(
+                db, workspace_id, evaluation["observacao"], referential_revision=revision,
+                reference_target_key=target_key, evaluation=evaluation, supersedes=supersedes,
+                commit=False,
+            )
+            if conversion is not None:
+                self.create_price_basis_transformation(
+                    db, context, workspace_id, evaluation["observacao"], row.id,
+                    relation={"derivada_global": "derived_from_global", "convertida": "converted_basis"}[relation],
+                    source_basis=conversion["base_origem"], target_basis=conversion["base_destino"],
+                    source_value_field={"unitario": "unit_price", "total": "total_price"}[conversion["campo_valor"]],
+                    divisors=[{"name": item["nome"], "value": item["valor"], "support": item["suporte"]}
+                              for item in conversion["divisores"]],
+                    rationale=conversion["justificativa"], provenance="maestro_contract",
+                    commit=False,
+                )
+            if commit:
+                db.commit()
+                db.refresh(row)
+            return self._evidence.assessment_payload(row)
+        except Exception:
+            db.rollback()
+            raise
 
     def list_assessments(
         self,
@@ -912,42 +963,6 @@ class PriceResearchCases:
             )
         ]
 
-    def promote_assessment(
-        self,
-        db: Session,
-        context: ExecutionContext,
-        workspace_id: str,
-        observation_id: str,
-        assessment_id: str,
-        *,
-        client_actor: Optional[str],
-        rationale: str,
-    ) -> dict[str, Any]:
-        self._authorize(
-            context,
-            action="price_research.assessment.promote",
-            workspace_id=workspace_id,
-            resource_kind="price_assessment",
-            resource_id=assessment_id,
-        )
-        prior = self._evidence._assessment(db, workspace_id, assessment_id)
-        if prior.observation_id != observation_id:
-            raise ValueError("Avaliação não pertence à observação")
-        self.require_active_revision(
-            db,
-            context,
-            workspace_id,
-            prior.referential_revision,
-            client_actor=client_actor,
-        )
-        assessment = self._evidence.promote_partial_assessment(
-            db,
-            workspace_id,
-            assessment_id,
-            actor=context.audit_actor(client_actor),
-            rationale=rationale,
-        )
-        return self._evidence.assessment_payload(assessment)
 
     def create_price_basis_transformation(
         self,
@@ -1009,7 +1024,16 @@ class PriceResearchCases:
         store = self._document_sources or DocumentSourceStore()
         verified = []
         for divisor in divisors:
-            supports = divisor["support"]
+            supports = divisor.get("support")
+            if not isinstance(supports, list) or not supports:
+                raise ValueError("Cada divisor exige referências aos trechos documentais em support.")
+            if any(
+                not isinstance(support, dict)
+                or not support.get("documento")
+                or not support.get("trechos")
+                for support in supports
+            ):
+                raise ValueError("Informe documento e trechos para cada suporte do divisor.")
             proofs = []
             for support in supports:
                 if relation == "derived_from_global" and support["documento"] != source.get("source_ref"):
@@ -1140,43 +1164,6 @@ class PriceResearchCases:
             )
         ]
 
-    def accept_price_basis_transformation(
-        self,
-        db: Session,
-        context: ExecutionContext,
-        workspace_id: str,
-        transformation_id: str,
-        *,
-        client_actor: Optional[str],
-        rationale: str,
-    ) -> dict[str, Any]:
-        self._authorize(
-            context,
-            action="price_research.transformation.accept",
-            workspace_id=workspace_id,
-            resource_kind="price_basis_transformation",
-            resource_id=transformation_id,
-        )
-        transformation = self._evidence._transformation(
-            db,
-            workspace_id,
-            transformation_id,
-        )
-        self.require_active_revision(
-            db,
-            context,
-            workspace_id,
-            transformation.referential_revision,
-            client_actor=client_actor,
-        )
-        accepted = self._evidence.accept_price_basis_transformation(
-            db,
-            workspace_id,
-            transformation_id,
-            actor=context.audit_actor(client_actor),
-            rationale=rationale,
-        )
-        return self._evidence.transformation_payload(accepted)
 
     def _target_policy_kwargs(
         self, db: Session, workspace_id: str, revision: str,
@@ -1243,70 +1230,7 @@ class PriceResearchCases:
             ),
         )
 
-    def freeze_sample(
-        self,
-        db: Session,
-        context: ExecutionContext,
-        workspace_id: str,
-        assessment_ids: Sequence[str],
-        *,
-        referential_revision: str,
-        client_actor: Optional[str] = None,
-        **kwargs: Any,
-    ) -> dict[str, Any]:
-        self._authorize(
-            context,
-            action="price_research.report.freeze",
-            workspace_id=workspace_id,
-        )
-        revision = self.require_active_revision(
-            db,
-            context,
-            workspace_id,
-            referential_revision,
-            client_actor=client_actor,
-        )
-        # Freezing consumes an already-selected population. Search exhaustion is
-        # a projection policy and is therefore not part of the freeze contract.
-        # For an explicit target, the confirmed Referential remains authoritative
-        # for the research quantity stored in the immutable snapshot.
-        target_key = kwargs.get("reference_target_key")
-        if not target_key:
-            raise ValueError("reference_target_key confirmado é obrigatório para congelar nova amostra")
-        target = self._referentials.require_target(db, workspace_id, revision, target_key)
-        if not target.get("included", True):
-            raise ValueError("O alvo não participa da pesquisa confirmada")
-        kwargs["research_quantity"] = target.get("quantity")
-        from app.price_research.search_state import PriceSearchState
 
-        kwargs["estimated_supplement_authorized"] = PriceSearchState.estimated_supplement_authorized(
-            db, workspace_id, revision, target_key,
-        )
-        report = self._evidence.freeze_sample(
-            db,
-            workspace_id,
-            assessment_ids,
-            referential_revision=revision,
-            created_by=context.audit_actor(client_actor),
-            **kwargs,
-        )
-        return self._evidence.get_frozen_sample(db, workspace_id, report.id)
-
-    def get_frozen_sample(
-        self,
-        db: Session,
-        context: ExecutionContext,
-        workspace_id: str,
-        report_id: str,
-    ) -> dict[str, Any]:
-        self._authorize(
-            context,
-            action="price_research.report.read",
-            workspace_id=workspace_id,
-            resource_kind="frozen_report",
-            resource_id=report_id,
-        )
-        return self._evidence.get_frozen_sample(db, workspace_id, report_id)
 
     def latest_referential_revision(
         self,
@@ -1776,16 +1700,15 @@ class PriceResearchCases:
             self.require_active_revision(
                 db, context, workspace_id, requested_revision
             )
-        if kwargs.get("frozen_report_id") is None:
-            if requested_revision is None:
-                raise ValueError("Relatório atual exige uma revisão referencial ativa")
-            kwargs = self._target_policy_kwargs(
-                db,
-                workspace_id,
-                requested_revision,
-                kwargs,
-                include_quantity=True,
-            )
+        if requested_revision is None:
+            raise ValueError("Relatório atual exige uma revisão referencial ativa")
+        kwargs = self._target_policy_kwargs(
+            db,
+            workspace_id,
+            requested_revision,
+            kwargs,
+            include_quantity=True,
+        )
         result = await self._reports.obter_dados_relatorio_consolidado(
             db=db,
             workspace_id=workspace_id,

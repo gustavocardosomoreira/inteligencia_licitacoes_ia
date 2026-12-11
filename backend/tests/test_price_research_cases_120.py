@@ -100,7 +100,7 @@ def _observation_fields(candidate_id: int, revision: str = "rev-1"):
     }
 
 
-def test_price_research_runs_after_benchmarking_without_converting_capability_state(database):
+def test_price_research_runs_after_benchmarking_without_converting_capability_state(database, qualitative_assessment):
     _, factory = database
     db = factory()
     try:
@@ -115,28 +115,16 @@ def test_price_research_runs_after_benchmarking_without_converting_capability_st
         observation = cases.create_observation(
             db, context, workspace.id, **_observation_fields(candidate.id)
         )
-        assessment = cases.assess_observation(
-            db,
-            context,
-            workspace.id,
-            observation["id"],
-            referential_revision="rev-1",
-            reference_target_key="rev-1:scope",
-            score=95,
-            rationale="Mesmo objeto, unidade e especificação",
+        qualitative_assessment(
+            cases._evidence, db, workspace.id, observation["id"], "rev-1", "rev-1:scope",
         )
-        frozen = cases.freeze_sample(
-            db,
-            context,
-            workspace.id,
-            [assessment["id"]],
-            referential_revision="rev-1",
+        report = cases.report_projection(
+            db, context, workspace.id, referential_revision="rev-1",
             reference_target_key="rev-1:scope",
         )
-
         assert db.get(Workspace, workspace.id).modo_operacao == "benchmarking"
-        assert frozen["referential_revision"] == "rev-1"
-        assert frozen["entries"][0]["observation"]["id"] == observation["id"]
+        assert report["collection"]["referential_revision"] == "rev-1"
+        assert report["observations"][0]["id"] == observation["id"]
     finally:
         db.close()
 
@@ -315,7 +303,7 @@ def test_price_research_rejects_cross_workspace_child_and_denying_policy_before_
 
 
 @pytest.mark.asyncio
-async def test_report_releases_transaction_and_rejects_revision_superseded_during_generation(database):
+async def test_report_releases_transaction_and_rejects_revision_superseded_during_generation(database, qualitative_assessment):
     _, factory = database
     db = factory()
     try:
@@ -341,15 +329,8 @@ async def test_report_releases_transaction_and_rejects_revision_superseded_durin
             workspace.id,
             **_observation_fields(candidate.id),
         )
-        cases.assess_observation(
-            db,
-            context,
-            workspace.id,
-            observation["id"],
-            referential_revision="rev-1",
-            reference_target_key="rev-1:scope",
-            score=95,
-            rationale="Mesmo objeto, unidade e especificação",
+        qualitative_assessment(
+            evidence, db, workspace.id, observation["id"], "rev-1", "rev-1:scope",
         )
 
         original_report = report_service.obter_dados_relatorio_consolidado
@@ -473,7 +454,11 @@ def test_price_tool_adapter_uses_scoped_case_for_policy_and_workspace(database):
             )
         }
         with pytest.raises(AuthorizationDenied, match="negado"):
-            denied_tools["gerar_relatorio_art23"]()
+            denied_tools["precos_consultar"](
+                visao="resumo", alvos=None, contratacao=None, observacao=None,
+                pagina={"limite": 5, "continuacao": None}, transformacao=None,
+                incluir_historico=False,
+            )
 
         cross_scope_tools = {
             tool.__name__: tool
@@ -488,7 +473,7 @@ def test_price_tool_adapter_uses_scoped_case_for_policy_and_workspace(database):
             )
         }
         with pytest.raises(ValueError, match="ExecutionContext"):
-            cross_scope_tools["gerar_relatorio_art23"]()
+            cross_scope_tools["contratacoes_listar"](visao="contratacoes", busca=None, filtros=None, pagina={"limite": 5, "continuacao": None})
     finally:
         db.close()
 
@@ -515,7 +500,7 @@ def test_price_tool_rejects_revision_superseded_during_pncp_expansion(
             def __init__(self, *args, **kwargs):
                 pass
 
-            def buscar_lista_contratacoes(self, **kwargs):
+            def buscar_pagina_contratacoes(self, termo, **kwargs):
                 assert db.in_transaction() is False
                 concurrent = factory()
                 try:
@@ -531,7 +516,7 @@ def test_price_tool_rejects_revision_superseded_during_pncp_expansion(
                     )
                 finally:
                     concurrent.close()
-                return [
+                return ([
                     SimpleNamespace(
                         numero_controle_pncp="pncp-stale-expansion",
                         title="Compra stale",
@@ -542,7 +527,7 @@ def test_price_tool_rejects_revision_superseded_during_pncp_expansion(
                         uf="RJ",
                         data_publicacao_pncp=None,
                     )
-                ]
+                ], 1)
 
             def buscar_atas_rp(self, **kwargs):
                 return []
@@ -558,8 +543,14 @@ def test_price_tool_rejects_revision_superseded_during_pncp_expansion(
             )
         }
 
-        with pytest.raises(ValueError, match="não é a revisão ativa rev-2"):
-            tools["buscar_evidencias_preco"]("notebook")
+        from app.domain.maestro_acervo import reference_item_id
+
+        result = tools["pncp_expandir"](
+            consulta="notebook", origem="contratacoes", valor_informado="homologado",
+            pagina=1, tamanho_pagina=10,
+            alvo=reference_item_id(workspace_id, "rev-1:scope"), filtros=None,
+        )
+        assert result["estado"] != "sucesso", result
 
         db.expire_all()
         assert db.get(Workspace, workspace_id).active_referential_revision == "rev-2"
@@ -577,7 +568,7 @@ def test_price_tool_rejects_revision_superseded_during_pncp_expansion(
 
 
 
-def test_compact_research_state_marks_satisfied_target_and_keeps_other_target_pending(database):
+def test_compact_research_state_marks_satisfied_target_and_keeps_other_target_pending(database, qualitative_assessment):
     _, factory = database
     db = factory()
     try:
@@ -613,15 +604,8 @@ def test_compact_research_state_marks_satisfied_target_and_keeps_other_target_pe
             observation = cases.create_observation(
                 db, context, workspace.id, **fields
             )
-            cases.assess_observation(
-                db,
-                context,
-                workspace.id,
-                observation["id"],
-                referential_revision="rev-185",
-                reference_target_key=satisfied_target["key"],
-                score=95,
-                rationale="Mesmo objeto, unidade e especificação.",
+            qualitative_assessment(
+                cases._evidence, db, workspace.id, observation["id"], "rev-185", satisfied_target["key"],
             )
 
         state = cases.compact_research_state(

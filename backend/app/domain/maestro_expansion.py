@@ -76,8 +76,10 @@ def create_expansion_tool(
     ) -> dict[str, Any]:
         """Recupera registros PNCP e normalmente incorpora ao acervo com deduplicação.
 
-        O usuário pode pedir expansão diretamente; uma expansão material proposta
-        pelo Maestro exige decisão prévia do usuário. Use incorporar=false para
+        Execute uma expansão material somente quando o usuário pedir a execução
+        da expansão ou aceitar a proposta via ask_question. Pedir para avaliar o
+        acervo, decidir se precisa ampliar ou propor uma ampliação não autoriza
+        executá-la; obtenha a decisão antes desta chamada. Use incorporar=false para
         consultar sem incorporar. Informe página, tamanho de 1 a 50 e filtros
         suportados ou nulo. O alvo opcional vincula a finalidade da pesquisa a um
         item confirmado. Valores são campos informados pelo PNCP, sem julgamento
