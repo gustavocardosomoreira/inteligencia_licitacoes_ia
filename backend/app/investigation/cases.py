@@ -241,6 +241,8 @@ class InvestigationCases:
         db: Session,
         context: ExecutionContext,
         request: InvestigationStartRequest,
+        *,
+        commit: bool = True,
     ) -> InvestigationSnapshot:
         self._authorize(
             context,
@@ -328,7 +330,10 @@ class InvestigationCases:
                 predecessor.completion_reason = "Referential Revision sucedida"
                 predecessor.completed_at = _utcnow()
         self._add_missing_candidate_links(db, row.id, candidates)
-        db.commit()
+        if commit:
+            db.commit()
+        else:
+            db.flush()
         db.refresh(row)
         return self._snapshot(db, row)
 
@@ -419,6 +424,8 @@ class InvestigationCases:
         db: Session,
         context: ExecutionContext,
         request: InvestigationFinishRequest,
+        *,
+        commit: bool = True,
     ) -> InvestigationSnapshot:
         self._authorize(
             context,
@@ -440,7 +447,10 @@ class InvestigationCases:
         row.status = request.status.value
         row.completion_reason = reason
         row.completed_at = _utcnow()
-        db.commit()
+        if commit:
+            db.commit()
+        else:
+            db.flush()
         db.refresh(row)
         return self._snapshot(db, row)
 

@@ -657,6 +657,7 @@ async def test_acervo_contracts_are_published_and_executed_by_native_agy(tmp_pat
     assert set(runner.tool_names) == {
         "contratacoes_listar", "contratacao_detalhes", "itens_referencia_listar",
         "documentos_listar", "documento_ler", "pncp_expandir",
+        "pergunta_iniciar", "progresso_consultar", "progresso_registrar", "pergunta_concluir",
     }
     for name in runner.tool_names:
         declaration = callable_to_function_tool_dict(runner.get_public_callable(name), runner)
