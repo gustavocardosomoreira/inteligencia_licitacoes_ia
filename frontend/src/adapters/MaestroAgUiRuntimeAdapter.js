@@ -157,6 +157,8 @@ export function useMaestroAgUiRuntimeAdapter({ apiBase = API_BASE, workspaceId }
       ...(content?.autonomous_candidate_id != null || content?.autonomousCandidateId != null
         ? { autonomous_candidate_id: content?.autonomous_candidate_id ?? content?.autonomousCandidateId } : {}),
       investigation_id: content?.investigationId ?? content?.investigation_id ?? null,
+      ...(content?.priceCollectionGoals != null || content?.price_collection_goals != null
+        ? { price_collection_goals: content?.priceCollectionGoals ?? content?.price_collection_goals } : {}),
     };
     // Keep the send bound to the conversation selected at invocation. Await the
     // SDK catalog, item initialization and history; only its composer queues.

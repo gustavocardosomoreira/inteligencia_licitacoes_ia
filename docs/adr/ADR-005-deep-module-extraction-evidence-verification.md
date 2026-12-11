@@ -4,6 +4,18 @@
 
 `updated`: `2026-11-12`
 
+**Atualização de contrato (2026-12-07, #193):** permanece aceita a fronteira
+entre leitura, interpretação pelo Maestro e admissão determinística. Os nomes,
+schemas e a metodologia percentual abaixo descrevem o contrato anterior. O
+[contrato aprovado #193](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/193)
+rege as ferramentas ativas: `documento_ler`, `precos_observacao_registrar`,
+`precos_comparabilidade_registrar`, `precos_base_transformar` e `precos_consultar`.
+A avaliação vigente usa grau qualitativo, justificativa e escolha explícita de
+uso principal, complementar ou fora da amostra. A metodologia de score original
+é preservada abaixo como alternativa histórica, sem promoção automática ao
+método vigente. O relatório usa a população registrada e expõe impedimentos
+objetivos sem substituir a escolha do Maestro.
+
 ## Context
 
 Pesquisa de Preços precisa transformar documentos de contratações em fatos de preço

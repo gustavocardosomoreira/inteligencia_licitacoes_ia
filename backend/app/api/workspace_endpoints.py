@@ -2,8 +2,10 @@ import logging
 import json
 import asyncio
 import re
+import unicodedata
 from uuid import uuid4
 from typing import (
+    Annotated,
     Any,
     AsyncGenerator,
     Dict,
@@ -62,6 +64,7 @@ if TYPE_CHECKING:
     from app.investigation.cases import InvestigationCases
     from app.investigation.projection import InvestigationProjectionService
     from app.price_research.cases import PriceResearchCases
+    from app.price_research.issued_report_cases import IssuedReportCases
     from app.procurement.acquisition import ProcurementAcquisition
     from app.services.scheduler import HydrationCoordinator
     from app.services.workspace_context_service import WorkspaceContextService
@@ -73,7 +76,6 @@ if TYPE_CHECKING:
         CandidateDecisionCases,
         CandidateNavigationCases,
         ConversationCases,
-        FrozenReportCases,
         ResearchCohortCases,
         WorkspaceBrowserCases,
         WorkspaceLifecycleCases,
@@ -88,6 +90,7 @@ else:
     InvestigationCases = Any
     InvestigationProjectionService = Any
     PriceResearchCases = Any
+    IssuedReportCases = Any
     ProcurementAcquisition = Any
     HydrationCoordinator = Any
     WorkspaceContextService = Any
@@ -99,7 +102,6 @@ else:
     CandidateNavigationCases = Any
     ConversationCases = Any
     ConversationRetentionPort = Any
-    FrozenReportCases = Any
     ResearchCohortCases = Any
     WorkspaceCoreService = Any
     WorkspaceBrowserCases = Any
@@ -352,12 +354,6 @@ class AddResearchCohortMemberRequest(BaseModel):
     added_by: Optional[str] = None
 
 
-class FreezeReportSampleRequest(BaseModel):
-    candidate_ids: List[int] = Field(default_factory=list)
-    exclusion_reasons: Dict[int, str] = Field(default_factory=dict)
-    referential_revision: str
-    created_by: Optional[str] = None
-    metric: Optional[str] = None
 
 class WorkspaceChatSchema(BaseModel):
     id: Optional[int] = None
@@ -564,6 +560,14 @@ def get_price_report_cases(
     )
 
 
+def get_issued_report_cases(
+    policy: AuthorizationPolicy = Depends(get_authorization_policy),
+) -> IssuedReportCases:
+    from app.price_research.issued_report_cases import IssuedReportCases as _IssuedReportCases
+
+    return _IssuedReportCases(policy)
+
+
 def get_investigation_cases(
     policy: AuthorizationPolicy = Depends(get_authorization_policy),
 ) -> InvestigationCases:
@@ -691,14 +695,6 @@ def get_research_cohort_cases(
     return _ResearchCohortCases(decisions, policy)
 
 
-def get_frozen_report_cases(
-    decisions: CandidateDecisionService = Depends(get_candidate_decision_service),
-    policy: AuthorizationPolicy = Depends(get_authorization_policy),
-    referentials: ReferentialRevisionService = Depends(get_referential_service),
-) -> FrozenReportCases:
-    from app.workspace_core.cases import FrozenReportCases as _FrozenReportCases
-
-    return _FrozenReportCases(decisions, policy, referentials)
 
 
 def _raise_case_error(exc: Exception, *, not_found: bool = False) -> None:
@@ -1552,41 +1548,8 @@ def download_research_cohort_files(
     return Response(content=content, media_type="application/zip", headers={"Content-Disposition": f'attachment; filename="{filename}"'})
 
 
-@router.post("/{workspace_id}/frozen-reports", summary="Congelar a amostra exata de um relatório")
-def freeze_research_report(
-    workspace_id: str,
-    req: FreezeReportSampleRequest,
-    db: Session = Depends(get_db),
-    context: ExecutionContext = Depends(get_execution_context),
-    cases: FrozenReportCases = Depends(get_frozen_report_cases),
-):
-    try:
-        return cases.freeze(
-            db,
-            context,
-            workspace_id,
-            req.candidate_ids,
-            exclusion_reasons=req.exclusion_reasons,
-            referential_revision=req.referential_revision,
-            metric=req.metric,
-            client_actor=req.created_by,
-        )
-    except (AuthorizationDenied, ValueError) as exc:
-        _raise_case_error(exc)
 
 
-@router.get("/{workspace_id}/frozen-reports/{report_id}", summary="Ler amostra congelada de um relatório")
-def get_frozen_research_report(
-    workspace_id: str,
-    report_id: str,
-    db: Session = Depends(get_db),
-    context: ExecutionContext = Depends(get_execution_context),
-    cases: FrozenReportCases = Depends(get_frozen_report_cases),
-):
-    try:
-        return cases.get(db, context, workspace_id, report_id)
-    except (AuthorizationDenied, ValueError) as exc:
-        _raise_case_error(exc, not_found=True)
 
 @router.patch("/{workspace_id}/criteria", summary="Editar critérios de busca do Workspace")
 def update_criteria(
@@ -1697,11 +1660,15 @@ def rerank_workspace(
     raise HTTPException(status_code=410, detail="Reranking legado aposentado")
 
 
+PriceCollectionGoals = dict[str, Annotated[int, Field(strict=True, gt=0)]]
+
+
 class WorkspaceChatRequest(BaseModel):
     candidate_id: Optional[int] = None
     candidate_ids: List[int] = Field(default_factory=list, max_length=20)
     autonomous_candidate_id: Optional[int] = None
     investigation_id: Optional[str] = None
+    price_collection_goals: PriceCollectionGoals = Field(default_factory=dict)
     message: str
     conversation_id: str = Field(min_length=1)
     show_reasoning: bool = False
@@ -1715,6 +1682,13 @@ def _candidate_reference_from_message(message: str) -> Optional[str]:
     """Extract the first stable candidate reference from explicit user intent."""
     match = _CANDIDATE_REFERENCE.search(message or "")
     return match.group(0) if match else None
+
+
+def _candidate_reference_ids_from_message(message: str) -> tuple[int, ...]:
+    """Resolve every explicit candidate mention through the same scoped ID path."""
+    return tuple(int(match.group(0).lower().removeprefix("@").removeprefix("candidate-"))
+                 for match in _CANDIDATE_REFERENCE.finditer(message or ""))
+
 
 class TurnInputRequest(BaseModel):
     """Generic answer for a live supported agent interaction."""
@@ -1959,6 +1933,7 @@ def _workspace_turn_context(
     investigation_id: Optional[str] = None,
     referenced_candidate_ids: Optional[Sequence[int]] = None,
     authorization_policy: Optional[AuthorizationPolicy] = None,
+    price_collection_goals: Optional[PriceCollectionGoals] = None,
 ):
     from app.domain.agent_contract import AgentInputContext
 
@@ -1967,6 +1942,8 @@ def _workspace_turn_context(
     except (TypeError, json.JSONDecodeError):
         criterios = {}
     metadata = {"conversation_id": conversation.id}
+    if price_collection_goals:
+        metadata["price_collection_goals"] = dict(price_collection_goals)
     revision_id = getattr(ws, "active_referential_revision", None)
     if revision_id:
         metadata["active_referential_revision"] = revision_id
@@ -2055,6 +2032,101 @@ def _validated_chat_reference_ids(
         raise HTTPException(status_code=404, detail="Referência de candidato não encontrada no Workspace") from exc
 
 
+_PRICE_GOAL_WORDS = {
+    "um": 1, "uma": 1, "dois": 2, "duas": 2, "tres": 3, "quatro": 4,
+    "cinco": 5, "seis": 6, "sete": 7, "oito": 8, "nove": 9, "dez": 10,
+    "onze": 11, "doze": 12, "treze": 13, "quatorze": 14, "quinze": 15,
+    "dezesseis": 16, "dezessete": 17, "dezoito": 18, "dezenove": 19,
+    "vinte": 20,
+}
+_PRICE_GOAL_NUMBER = r"(?:[1-9][0-9]*|" + "|".join(_PRICE_GOAL_WORDS) + ")"
+
+
+def _normalized_goal_text(value: str) -> str:
+    text = unicodedata.normalize("NFKD", value.casefold())
+    return " ".join("".join(c for c in text if not unicodedata.combining(c)).split())
+
+
+def _explicit_price_collection_goals(message: str, targets: dict) -> PriceCollectionGoals:
+    """Recognize direct, unambiguous collection requests; leave interpretation to Maestro otherwise."""
+    request = re.fullmatch(
+        r"(?:por favor,? )?(?:quero|preciso de|busque|pesquise|encontre|obtenha|"
+        r"colete|levante|traga|consiga|(?:faca|realize) (?:uma )?pesquisa de precos com) (.+?)[.!]?",
+        _normalized_goal_text(message),
+    )
+    if not request or not targets:
+        return {}
+    clauses = re.split(r"(?:, ?(?:e )?| e )(?=" + _PRICE_GOAL_NUMBER + r"\b)", request[1])
+    goals: PriceCollectionGoals = {}
+    for index, clause in enumerate(clauses):
+        match = re.fullmatch(
+            rf"({_PRICE_GOAL_NUMBER})(?: (precos?|referencias?|observacao|observacoes))?(?: (.+))?",
+            clause,
+        )
+        if not match or (index == 0 and not match[2]):
+            return {}
+        quantity = _PRICE_GOAL_WORDS.get(match[1])
+        if quantity is None:
+            try:
+                quantity = int(match[1])
+            except ValueError:
+                return {}
+        scope = match[3] or ""
+        if scope in {"por item", "por alvo", "para cada item", "para cada alvo",
+                     "de cada item", "de cada alvo", "para todos os itens", "para todos os alvos"}:
+            references = list(targets)
+        elif not scope:
+            references = list(targets) if len(targets) == 1 else []
+        else:
+            scope = re.sub(r"^(?:de|do|da|dos|das|para(?: o| a| os| as)?) ", "", scope)
+            references = []
+            for reference, target in targets.items():
+                name = _normalized_goal_text(target["description"].split("\n\n", 1)[0])
+                aliases = {reference, name}
+                if name.endswith(("a", "e", "i", "o", "u")):
+                    aliases.add(name + "s")
+                if target["numero"] is not None:
+                    aliases.add(f'item {target["numero"]}')
+                if scope in aliases:
+                    references.append(reference)
+            if len(references) != 1:
+                return {}
+        if not references or any(ref in goals and goals[ref] != quantity for ref in references):
+            return {}
+        goals.update({ref: quantity for ref in references})
+    return goals
+
+
+def _validated_price_collection_goals(
+    db: Session, workspace_id: str, goals: PriceCollectionGoals, message: str = "",
+) -> PriceCollectionGoals:
+    """Validate structured user intent or extract a direct explicit quantity request."""
+    if not goals and not re.match(
+        r"^(?:por favor,? )?(?:quero|preciso de|busque|pesquise|encontre|obtenha|"
+        r"colete|levante|traga|consiga|faca|realize)\b",
+        _normalized_goal_text(message),
+    ):
+        return {}
+    from app.domain.maestro_acervo import price_research_targets
+
+    referentials = ReferentialRevisionService(CandidateDecisionService())
+    revision = referentials.active_revision_id(db, workspace_id)
+    if not revision:
+        if not goals:
+            return {}
+        raise HTTPException(status_code=409, detail="Metas exigem referencial confirmado.")
+    targets = price_research_targets(workspace_id, referentials.targets(db, workspace_id, revision))
+    if not goals:
+        return _explicit_price_collection_goals(message, targets)
+    references = set(targets)
+    if not references or set(goals) - references - {"todos"}:
+        raise HTTPException(status_code=422, detail="Meta contém alvo fora da revisão vigente.")
+    return {
+        reference: goals[reference] if reference in goals else goals["todos"]
+        for reference in references if reference in goals or "todos" in goals
+    }
+
+
 def _accumulate_assistant_text(current: str, payload: dict[str, Any]) -> str:
     """Apply the public message snapshot/delta contract to a root answer."""
     text = payload.get("text")
@@ -2135,7 +2207,10 @@ async def workspace_chat_stream(
         context_service,
         db,
         workspace_id,
-        req.candidate_ids,
+        (*req.candidate_ids, *_candidate_reference_ids_from_message(req.message)),
+    )
+    price_collection_goals = _validated_price_collection_goals(
+        db, workspace_id, req.price_collection_goals, req.message,
     )
 
     try:
@@ -2177,6 +2252,7 @@ async def workspace_chat_stream(
         investigation_id=req.investigation_id,
         referenced_candidate_ids=canonical_reference_ids,
         authorization_policy=authorization_policy,
+        price_collection_goals=price_collection_goals,
     )
     if db.in_transaction():
         db.rollback()
@@ -2700,11 +2776,10 @@ def download_candidate_files_zip(
 
 # Schemas para Relatório de Síntese Consolidado (Fase 3 - Art. 23)
 class ReportPreviewRequest(BaseModel):
-    candidate_ids: Optional[List[int]] = None
     reference_target_key: Optional[str] = Field(default=None, min_length=1)
     metrica_referencia: str = Field(default="mediana", description="mediana ou media")
     observacoes_usuario: Optional[str] = None
-    frozen_report_id: Optional[str] = None
+    report_observation_ids: Optional[list[str]] = None
     referential_revision: Optional[str] = Field(
         default=None, description="Revisão referencial das avaliações de comparabilidade"
     )
@@ -2716,12 +2791,11 @@ class ReportPreviewRequest(BaseModel):
     objective_referential_revision: Optional[str] = None
 
 class ReportExportRequest(BaseModel):
-    candidate_ids: Optional[List[int]] = None
     reference_target_key: Optional[str] = Field(default=None, min_length=1)
     metrica_referencia: str = Field(default="mediana", description="mediana ou media")
     observacoes_usuario: Optional[str] = None
+    report_observation_ids: Optional[list[str]] = None
     format: str = Field(default="excel", description="excel, pdf, ou json")
-    frozen_report_id: Optional[str] = None
     referential_revision: Optional[str] = Field(
         default=None, description="Revisão referencial das avaliações de comparabilidade"
     )
@@ -2745,15 +2819,14 @@ async def report_preview(
             db,
             context,
             workspace_id,
-            candidate_ids=req.candidate_ids,
             metrica_ref=req.metrica_referencia,
             observacoes_usuario=req.observacoes_usuario,
-            frozen_report_id=req.frozen_report_id,
             referential_revision=req.referential_revision,
             objective=req.objective,
             objective_threshold=req.objective_threshold,
             objective_referential_revision=req.objective_referential_revision,
             reference_target_key=req.reference_target_key,
+            report_observation_ids=req.report_observation_ids,
         )
     except AuthorizationDenied as e:
         raise HTTPException(status_code=403, detail=str(e)) from e
@@ -2769,30 +2842,56 @@ async def report_export(
     db: Session = Depends(get_db),
     context: ExecutionContext = Depends(get_execution_context),
     cases: PriceResearchCases = Depends(get_price_report_cases),
+    issued_reports: IssuedReportCases = Depends(get_issued_report_cases),
 ):
     try:
         data = await cases.consolidated_report(
             db,
             context,
             workspace_id,
-            candidate_ids=req.candidate_ids,
             metrica_ref=req.metrica_referencia,
             observacoes_usuario=req.observacoes_usuario,
-            frozen_report_id=req.frozen_report_id,
             referential_revision=req.referential_revision,
             objective=req.objective,
             objective_threshold=req.objective_threshold,
             objective_referential_revision=req.objective_referential_revision,
             reference_target_key=req.reference_target_key,
+            report_observation_ids=req.report_observation_ids,
         )
         content, media_type, extension = cases.render_report_export(
             context, workspace_id, data, req.format
         )
         filename = f"Relatorio_Pesquisa_Mercado_{workspace_id[:8]}.{extension}"
+        issued_report_id = None
+        if extension == "pdf":
+            issued = issued_reports.record_pdf(
+                db,
+                context,
+                workspace_id,
+                content,
+                filename=filename,
+                media_type=media_type,
+                query=req.model_dump(exclude={"format"}),
+                report_context={
+                    "descricao_necessidade": data.get("descricao_necessidade"),
+                    "data_geracao": data.get("data_geracao"),
+                    "referential_revision": data.get("referential_revision"),
+                    "reference_target_key": data.get("reference_target_key"),
+                    "research_result": data.get("research_result"),
+                    "objective": data.get("objective"),
+                    "objective_threshold": data.get("objective_threshold"),
+                    "estimator": data.get("estimator"),
+                    "primary_observation_ids": [row["observation_id"] for row in data.get("itens_tabela", []) if row.get("primary_sample")],
+                },
+            )
+            issued_report_id = issued["id"]
+        headers = {"Content-Disposition": f'attachment; filename="{filename}"'}
+        if issued_report_id is not None:
+            headers["X-Issued-Report-Id"] = issued_report_id
         return Response(
             content=content,
             media_type=media_type,
-            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+            headers=headers,
         )
     except AuthorizationDenied as e:
         raise HTTPException(status_code=403, detail=str(e)) from e
@@ -2803,4 +2902,52 @@ async def report_export(
     except Exception as e:
         logger.exception("Erro ao exportar relatorio:")
         raise HTTPException(status_code=500, detail=f"Erro ao exportar relatório: {e}") from e
+
+
+@router.get(
+    "/{workspace_id}/relatorio/pdfs-emitidos",
+    summary="Listar PDFs efetivamente emitidos para o workspace",
+)
+def list_issued_report_pdfs(
+    workspace_id: str,
+    limit: int = Query(default=100, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
+    db: Session = Depends(get_db),
+    context: ExecutionContext = Depends(get_execution_context),
+    cases: IssuedReportCases = Depends(get_issued_report_cases),
+):
+    try:
+        return cases.list_history(
+            db, context, workspace_id, limit=limit, offset=offset
+        )
+    except AuthorizationDenied as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+
+
+@router.get(
+    "/{workspace_id}/relatorio/pdfs-emitidos/{report_id}/download",
+    summary="Baixar os bytes originais de um PDF emitido",
+)
+def download_issued_report_pdf(
+    workspace_id: str,
+    report_id: str,
+    db: Session = Depends(get_db),
+    context: ExecutionContext = Depends(get_execution_context),
+    cases: IssuedReportCases = Depends(get_issued_report_cases),
+):
+    try:
+        metadata, content = cases.download(db, context, workspace_id, report_id)
+    except AuthorizationDenied as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    filename = str(metadata["filename"]).replace("\r", "").replace("\n", "").replace('"', "")
+    return Response(
+        content=content,
+        media_type=metadata["media_type"],
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "X-Content-SHA256": metadata["sha256"],
+        },
+    )
 

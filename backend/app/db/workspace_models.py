@@ -98,6 +98,40 @@ class Workspace(Base):
         cascade="all, delete-orphan",
         uselist=False,
     )
+    tool_populations = relationship(
+        "WorkspaceToolPopulation",
+        back_populates="workspace",
+        cascade="all, delete-orphan",
+    )
+
+
+class WorkspaceToolPopulation(Base):
+    """Frozen local browser population, independent of any research question."""
+
+    __tablename__ = "workspace_tool_populations"
+
+    id = Column(String(68), primary_key=True)
+    workspace_id = Column(
+        String, ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    query_json = Column(Text, nullable=False)
+    rows_json = Column(Text, nullable=False)
+    created_at = Column(DateTime(timezone=True), default=_utcnow, nullable=False)
+    workspace = relationship("Workspace", back_populates="tool_populations")
+
+
+class WorkspaceExpansionReceipt(Base):
+    """Durable receipt for one turn-scoped PNCP acquisition."""
+
+    __tablename__ = "workspace_expansion_receipts"
+
+    id = Column(String(68), primary_key=True)
+    workspace_id = Column(
+        String, ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    request_json = Column(Text, nullable=False)
+    result_json = Column(Text, nullable=False)
+    created_at = Column(DateTime(timezone=True), default=_utcnow, nullable=False)
 
 
 class ResearchReferentialRevision(Base):

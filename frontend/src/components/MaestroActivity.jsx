@@ -6,6 +6,7 @@ import { Check, ExternalLink, FileText, Loader2, Wrench } from 'lucide-react';
 export const MaestroActivityPresentation = createContext({ compact: false });
 
 const TOOL_LABELS = {
+  interface_navegar: 'Navegando no acervo',
   ler_documento: 'Lendo documento',
   documento_ler: 'Lendo documento',
   obter_detalhes: 'Consultando contratação',
@@ -21,8 +22,10 @@ const TOOL_LABELS = {
   listar_fontes_referenciais: 'Consultando fontes',
   ler_fonte_referencial: 'Lendo referência',
   consultar_pesquisa_precos: 'Consultando preços',
-  registrar_observacao_preco: 'Registrando preço',
-  registrar_comparabilidade_preco: 'Registrando comparabilidade',
+  precos_observacao_salvar: 'Registrando preço',
+  precos_observacao_excluir_registro_indevido: 'Excluindo registro indevido',
+  precos_comparabilidade_registrar: 'Registrando comparabilidade',
+  precos_base_transformar: 'Transformando base do preço',
   salvar_analise: 'Salvando análise',
   gerar_relatorio_art23: 'Gerando relatório',
   invoke_subagent: 'Analisando com subagente',
@@ -102,6 +105,16 @@ function documentLink(part) {
   return { url, name: result.filename || source.titulo || source.nome || 'Abrir documento original' };
 }
 
+export function navigationDeliveryLabel(part) {
+  if (part.toolName !== 'interface_navegar') return null;
+  let value = part.result;
+  if (typeof value === 'string') {
+    try { value = JSON.parse(value); } catch { return null; }
+  }
+  return { aplicada: 'Aplicada', emitida: 'Emitida — aplicação não confirmada',
+    indisponivel: 'Indisponível' }[value?.dados?.entrega] || null;
+}
+
 export function ActivityToolRow({ part, children, testId = 'run-tool-call' }) {
   const failed = part.isError === true || part.status?.type === 'incomplete';
   const threadRunning = useAuiState(state => state.thread.isRunning);
@@ -115,7 +128,7 @@ export function ActivityToolRow({ part, children, testId = 'run-tool-call' }) {
         <StatusIcon size={14} className={running ? 'maestro-activity-spin' : undefined} aria-hidden="true" />
         <span className="maestro-tool-label">{activityToolLabel(part)}</span>
         {target && <span className="maestro-tool-target">· {target}</span>}
-        <small>{running ? 'Em andamento' : failed ? 'Falhou' : part.result === undefined ? 'Encerrada' : 'Concluída'}</small>
+        <small>{running ? 'Em andamento' : failed ? 'Falhou' : part.result === undefined ? 'Encerrada' : navigationDeliveryLabel(part) || 'Concluída'}</small>
       </div>
       {source && <a className="maestro-document-link" href={source.url} target="_blank" rel="noopener noreferrer">
         <FileText size={16} /> <span>{source.name}</span> <ExternalLink size={12} />

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -153,8 +154,18 @@ class DocumentSourceStore:
             if staged_path is not None:
                 self._discard(staged_path)
 
+    @contextmanager
+    def staged_source(self):
+        """Private temporary acquisition space under the proof storage root."""
+        self._root.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=self._root, prefix=".acquisition-") as folder:
+            yield Path(folder)
+
+    def describe(self, source_ref: str, *, workspace_id: str) -> dict:
+        return self._metadata(self._load(source_ref, workspace_id))
+
     def publish(
-        self, *, workspace_id: str, candidate_id: int, source: dict,
+        self, *, workspace_id: str, candidate_id: int | None, source: dict,
         extraction: dict, pdf_path: str,
     ) -> dict:
         """Freeze scoped acquisition output, its full text/map and binary proof.
@@ -164,17 +175,20 @@ class DocumentSourceStore:
         ``source_hash``. Hashless cached extractions must be refreshed first.
         """
         try:
-            if not _nonempty(workspace_id) or type(candidate_id) is not int or candidate_id < 1:
-                raise DocumentSourceError("invalid_source_ref", "Workspace e candidato canônicos são obrigatórios.")
-            if not isinstance(source, dict) or any(
-                not _nonempty(source.get(key))
-                for key in ("source_identity", "numero_controle_pncp")
-            ):
+            if not _nonempty(workspace_id) or not isinstance(source, dict):
+                raise DocumentSourceError("invalid_source_ref", "Workspace e fonte canônicos são obrigatórios.")
+            reference = source.get("source_type") == "referencia"
+            if reference:
+                if candidate_id is not None or source.get("numero_controle_pncp") is not None or not _nonempty(source.get("source_entity_id")):
+                    raise DocumentSourceError("invalid_source_ref", "Fonte da necessidade exige revisão canônica.")
+            elif type(candidate_id) is not int or candidate_id < 1 or not _nonempty(source.get("numero_controle_pncp")):
+                raise DocumentSourceError("invalid_source_ref", "Candidato e contratação PNCP canônicos são obrigatórios.")
+            if not _nonempty(source.get("source_identity")):
                 raise DocumentSourceError("invalid_source_ref", "Identidade canônica da fonte ausente.")
             file_id = source.get("arquivo_id")
             if not ((type(file_id) is int and file_id > 0) or _nonempty(file_id)):
                 raise DocumentSourceError("invalid_source_ref", "Identidade canônica do arquivo ausente.")
-            if source.get("source_type") not in {"contratacao", "ata", "contrato"}:
+            if source.get("source_type") not in {"contratacao", "ata", "contrato", "referencia"}:
                 raise DocumentSourceError("invalid_source_ref", "Tipo canônico de fonte inválido.")
             if any(source.get(key) is not None and not _nonempty(source[key]) for key in (
                 "source_entity_id", "source_document_name",
@@ -491,11 +505,12 @@ class DocumentSourceStore:
         mapped = bool(units) and all(unit.get("pagina") is not None for unit in units)
         empty = [unit.get("pagina") for unit in units if not unit["texto"].strip()]
         methods = str(extraction.get("metodo") or "").split("+")
-        extraction_complete = pending == [] and mapped and not empty and "pdfplumber_parcial" not in methods
+        original_text = extraction.get("metodo") == "texto_original"
+        extraction_complete = original_text or (pending == [] and mapped and not empty and "pdfplumber_parcial" not in methods)
         read_complete = at_start and not remaining
         default_selection = selection == {"paginas": None, "busca_literal": None}
         limitations = []
-        if not mapped:
+        if not mapped and not original_text:
             limitations.append("paginas_desconhecidas")
         if payload["proof_suffix"] in {".zip", ".rar", ".7z"}:
             limitations.extend(("arquivo_compactado", "identidade_membro_limitada", "paginacao_membros_indisponivel"))

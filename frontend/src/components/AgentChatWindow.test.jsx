@@ -752,6 +752,11 @@ describe('AgentChatWindow Component (Ticket 1 / Issue #77 Comprehensive QA Suite
     expect(activityToolSummary({ toolName: 'internal_tool', args: { query: 'private value' } })).toBe('Executando ferramenta');
   });
 
+  it('labels the canonical price comparability tool and historical transformations', () => {
+    expect(activityToolSummary({ toolName: 'precos_comparabilidade_registrar' })).toBe('Registrando comparabilidade');
+    expect(activityToolSummary({ toolName: 'precos_base_transformar' })).toBe('Transformando base do preço');
+  });
+
   it('minimizes active window when Escape key is pressed', () => {
     render(<AgentChatWindow isOpen={true} />);
 

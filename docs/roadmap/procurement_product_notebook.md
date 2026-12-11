@@ -1,5 +1,106 @@
 # Caderno de produto e prática de licitações
 
+## 2026-12-11 — avaliação de comparabilidade e conversão
+
+- **DECIDIDO** — para uma observação e um alvo, o Maestro avalia a
+  comparabilidade e confere a conversão aplicável na mesma decisão. Ao rever a
+  avaliação, também decide se a conversão continua válida, precisa de novos
+  operandos fundamentados ou deixou de se aplicar. O preço de origem é um fato
+  independente. A aritmética cabe ao aplicativo.
+- **DECIDIDO** — reunir avaliação e conversão aplicável em uma chamada da
+  ferramenta, com gravação atômica. A correção de uma observação inclui o
+  conjunto atualizado para cada alvo afetado na revisão vigente.
+- **DECIDIDO** — na prévia, mostrar quais referências estão aptas e quais
+  aguardam resolução. O cálculo definitivo segue a seleção principal validada.
+
+## 2026-12-11 — catálogo legado do Maestro e acesso a documentos do PNCP
+
+- **DECIDIDO** — remover o catálogo legado de ferramentas da branch
+  `codex/maestro-tools`. A auditoria estática de `b2d23993` identificou o
+  catálogo novo nos pontos de entrada de produção e o uso do legado em testes.
+  O usuário confirmou que não há pesquisas antigas em andamento e aceitou
+  encerrar o suporte à retomada pelo catálogo antigo. A limpeza preserva os
+  leitores de histórico, os registros salvos e os serviços compartilhados pelos
+  fluxos atuais.
+- **DECIDIDO** — os documentos publicados no PNCP, inclusive PDFs, são fontes
+  públicas. O acesso a essas fontes dispensa permissões por documento. O acesso
+  aos achados salvos segue o escopo do Workspace.
+
+## 2026-12-11 — comparabilidade após mudança de referencial
+
+- **DECIDIDO** — após confirmar uma edição do referencial pela interface, o
+  Maestro recebe a mudança no próximo turno. Se a confirmação acontece pela
+  conversa, ele recebe o resultado da ação no mesmo turno. A conferência das
+  avaliações acontece quando o usuário retoma a pesquisa de preços ou pede o
+  relatório. Perguntas sobre outros assuntos seguem normalmente.
+- **DECIDIDO** — na conferência, o Maestro compara o referencial anterior com
+  o atual, incluindo as condições gerais da contratação. Ele convalida as
+  avaliações cujo fundamento continua válido e relê a evidência para reavaliar
+  as afetadas. Se a evidência for inconclusiva, registra a incerteza. Pede uma
+  decisão ao usuário quando houver ambiguidade sobre o que contratar. Registra
+  o resultado na revisão atual e resume a conferência no fim do turno.
+- **DECIDIDO** — a tabela mostra os itens da revisão ativa. As avaliações
+  pendentes aparecem em um aviso agregado no painel da pesquisa. A amostra
+  considera as avaliações registradas para a revisão vigente e a origem de uma
+  avaliação convalidada pode ser consultada no detalhe.
+- **PENDENTE** — implementar a confirmação de revisão pelos fluxos de edição
+  e a conferência pelo Maestro.
+
+## 2026-12-11 — integração do relatório e do redesenho
+
+- O relatório Art. 23 mantém a geração determinística da main, com metodologia
+  qualitativa por alvo e histórico dos bytes originais dos PDFs emitidos.
+- A prévia e as exportações permitem marcar e desmarcar observações principais
+  por alvo. A seleção manual é exclusiva do relatório, recalcula a estatística e
+  não altera as avaliações do Maestro. Observações complementares e fora da
+  amostra permanecem visíveis; sua promoção exige nova avaliação. Os critérios
+  objetivos de elegibilidade e fontes distintas continuam aplicáveis.
+- A obrigação de registrar síntese terminal da pesquisa e os mecanismos de
+  retenção da resposta vinculados a ela foram retirados.
+
+## 2026-12-09 — decisões após a revisão das ferramentas do Maestro
+
+- **DECIDIDO** — o Maestro interpreta o pedido de expansão PNCP e usa o HITL
+  nativo quando propõe uma expansão material que depende de decisão. A ferramenta
+  consulta e incorpora conforme os argumentos. Orientações de prompt ficam na #192.
+- **DECIDIDO** — valores introduzidos na Início descrevem a necessidade. A coleta
+  registra preços de documentos vinculados a contratações. O Maestro lê os campos
+  básicos antes de gravar, explica inferências fundamentadas e usa nulos
+  excepcionalmente. `precos_observacao_salvar` recebe o registro completo na
+  criação ou correção; corrigir ou complementar exige referência existente e
+  mantém o ID. Observações incompletas permanecem como evidência e não entram no
+  cálculo enquanto faltarem dados indispensáveis.
+- **DECIDIDO** — `precos_observacao_excluir_registro_indevido` é exclusão unitária
+  de registro errado ou duplicado, mediante referência exata e justificativa.
+  Avaliações, transformações e vínculos de achados vigentes afetados são tratados;
+  incomparabilidade, incompletude ou uso fora da amostra não justificam apagar um fato válido.
+- **DECIDIDO** — comparabilidade qualitativa por alvo e seleção explícita da
+  amostra (principal, complementar ou fora). A escala padrão é Muito alta, Alta,
+  Média, Baixa e Incerta; escalas próprias da pesquisa/referencial são identificáveis.
+  Corrigir uma avaliação substitui explicitamente seu conteúdo por alvo na mesma
+  revisão, sem reaproveitar avaliação ou transformação incompatível após a correção
+  factual. Mudanças do referencial continuam versionadas.
+- **DECIDIDO** — conversões fundamentadas são salvas com valor original,
+  valor convertido, fórmula, operandos, evidência e justificativa. A elegibilidade
+  estatística segue a amostra e seus critérios objetivos, sem aceite específico.
+  O HITL nativo geral permanece.
+- **DECIDIDO** — guardar no Workspace os PDFs efetivamente emitidos por ID e data,
+  com consulta e download dos bytes originais, sem regeneração. Isso substitui
+  os dois congelamentos de amostra (por avaliação e por candidato). Prévia e
+  relatório de trabalho usam os dados vigentes. Snapshots de fontes, cobertura
+  de perguntas/Benchmarking e pacotes imutáveis de evals continuam preservados.
+- **DECIDIDO** — retirar o método percentual e o suporte ativo à pontuação do
+  cálculo, consulta, relatório, UI e catálogo. Conservá-lo apenas como **IDEIA**
+  de alternativa futura documentada, com seus critérios originais.
+  A [ADR-012](../adr/ADR-012-auditable-price-evidence-and-directional-objectives.md)
+  guarda a referência ao desenho original.
+- **DECIDIDO** — a #192 permanece fora do escopo pós-revisão, salvo ajustes
+  mecânicos. A admissão de achados de Benchmarking (#100), `aprendizado_propor`
+  (#126) e ferramentas web futuras permanecem indisponíveis.
+
+Estas decisões substituem as regras anteriores de percentual, aprovação de
+conversão e congelamento descritas nas entradas históricas deste caderno.
+
 ## 2026-11-18 — ações do Workspace e atalhos do Maestro
 
 - **DECIDIDO / implementação autorizada pelo usuário** — retirar do menu `⋯` as
@@ -427,8 +528,8 @@ Este arquivo não substitui:
 
 - **DECIDIDO** — um `PriceObservation` é um preço factual por item ou lote, com fonte, unidade, quantidade, base de preço, citação e verificação. Comparabilidade é uma avaliação separada e vinculada à revisão do Research Referential. Referência: ADR-012.
 - **DECIDIDO** — alvo operacional padrão de cinco observações diretamente comparáveis de fontes distintas; se o usuário pedir explicitamente outra quantidade de referências, ela substitui a meta padrão para o alvo correspondente. O mínimo utilizável permanece três; quando a meta ativa não for alcançada, a limitação deve ser explícita. A meta não funciona como cutoff rígido de busca.
-- **DECIDIDO** — observações parciais permanecem visíveis, mas não entram automaticamente na estatística primária.
-- **DECIDIDO** — `PriceEvidenceService` é dono da evidência, comparabilidade revisionada, relações/transformações da #166 e da montagem canônica da população comparável. Essa montagem ocorre por um único caminho reutilizado por relatório ao vivo e congelamento; média, mediana, quartis, dispersão e saneamento pertencem exclusivamente ao módulo estatístico determinístico.
+- **DECIDIDO (histórico; supersedido em 2026-12-09 quanto à seleção)** — observações parciais permanecem visíveis, mas não entram automaticamente na estatística primária.
+- **DECIDIDO** — `PriceEvidenceService` é dono da evidência, comparabilidade revisionada, relações/transformações da #166 e da montagem canônica da população comparável. Essa montagem ocorre por um único caminho reutilizado pelo relatório ao vivo; média, mediana, quartis, dispersão e saneamento pertencem exclusivamente ao módulo estatístico determinístico. Historicamente esse caminho também servia ao congelamento, supersedido em 2026-12-09.
 - **DECIDIDO** — o conjunto amplo de evidências pode conter preço unitário e global, mas a população entregue ao módulo estatístico já deve estar tipada como preço unitário comparável. Se uma medida global chegar nessa população, é erro interno; não deve ser silenciosamente filtrada. Interfaces escalares `List[float]` sem proveniência não fazem parte do contrato final da #131.
 - **PRÁTICA** — preferir preços homologados. Preços estimados oficialmente publicados podem suplementar a pesquisa somente depois de busca adicional por homologados e devem permanecer identificados em distribuição separada.
 - **IDEIA** — uma pesquisa futura restrita a atas de registro de preços pode ser útil, mas deverá ser política explícita de seleção de fonte; não pode alterar silenciosamente a validade de evidências existentes.
@@ -440,15 +541,15 @@ Este arquivo não substitui:
 - **PRÁTICA** — um mesmo candidato pode fornecer zero, uma ou várias observações úteis; o total global da contratação não representa automaticamente um preço comparável.
 - **PRÁTICA** — valor unitário e valor global respondem perguntas diferentes. Só podem compartilhar uma visualização quando a base, unidade, quantidade e composição estão explicitamente reconciliadas.
 - **DECIDIDO** — nas tabelas do relatório, **Preço coletado** significa o valor exatamente observado na fonte/PDF e **Preço comparável** significa o valor unitário na base de comparação. Para `same_basis` eles podem coincidir; para `derived_from_global` e `converted_basis` permanecem lado a lado, com fórmula/razão e proveniência da transformação.
-- **DECIDIDO** — a relação entre o preço observado e a base procurada é revisionada e possui quatro estados: `same_basis`, `derived_from_global`, `converted_basis` e `unclear`. Essa relação é ortogonal ao score de comparabilidade 0–100, apresentado como percentual ao usuário. Referência: ADR-012 e #166.
+- **DECIDIDO** — a relação entre o preço observado e a base procurada é revisionada e possui quatro estados: `same_basis`, `derived_from_global`, `converted_basis` e `unclear`. Essa relação é ortogonal à comparabilidade qualitativa. Historicamente era ortogonal ao score 0–100 apresentado como percentual, supersedido em 2026-12-09. Referência: ADR-012 e #166.
 - **DECIDIDO** — `derived_from_global` é restrito a valor global cujo próprio documento sustenta os divisores necessários (quantidade, período ou composição). A LLM decide se a decomposição é semanticamente válida e identifica os operandos; o backend executa a conta determinística. Não se inventa estrutura ausente com base apenas em costume ou conhecimento paramétrico.
-- **DECIDIDO** — `converted_basis` muda a base comercial observada, como caixa com 100 unidades -> unidade. O sistema pode propor/calcular e exibir automaticamente o original, o convertido e o motivo; aceitação explícita é exigida antes de o valor convertido entrar na população estatística primária.
-- **DECIDIDO** — o relatório de preços é um artefato de trabalho flexível e organiza três grupos metodológicos: preços na mesma base, preços calculados a partir do valor global e preços convertidos para a base de comparação. O score 0–100 aparece como percentual por linha dentro desses grupos; `direct`/`partial` são estados internos, não rótulos paralelos de score.
+- **DECIDIDO (histórico; supersedido em 2026-12-09 quanto ao aceite)** — `converted_basis` muda a base comercial observada, como caixa com 100 unidades -> unidade. O sistema pode propor/calcular e exibir automaticamente o original, o convertido e o motivo; aceitação explícita era exigida antes de o valor convertido entrar na população estatística primária.
+- **DECIDIDO** — o relatório de preços é um artefato de trabalho flexível e organiza três grupos metodológicos: preços na mesma base, preços calculados a partir do valor global e preços convertidos para a base de comparação. A escala qualitativa ativa aparece por linha. Historicamente o score 0–100 aparecia como percentual dentro desses grupos e `direct`/`partial` eram estados internos, regra supersedida em 2026-12-09.
 - **DECIDIDO** — valores transformados aparecem como sugestão marcada com `*`. No app/visualizador, a nota associada mostra fórmula/motivo e miniaturas das evidências que sustentam os operandos; se vários operandos vierem do mesmo trecho, uma miniatura basta. O preço original continua ligado à sua evidência original. No Excel, as notas são textuais e ficam após as tabelas, com contratação/documento, página/locator e trechos verificados; não é necessária uma aba só de evidências.
 - **DECIDIDO** — no Excel de trabalho, o valor transformado sugerido pode ser projetado como fórmula editável. O registro persistido continua guardando o resultado calculado deterministicamente e sua proveniência.
 - **DECIDIDO** — média, mediana, quartis, dispersão e preço de referência são calculados somente sobre valores unitários comparáveis. Valor global nunca entra diretamente na série estatística; quando a fonte só oferece global, é necessário `derived_from_global`. Depois de definido o preço unitário de referência, o valor total da pesquisa é calculado separadamente como preço unitário adotado × quantidade requerida. A #131 é dona do módulo estatístico determinístico que consolidará essa regra.
 - **DECIDIDO** — evidence quotes usados em Price Observations/transformações passam por um módulo próprio e substituível de verificação. A implementação atual é deliberadamente um placeholder permissivo que retorna `true`; match normalizado serve apenas para localizar a página quando for trivial. A #167 medirá por evals se alucinações/OCR justificam verificação real e, se justificarem, decidirá entre exato, fuzzy e/ou recuperação por LLM leve configurável.
-- **DECIDIDO** — a aceitação de `converted_basis` vale para a transformação exata naquela revisão do Research Referential, mas #166 não criará um fluxo pesado de aprovação: o comportamento existente de sugestão/aceitação é suficiente para governar a entrada na estatística primária.
+- **DECIDIDO (histórico; supersedido em 2026-12-09)** — a aceitação de `converted_basis` valia para a transformação exata naquela revisão do Research Referential, mas #166 não criaria um fluxo pesado de aprovação: o comportamento existente de sugestão/aceitação governava a entrada na estatística primária.
 - **DECIDIDO** — como `NormalizationProposal` e `DerivedComparableObservation` nunca entraram em uso, #166 os substitui integralmente por `PriceBasisTransformation`, sem camada de compatibilidade ou migração de dados históricos.
 - **PENDENTE** — o mockup visual completo da tabela/relatório com todos os cálculos fica fora da #166; deve ser tratado na etapa de visualização após o contrato de transformação e o módulo estatístico estarem estabilizados.
 - **PRÁTICA** — este fluxo de Pesquisa de Preços não precisa de um mecanismo genérico para preços de tabelas oficiais de custos de obras/serviços de engenharia; esse caso permanece fora do recorte atual.
@@ -477,10 +578,10 @@ Este arquivo não substitui:
 - **IDEIA** — comparar visualmente média, mediana, quartis, CV e métodos saneados versionados. `Média ± 1 desvio-padrão` pode existir como overlay descritivo de dispersão, sem ser chamado de método do STJ nem de faixa automática de aceitabilidade.
 - **IDEIA** — atualizar o mapa à medida que páginas PNCP, itens, preços, evidências e avaliações chegam. Um ponto pode evoluir de “descoberto” para “fundamentado” e “comparável”, preservando identidade e histórico visual.
 - **DECIDIDO** — o mapa deve separar claramente preço bruto/exploratório de `PriceObservation` auditável e de observação elegível para a estatística primária.
-- **DECIDIDO** — relatórios e projeções congeladas consomem o resultado estatístico completo e sua população exata; `ReportService` não recompõe seleção nem recalcula a partir de retalhos/fallbacks legados. O PDF não possui corte arbitrário de 15 evidências antes da formação dos grupos metodológicos.
-- **DECIDIDO** — no relatório de preços, `frozen_report_id` referencia somente congelamento de Price Evidence com projeção estatística completa. O freeze antigo baseado apenas em candidatos e o payload escalar `valores_para_estatistica` não fazem parte do contrato da #131.
+- **DECIDIDO** — relatórios de trabalho consomem o resultado estatístico completo e sua população exata; `ReportService` não recompõe seleção nem recalcula a partir de retalhos/fallbacks legados. O PDF não possui corte arbitrário de 15 evidências antes da formação dos grupos metodológicos. Historicamente a mesma projeção servia ao congelamento, supersedido em 2026-12-09.
+- **DECIDIDO (histórico; supersedido em 2026-12-09 quanto ao congelamento)** — no relatório de preços, `frozen_report_id` referenciava somente congelamento de Price Evidence com projeção estatística completa. O freeze antigo baseado apenas em candidatos e o payload escalar `valores_para_estatistica` não faziam parte do contrato da #131.
 - **DECIDIDO** — outlier estatístico é alerta para investigação; não é exclusão, não decide comparabilidade e não apaga o ponto.
-- **DECIDIDO** — o mapa é uma projeção reconstruível sobre Procurement e Price Research, não um segundo ledger de preços nem o relatório final congelado.
+- **DECIDIDO** — o mapa é uma projeção reconstruível sobre Procurement e Price Research, distinta do ledger de preços e do histórico de PDFs emitidos (antes, relatório final congelado; supersedido em 2026-12-09).
 - **PENDENTE** — decidir a população visual inicial, overlays permitidos e semântica das animações do mapa. As relações de base e transformações seguem ADR-012/#166; o módulo estatístico compartilhado permanece na #131. Tracker: #128.
 
 ## 4. CATMAT/CATSER

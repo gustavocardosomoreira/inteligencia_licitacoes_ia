@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from typing import Optional
 
@@ -10,6 +11,19 @@ from sqlalchemy.orm import Session
 
 from app.db.workspace_models import ResearchReferentialRevision, Workspace
 from app.services.candidate_decision_service import CandidateDecisionService
+
+
+DEFAULT_COMPARABILITY_SCALE = {
+    "referencia": "qualitativa-v1",
+    "nome": "Comparabilidade qualitativa",
+    "categorias": [
+        {"rotulo": "Muito alta", "significado": "Correspondência muito próxima do objeto e condições do alvo."},
+        {"rotulo": "Alta", "significado": "Diferenças limitadas e justificáveis para o alvo."},
+        {"rotulo": "Média", "significado": "Diferenças relevantes exigem ponderação."},
+        {"rotulo": "Baixa", "significado": "Diferenças substanciais de objeto ou condições."},
+        {"rotulo": "Incerta", "significado": "Evidência insuficiente para concluir a comparabilidade."},
+    ],
+}
 
 
 class ReferentialRevisionService:
@@ -126,6 +140,36 @@ class ReferentialRevisionService:
         if not target["included"]:
             raise ValueError(f"Alvo {key} não está incluído na pesquisa")
         return target
+
+    def comparability_scale(self, db: Session, workspace_id: str, revision: str) -> dict:
+        """Resolve the qualitative scale from the immutable confirmed criteria."""
+        snapshot = self.get_revision(db, workspace_id, revision)
+        if snapshot is None:
+            raise ValueError("Revisão referencial não encontrada.")
+        criteria = self._criteria_payload(snapshot.criterios_json)
+        custom = criteria.get("escala_comparabilidade") if isinstance(criteria, dict) else None
+        if custom is None:
+            return DEFAULT_COMPARABILITY_SCALE
+        if not isinstance(custom, dict):
+            raise ValueError("Escala de comparabilidade inválida.")
+        name, rationale, categories = (custom.get(key) for key in ("nome", "justificativa", "categorias"))
+        if not all(isinstance(value, str) and value.strip() for value in (name, rationale)):
+            raise ValueError("Escala específica exige nome e justificativa.")
+        if not isinstance(categories, list) or not categories:
+            raise ValueError("Escala específica exige categorias.")
+        normalized = []
+        for category in categories:
+            if not isinstance(category, dict) or not all(
+                isinstance(category.get(key), str) and category[key].strip()
+                for key in ("rotulo", "significado")
+            ):
+                raise ValueError("Cada categoria exige rótulo e significado.")
+            normalized.append({key: category[key].strip() for key in ("rotulo", "significado")})
+        if len({row["rotulo"].casefold() for row in normalized}) != len(normalized):
+            raise ValueError("Os rótulos da escala devem ser distintos.")
+        definition = {"nome": name.strip(), "categorias": normalized}
+        identity = json.dumps(definition, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+        return {"referencia": "qualitativa-" + hashlib.sha256(identity.encode()).hexdigest(), **definition}
 
     def _next_sequence(self, db: Session, workspace_id: str) -> int:
         current = (

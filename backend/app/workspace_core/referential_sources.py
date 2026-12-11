@@ -188,13 +188,18 @@ class ReferentialSourceCases:
             )} for entry in sources],
         }
 
-    def read_source(self, db: Session, context: ExecutionContext, workspace_id: str,
-                    source_id: str, revision_id: str | None = None) -> dict[str, Any]:
+    def open_source(self, db: Session, context: ExecutionContext, workspace_id: str,
+                    source_id: str, revision_id: str | None = None) -> tuple[str | None, Path, dict]:
         self._authorize(context, workspace_id)
         revision, _ = self._service.revision_sources(db, workspace_id, revision_id)
         path, entry = self._service.source_file(
             db, workspace_id, source_id, referential_revision=revision,
         )
+        return revision, path, entry
+
+    def read_source(self, db: Session, context: ExecutionContext, workspace_id: str,
+                    source_id: str, revision_id: str | None = None) -> dict[str, Any]:
+        revision, path, entry = self.open_source(db, context, workspace_id, source_id, revision_id)
         source = {key: entry.get(key) for key in ("source_id", "name", "type", "sha256")}
         # Release the scoped read transaction before extraction/OCR.
         if db.in_transaction():

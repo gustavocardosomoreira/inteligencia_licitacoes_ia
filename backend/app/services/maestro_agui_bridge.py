@@ -10,6 +10,7 @@ from collections.abc import Sequence
 from ag_ui.core import RunAgentInput
 from ag_ui_antigravity import AntigravityAgent
 from google.antigravity import types
+from google.antigravity.tools.tool_runner import ToolWithSchema
 
 from app.llm.router_bridge import RouterLLMBridge
 from app.services.agent_runtime_binding import ScopedAgentRuntimeBinding
@@ -69,6 +70,19 @@ class MaestroAguiAgent(AntigravityAgent):
         if previous_conversation_id and previous_conversation_id != state.sdk_conversation_id:
             raise RuntimeError("AGY conversation binding changed")
         agent = super()._build_agent(bridge, input_data, state.sdk_conversation_id)
+        # AG-UI 0.2.1 wraps server tools in an event-emitting callable, losing
+        # the SDK's explicit schema wrapper. Restore that wrapper around the
+        # adapter's callable, preserving native dispatch and result events.
+        schemas = {
+            tool.__name__: tool.input_schema
+            for tool in self._static_tools if isinstance(tool, ToolWithSchema)
+        }
+        agent._config.tools = [
+            ToolWithSchema(tool, schemas[tool.__name__])
+            if getattr(tool, "__name__", None) in schemas
+            and not isinstance(tool, ToolWithSchema) else tool
+            for tool in agent._config.tools
+        ]
         agent._config.app_data_dir = self._app_data_dir
         agent._config.compaction_config = types.CompactionConfig(token_threshold=100000)
         agent._config.skills_paths = self._skills_paths

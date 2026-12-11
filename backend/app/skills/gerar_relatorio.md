@@ -10,7 +10,7 @@ Sua missão é emitir a Síntese Executiva, o Parecer Técnico Auditável e as B
 
 ## Premissas e Regras de Avaliação (Art. 23 da NLLC)
 1. **Origem e escopo**: Use a população canônica retornada pelo app para o alvo confirmado; contratos e atas são fontes, não preços automaticamente elegíveis.
-2. **Justificativa de Preços e Amostra**: Comparabilidade usa percentual 0–100; preços parciais (50–79%) permanecem visíveis, mas não integram automaticamente a estatística primária. Preserve exclusões, transformações e o aceite das bases convertidas.
+2. **Justificativa de Preços e Amostra**: Use a avaliação qualitativa vigente por alvo para distinguir uso principal, complementar e fora da amostra. Preserve fatos válidos mesmo quando incompletos ou incomparáveis. Conversões fundamentadas permanecem auditáveis com valor original, fórmula, operandos e valor convertido; não há aceite específico de conversão como pré-condição adicional para o cálculo.
 3. **Auditabilidade**: Cada constatação deve fazer referência clara ao órgão, número do contrato/ata e trecho ou especificação observada.
 
 ## Estrutura de Saída Exigida

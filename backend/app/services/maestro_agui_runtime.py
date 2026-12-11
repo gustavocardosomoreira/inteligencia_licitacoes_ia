@@ -14,17 +14,18 @@ from ag_ui.core import RunAgentInput
 from ag_ui_antigravity.session_manager import tool_signature
 from fastapi import HTTPException
 from google.antigravity import CapabilitiesConfig, types
-from google.antigravity.hooks import hooks
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from app.api.workspace_endpoints import _validated_chat_reference_ids, _workspace_turn_context
+from app.api.workspace_endpoints import (
+    PriceCollectionGoals, _candidate_reference_ids_from_message, _validated_chat_reference_ids,
+    _validated_price_collection_goals, _workspace_turn_context,
+)
 from app.core.config import settings
 from app.investigation import InvestigationCases
 from app.llm.router_bridge import RouterLLMBridge
 from app.services.agent_runtime_binding import ScopedAgentRuntimeBinding
 from app.services.maestro_agent import (
-    MaestroAgentService, ResearchCapability, SYNTHESIS_CONTINUATION_LIMIT,
-    _investigation_capability, default_agent_skills_path, default_agy_app_data_dir,
+    MaestroAgentService, default_agent_skills_path, default_agy_app_data_dir,
 )
 from app.services.maestro_agui_bridge import MaestroAguiAgent
 from app.services.maestro_agui_history import HistoryMismatch, completed_final_answer, project_completed_history
@@ -41,6 +42,7 @@ class SendContext(BaseModel):
     candidate_id: int | None = None
     autonomous_candidate_id: int | None = None
     investigation_id: str | None = None
+    price_collection_goals: PriceCollectionGoals = Field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -81,8 +83,12 @@ class ProductScope:
                 conv = self.conversation_cases.get(db, self.execution_context, self.workspace_id, self.conversation_id)
                 if ws is None or conv is None:
                     raise HTTPException(404, "Conversation not found")
-                ids = (*envelope.candidate_ids, *(i for i in (envelope.candidate_id, envelope.autonomous_candidate_id) if i is not None))
+                references = (*envelope.candidate_ids, *_candidate_reference_ids_from_message(message))
+                ids = (*references, *(i for i in (envelope.candidate_id, envelope.autonomous_candidate_id) if i is not None))
                 _validated_chat_reference_ids(self.context_service, db, self.workspace_id, ids)
+                price_collection_goals = _validated_price_collection_goals(
+                    db, self.workspace_id, envelope.price_collection_goals, message,
+                )
                 if envelope.investigation_id and InvestigationCases(self.policy).get(
                     db, self.execution_context, self.workspace_id, envelope.investigation_id,
                 ) is None:
@@ -91,34 +97,13 @@ class ProductScope:
                     ws, message, envelope.candidate_id, conv, f"{self.conversation_id}:{envelope.client_message_id}",
                     db=db, context_service=self.context_service, execution_context=self.execution_context,
                     autonomous_candidate_id=envelope.autonomous_candidate_id,
-                    investigation_id=envelope.investigation_id, referenced_candidate_ids=envelope.candidate_ids,
+                    investigation_id=envelope.investigation_id, referenced_candidate_ids=references,
                     authorization_policy=self.policy,
+                    price_collection_goals=price_collection_goals,
                 )
                 return context
         except AuthorizationDenied as exc:
             raise HTTPException(403, str(exc)) from exc
-
-
-class SynthesisRule:
-    """The existing price-research admission rule, driven by live domain metadata."""
-    def __init__(self, context, tools):
-        self.context = context
-        self.available = any(t.__name__ == "registrar_sintese_pesquisa_precos" for t in tools)
-
-    def pending(self):
-        return (self.available and bool(self.context.metadata.get("investigation_id"))
-                and _investigation_capability(self.context) is ResearchCapability.PRICE_RESEARCH
-                and not (self.context.metadata.get("investigation_synthesis_record") or {}).get("checkpoint_id"))
-
-    async def stop(self, args):
-        if (not args.error_message and args.stop_reason == types.StopReason.UNSPECIFIED
-                and self.pending() and args.continuation_count < SYNTHESIS_CONTINUATION_LIMIT):
-            return types.StopHookResult(decision=types.StopDecision.CONTINUE, reason=(
-                "The required price research synthesis has not been admitted. Complete the original request "
-                "and register the supported findings with registrar_sintese_pesquisa_precos "
-                "(achados=[] only if warranted). Preserve accepted decisions and completed work before answering."
-            ))
-        return types.StopHookResult()
 
 
 @dataclass
@@ -241,7 +226,6 @@ class MaestroAguiRuntime:
             tools = service._create_isolated_domain_tools(scope.sessions, context, scope.execution_context)
             if {t.name for t in input_data.tools or []} & {t.__name__ for t in tools}:
                 raise HTTPException(400, "Frontend tools cannot replace scoped domain tools")
-            rule = SynthesisRule(context, tools)
             deep = settings.DEEP_ANALYSIS_ENABLED
             children = [service.runtime._deep_analysis_subagent(tools,
                 trajectory_plan=plan,
@@ -251,7 +235,6 @@ class MaestroAguiRuntime:
                 system_instructions=service.build_system_prompt(context), tools=tools, subagents=children,
                 capabilities=CapabilitiesConfig(enable_subagents=deep, agent_behavior=types.AgentBehavior.INTERACTIVE,
                     enabled_tools=[types.BuiltinTools.ASK_QUESTION] + ([types.BuiltinTools.INVOKE_SUBAGENT] if deep else [])),
-                product_hooks=[hooks.stop(rule.stop)] if rule.available else [],
             )
             live = _LiveAdapter(agent, provider, scope.execution_context.principal, envelope,
                                 {m.id for m in user_messages}, tool_signature(input_data.tools or []))

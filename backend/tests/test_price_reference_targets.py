@@ -112,25 +112,15 @@ def observe(service, db, workspace, candidate, *, item="elevadores", unit="MÊS/
     )
 
 
-def assess(service, db, workspace, observation, *, target=None, score=95, relation="same_basis"):
-    fields = {} if target is None else {"reference_target_key": target}
-    return service.assess_comparability(
-        db, workspace.id, observation.id, referential_revision="rev-1", score=score,
-        rationale="Descrição, unidade e escopo confrontados com o alvo.", price_basis_relation=relation,
-        **fields,
-    )
-
-
-def test_populations_isolate_targets_before_latest_selection_and_source_deduplication(reference_case):
+def test_populations_isolate_targets_before_latest_selection_and_source_deduplication(reference_case, qualitative_assessment):
     db, workspace, candidate, _, service = reference_case
     elevators = observe(service, db, workspace, candidate)
     cleaning = observe(service, db, workspace, candidate, item="limpeza", unit="m²", value=12)
     legacy = observe(service, db, workspace, candidate, item="legacy", unit="UN", value=9999)
-    a = assess(service, db, workspace, elevators, target="rev-1:item:1")
-    assess(service, db, workspace, elevators, target="rev-1:item:2", score=20)
-    b = assess(service, db, workspace, cleaning, target="rev-1:item:2")
-    assess(service, db, workspace, cleaning, target="rev-1:item:1", score=20)
-    assess(service, db, workspace, legacy)
+    a = qualitative_assessment(service, db, workspace.id, elevators.id, "rev-1", "rev-1:item:1")
+    qualitative_assessment(service, db, workspace.id, elevators.id, "rev-1", "rev-1:item:2", use="fora")
+    b = qualitative_assessment(service, db, workspace.id, cleaning.id, "rev-1", "rev-1:item:2")
+    qualitative_assessment(service, db, workspace.id, cleaning.id, "rev-1", "rev-1:item:1", use="fora")
 
     for key, expected_id, value in [("rev-1:item:1", a.id, 3200.0), ("rev-1:item:2", b.id, 12.0)]:
         rows = service.list_assessments(db, workspace.id, referential_revision="rev-1", reference_target_key=key)
@@ -144,21 +134,20 @@ def test_populations_isolate_targets_before_latest_selection_and_source_deduplic
         assert projection["reference_target_key"] == key
         assert projection["primary_values"] == [value]
         assert projection["primary_values_by_basis"]["homologated"] == [value]
-        assert len(projection["observations"]) == 1
-        assert projection["observations"][0]["assessment"]["id"] == expected_id
-        assert projection["observations"][0]["assessment"]["reference_target_key"] == key
+        primary = [row for row in projection["observations"] if row["primary_sample"]]
+        assert [row["assessment"]["id"] for row in primary] == [expected_id]
+        assert {row["assessment"]["reference_target_key"] for row in projection["observations"]} == {key}
 
-    # No filter retains the historical latest-per-observation interpretation.
-    assert service.report_projection(db, workspace.id, referential_revision="rev-1")["primary_values"] == [9999.0]
+    assert legacy.id not in {row.observation_id for row in service.list_assessments(db, workspace.id)}
     assert "reference_target_key" not in service.observation_payload(elevators)
     assert service.observation_payload(elevators)["quantity"] is None
     assert service.observation_payload(elevators)["unit_price"] == 3200.0
 
 
-def test_transformation_inherits_assessment_target_without_changing_joint_elevator_price(reference_case):
+def test_transformation_inherits_assessment_target_without_changing_joint_elevator_price(reference_case, qualitative_assessment):
     db, workspace, candidate, _, service = reference_case
     observation = observe(service, db, workspace, candidate)
-    a = assess(service, db, workspace, observation, target="rev-1:item:1", relation="derived_from_global")
+    a = qualitative_assessment(service, db, workspace.id, observation.id, "rev-1", "rev-1:item:1", relation="derivada_global")
     transformation = service.create_price_basis_transformation(
         db, workspace.id, observation_id=observation.id, assessment_id=a.id,
         relation="derived_from_global", source_basis="30 meses do conjunto", target_basis="mês do conjunto de dois elevadores",
@@ -167,7 +156,7 @@ def test_transformation_inherits_assessment_target_without_changing_joint_elevat
             "evidence": {"quote": observation.evidence_quote, "verification_state": "verified"},
         }], rationale="Expor o preço mensal do mesmo conjunto.", provenance="fonte 5347",
     )
-    assess(service, db, workspace, observation, target="rev-1:item:2", score=20, relation="unclear")
+    qualitative_assessment(service, db, workspace.id, observation.id, "rev-1", "rev-1:item:2", use="fora", relation="incerta")
 
     payload = service.transformation_payload(transformation)
     assert payload["reference_target_key"] == "rev-1:item:1"
@@ -185,36 +174,6 @@ def test_transformation_inherits_assessment_target_without_changing_joint_elevat
     assert service.select_primary_sample(db, workspace.id, "rev-1", reference_target_key="rev-1:item:2") == []
     assert service.observation_payload(observation)["total_price"] == 96000.0
     assert service.observation_payload(observation)["unit_price"] == 3200.0
-
-
-def test_scoped_freeze_rejects_other_and_unscoped_assessments_and_remains_reproducible(reference_case):
-    db, workspace, candidate, _, service = reference_case
-    observation = observe(service, db, workspace, candidate)
-    a = assess(service, db, workspace, observation, target="rev-1:item:1")
-    b = assess(service, db, workspace, observation, target="rev-1:item:2", score=20)
-    legacy = assess(service, db, workspace, observation)
-
-    for foreign_id in (b.id, legacy.id):
-        with pytest.raises(ValueError, match="reference_target_key"):
-            service.freeze_sample(db, workspace.id, [a.id, foreign_id], referential_revision="rev-1", reference_target_key="rev-1:item:1")
-    report = service.freeze_sample(
-        db, workspace.id, [a.id], referential_revision="rev-1", reference_target_key="rev-1:item:1",
-    )
-    frozen = service.get_frozen_sample(db, workspace.id, report.id, reference_target_key="rev-1:item:1")
-    assert frozen["reference_target_key"] == "rev-1:item:1"
-    assert frozen["statistics_result"]["reference_target_key"] == "rev-1:item:1"
-    assert frozen["entries"][0]["assessment"]["reference_target_key"] == "rev-1:item:1"
-    assert frozen["projection"]["reference_target_key"] == "rev-1:item:1"
-    assert frozen["projection"]["collection"]["reference_target_key"] == "rev-1:item:1"
-    assert frozen["projection"]["primary_values_by_basis"]["homologated"] == [3200.0]
-    assert frozen["projection"]["research_quantity"] is None
-    assert frozen["projection"]["estimated_total"] is None
-
-    assess(service, db, workspace, observation, target="rev-1:item:1", score=20)
-    assert service.report_projection(db, workspace.id, referential_revision="rev-1", reference_target_key="rev-1:item:1")["primary_values"] == []
-    assert service.get_frozen_sample(db, workspace.id, report.id) == frozen
-    with pytest.raises(ValueError, match="reference_target_key"):
-        service.get_frozen_sample(db, workspace.id, report.id, reference_target_key="rev-1:item:2")
 
 
 @pytest.fixture()
@@ -236,20 +195,22 @@ def target_client(reference_case):
         yield client
 
 
-def test_http_propagates_target_through_assessment_projection_summary_and_frozen_sample(reference_case, target_client):
+def test_http_propagates_target_through_assessment_projection_and_summary(reference_case, target_client, qualitative_assessment):
     db, workspace, candidate, _, service = reference_case
     client = target_client
     observation = observe(service, db, workspace, candidate)
     cleaning = observe(service, db, workspace, candidate, item="limpeza", unit="m²", value=12)
     root = f"/api/workspace/{workspace.id}"
-    response = client.post(f"{root}/price-observations/{observation.id}/assessments", json={
-        "referential_revision": "rev-1", "reference_target_key": "rev-1:item:1", "score": 95,
-        "rationale": "Preço mensal do conjunto de dois elevadores.",
-    })
-    assert response.status_code == 200, response.text
-    assert response.json()["reference_target_key"] == "rev-1:item:1"
-    a_id = response.json()["id"]
-    assess(service, db, workspace, cleaning, target="rev-1:item:2")
+    first = qualitative_assessment(
+        service, db, workspace.id, observation.id, "rev-1", "rev-1:item:1",
+    )
+    qualitative_assessment(service, db, workspace.id, cleaning.id, "rev-1", "rev-1:item:2")
+    assessments = client.get(
+        f"{root}/price-observations/{observation.id}/assessments",
+        params={"referential_revision": "rev-1", "reference_target_key": "rev-1:item:1"},
+    )
+    assert assessments.status_code == 200
+    assert [item["id"] for item in assessments.json()["assessments"]] == [first.id]
     params = {"referential_revision": "rev-1", "reference_target_key": "rev-1:item:1"}
     summary = client.get(f"{root}/price-evidence/summary", params=params)
     assert summary.status_code == 200, summary.text
@@ -260,37 +221,12 @@ def test_http_propagates_target_through_assessment_projection_summary_and_frozen
     assert projection.json()["primary_values"] == [3200.0]
     assert projection.json()["primary_values_by_basis"]["homologated"] == [3200.0]
 
-    frozen = client.post(f"{root}/price-evidence/freeze", json={**params, "assessment_ids": [a_id]})
-    assert frozen.status_code == 200, frozen.text
-    assert frozen.json()["reference_target_key"] == "rev-1:item:1"
-    report_id = frozen.json()["report_id"]
-    replay = client.get(f"{root}/price-evidence/frozen/{report_id}", params={"reference_target_key": "rev-1:item:1"})
-    assert replay.status_code == 200, replay.text
-    assert replay.json() == frozen.json()
-    mismatch = client.get(f"{root}/price-evidence/frozen/{report_id}", params={"reference_target_key": "rev-1:item:2"})
-    assert mismatch.status_code in {404, 422}
 
 
-def test_new_assessment_requires_confirmed_target_while_legacy_unscoped_rows_remain_readable(reference_case, target_client):
+def test_current_projection_requires_target_and_ignores_free_policy_inputs(reference_case, target_client, qualitative_assessment):
     db, workspace, candidate, _, service = reference_case
     observation = observe(service, db, workspace, candidate)
-    root = f"/api/workspace/{workspace.id}"
-
-    missing = target_client.post(f"{root}/price-observations/{observation.id}/assessments", json={
-        "referential_revision": "rev-1", "score": 95,
-        "rationale": "Tentativa sem alvo confirmado.",
-    })
-    assert missing.status_code == 422
-
-    legacy = assess(service, db, workspace, observation)
-    rows = service.list_assessments(db, workspace.id, observation.id, referential_revision="rev-1")
-    assert any(row.id == legacy.id and row.reference_target_key is None for row in rows)
-
-
-def test_current_projection_requires_target_and_ignores_free_policy_inputs(reference_case, target_client):
-    db, workspace, candidate, _, service = reference_case
-    observation = observe(service, db, workspace, candidate)
-    assess(service, db, workspace, observation, target="rev-1:item:1")
+    qualitative_assessment(service, db, workspace.id, observation.id, "rev-1", "rev-1:item:1")
     root = f"/api/workspace/{workspace.id}/price-evidence"
 
     unscoped = target_client.get(f"{root}/report", params={
@@ -312,12 +248,11 @@ def test_current_projection_requires_target_and_ignores_free_policy_inputs(refer
     assert scoped.json()["collection"]["estimated_supplement_authorized"] is False
 
 
-def test_http_filters_assessment_and_transformation_lists_by_exact_target(reference_case, target_client):
+def test_http_filters_assessment_and_transformation_lists_by_exact_target(reference_case, target_client, qualitative_assessment):
     db, workspace, candidate, _, service = reference_case
     observation = observe(service, db, workspace, candidate)
-    a = assess(service, db, workspace, observation, target="rev-1:item:1", relation="derived_from_global")
-    assess(service, db, workspace, observation, target="rev-1:item:2", score=20)
-    assess(service, db, workspace, observation)
+    a = qualitative_assessment(service, db, workspace.id, observation.id, "rev-1", "rev-1:item:1", relation="derivada_global")
+    qualitative_assessment(service, db, workspace.id, observation.id, "rev-1", "rev-1:item:2", use="fora")
     transformation = service.create_price_basis_transformation(
         db, workspace.id, observation_id=observation.id, assessment_id=a.id,
         relation="derived_from_global", source_basis="30 meses do conjunto", target_basis="mês/conjunto",
@@ -345,18 +280,12 @@ def test_http_rejects_nonparticipating_or_foreign_targets_without_creating_asses
     db, workspace, candidate, _, service = reference_case
     observation = observe(service, db, workspace, candidate)
     root = f"/api/workspace/{workspace.id}"
-    response = target_client.post(f"{root}/price-observations/{observation.id}/assessments", json={
-        "referential_revision": "rev-1", "reference_target_key": key, "score": 95,
-        "rationale": "Não deve admitir o alvo inválido.",
-    })
-    assert response.status_code == 422, response.text
-    assert service.list_assessments(db, workspace.id, observation.id) == []
     for endpoint in [f"price-observations/{observation.id}/assessments", "price-basis-transformations", "price-evidence/report", "price-evidence/summary"]:
         response = target_client.get(f"{root}/{endpoint}", params={"referential_revision": "rev-1", "reference_target_key": key})
         assert response.status_code in {404, 422}, response.text
 
 
-def test_http_cannot_promote_unverified_evidence_by_assessing_a_valid_target(reference_case, target_client):
+def test_http_created_observation_remains_ineligible_with_qualitative_assessment(reference_case, target_client, qualitative_assessment):
     db, workspace, candidate, _, service = reference_case
     root = f"/api/workspace/{workspace.id}"
     observation = target_client.post(f"{root}/price-observations", json={
@@ -366,18 +295,15 @@ def test_http_cannot_promote_unverified_evidence_by_assessing_a_valid_target(ref
     })
     assert observation.status_code == 200, observation.text
     observation_id = observation.json()["id"]
-    assessment = target_client.post(f"{root}/price-observations/{observation_id}/assessments", json={
-        "referential_revision": "rev-1", "reference_target_key": "rev-1:item:1", "score": 100,
-        "rationale": "Afirmação do cliente não verifica a fonte.", "evidence_satisfied": True,
-        "eligible_for_statistics": True,
-    })
-    assert assessment.status_code == 200, assessment.text
-    assert assessment.json()["evidence_satisfied"] is False
-    assert assessment.json()["eligible_for_statistics"] is False
+    assessment = qualitative_assessment(
+        service, db, workspace.id, observation_id, "rev-1", "rev-1:item:1",
+    )
+    assert assessment.evidence_satisfied is False
+    assert assessment.eligible_for_statistics is False
     assert service.collection_status(db, workspace.id, "rev-1", reference_target_key="rev-1:item:1")["direct_observations"] == 0
 
 
-def test_estimated_fallback_and_basis_statistics_stay_inside_target_population(reference_case):
+def test_estimated_fallback_and_basis_statistics_stay_inside_target_population(reference_case, qualitative_assessment):
     db, workspace, candidate, _, service = reference_case
     for key, item, unit, homologated, estimated in [
         ("rev-1:item:1", "elevadores", "mês/conjunto", 3200, 3400),
@@ -385,9 +311,10 @@ def test_estimated_fallback_and_basis_statistics_stay_inside_target_population(r
     ]:
         for basis, value, source in [("homologated", homologated, "source-a"), ("estimated", estimated, "source-b")]:
             observation = observe(service, db, workspace, candidate, item=item, unit=unit, value=value, basis=basis, source=source)
-            assess(service, db, workspace, observation, target=key)
+            qualitative_assessment(service, db, workspace.id, observation.id, "rev-1", key)
         before = service.report_projection(db, workspace.id, referential_revision="rev-1", reference_target_key=key)
-        assert before["primary_values"] == [float(homologated)]
+        assert before["primary_values"] == []
+        assert before["primary_blockers"][0]["reason"] == "estimated_before_explicit_supplementation"
         after = service.report_projection(
             db,
             workspace.id,

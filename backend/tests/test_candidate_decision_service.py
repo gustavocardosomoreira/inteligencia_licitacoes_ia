@@ -265,49 +265,18 @@ def test_cohort_is_independent_from_eligibility_and_can_download_files(
         assert archive.read("1_first.pdf") == b"first"
 
 
-def test_report_freeze_preserves_exact_sample_reasons_and_revision(
-    db_session, workspace
-):
-    service = CandidateDecisionService()
-    report = service.freeze_report_sample(
-        db_session,
-        workspace.id,
-        candidate_ids=[2, 1],
-        exclusion_reasons={1: "user_excluded"},
-        referential_revision="rev-1",
-        created_by="user-7",
-    )
-    db_session.query(WorkspaceCandidate).filter_by(id=2).one().title = "Changed later"
-    db_session.commit()
-
-    loaded = service.get_frozen_report(db_session, report.id)
-    assert loaded["referential_revision"] == "rev-1"
-    assert loaded["candidate_ids"] == [2, 1]
-    assert loaded["entries"][0]["included"] is True
-    assert loaded["entries"][1]["included"] is False
-    assert loaded["entries"][1]["exclusion_reason"] == "user_excluded"
-    assert loaded["entries"][0]["candidate_snapshot"]["title"] == "Computador B"
-
-
-def test_referential_revision_marks_current_interpretation_stale_without_mutating_report(
+def test_referential_revision_marks_current_interpretation_stale(
     db_session, workspace
 ):
     service = CandidateDecisionService()
     service.record_semantic_triage(db_session, workspace.id, 1, "MATCH", "old", "rev-1")
     service.set_evidence_eligibility(db_session, workspace.id, 1, "eligible", "old", "rev-1")
-    report = service.freeze_report_sample(
-        db_session, workspace.id, [1], referential_revision="rev-1"
-    )
-
     service.advance_referential_revision(db_session, workspace.id, "rev-2")
     state = service.get_state(db_session, workspace.id, 1)
-    old_report = service.get_frozen_report(db_session, report.id)
 
     assert state.analysis_lifecycle == "stale"
     assert state.evidence_eligibility == "unknown"
     assert state.current_referential_revision == "rev-2"
-    assert old_report["referential_revision"] == "rev-1"
-    assert old_report["entries"][0]["candidate_snapshot"]["semantic_triage"] == "MATCH"
 
 
 def test_state_payload_and_eligible_set_are_separate_from_focus_and_cohort(

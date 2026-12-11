@@ -77,6 +77,22 @@ async function requestBrowserPage(workspaceId, options, signal) {
   return res.json();
 }
 
+async function requestContractFilterPage(workspaceId, { query, offset, limit, ids }, signal) {
+  const pages = await Promise.all(ids.map(targetCandidateId => requestBrowserPage(
+    workspaceId, { view: 'editais', query, offset: 0, limit: 1, targetCandidateId }, signal,
+  )));
+  const rows = pages.flatMap((page, index) => {
+    if (!page.target?.found) throw new Error('Contratação indisponível no acervo.');
+    if (page.target.hidden_by_filter) return [];
+    const row = page.rows?.find(item => String(item.candidate_id) === String(ids[index]));
+    if (!row) throw new Error('Contratação indisponível no acervo.');
+    return [row];
+  }).sort((a, b) => a.position - b.position);
+  const effectiveOffset = Math.min(offset, Math.max(0, Math.floor((rows.length - 1) / limit) * limit));
+  return { ...pages[0], rows: rows.slice(effectiveOffset, effectiveOffset + limit),
+    offset: effectiveOffset, total: rows.length };
+}
+
 function editalRowsAsCandidates(rows, currentCandidates = []) {
   const currentById = new Map(currentCandidates.map((candidate) => [String(candidate.id), candidate]));
   return (rows || []).map((row) => ({
@@ -241,6 +257,7 @@ export const useWorkspaceStore = create((set, get) => ({
   browserPageSize: 50,
   browserTotals: { editais: 0, atas: 0, filtered: 0 },
   browserRevealLens: null,
+  browserContractFilter: null,
   browserScrollTarget: null,
   browserScrollPositions: { editais: 0, atas: 0 },
   browserNavigationRequestId: 0,
@@ -316,6 +333,9 @@ export const useWorkspaceStore = create((set, get) => ({
   reportTargetsWorkspaceId: null,
   reportTargetsError: null,
   isFetchingReportTargets: false,
+  issuedReportHistory: [],
+  issuedReportHistoryError: null,
+  isFetchingIssuedReportHistory: false,
   reportSessionId: 0,
 
   invalidateReportPreview: () => set({
@@ -328,6 +348,8 @@ export const useWorkspaceStore = create((set, get) => ({
     reportExportError: null, isFetchingReportPreview: false,
     reportTargetsRequest: null, reportTargets: [], reportTargetsWorkspaceId: null,
     reportTargetsError: null, isFetchingReportTargets: false,
+    issuedReportHistory: [], issuedReportHistoryError: null,
+    isFetchingIssuedReportHistory: false,
   })),
   setReportModalOpen: (open) => {
     get().clearReportState();
@@ -445,6 +467,7 @@ export const useWorkspaceStore = create((set, get) => ({
       browserOffset: 0,
       browserTotals: { editais: 0, atas: 0, filtered: 0 },
       browserRevealLens: null,
+      browserContractFilter: null,
       browserScrollTarget: null,
       browserScrollPositions: { editais: 0, atas: 0 },
       pendingNavigation: null,
@@ -651,6 +674,7 @@ export const useWorkspaceStore = create((set, get) => ({
         browserQuery: '',
         browserOffset: 0,
         browserRevealLens: null,
+        browserContractFilter: null,
         pendingNavigation: null,
         hydrationLifecycle: null,
         candidateDecisionStates: {},
@@ -705,6 +729,7 @@ export const useWorkspaceStore = create((set, get) => ({
         browserQuery: '',
         browserOffset: 0,
         browserRevealLens: null,
+        browserContractFilter: null,
         pendingNavigation: null,
         hydrationLifecycle: null,
         candidateDecisionStates: {},
@@ -768,21 +793,40 @@ export const useWorkspaceStore = create((set, get) => ({
       : (state.browserRevealLens ? '' : state.browserQuery);
     const offset = options.offset !== undefined ? options.offset : state.browserOffset;
     const limit = options.limit || state.browserPageSize || 50;
+    const contractFilter = options.contractFilter !== undefined
+      ? options.contractFilter : (view === 'editais' ? state.browserContractFilter : null);
     if (options.loading !== false) set({ isLoadingBrowser: true });
     try {
-      const data = await requestBrowserPage(workspaceId, {
-        view,
-        query,
-        offset,
-        limit,
-        targetCandidateId: options.targetCandidateId,
-        targetAtaPncpId: options.targetAtaPncpId,
-      }, options.signal);
+      const data = contractFilter?.length
+        ? await requestContractFilterPage(workspaceId, { query, offset, limit, ids: contractFilter }, options.signal)
+        : await requestBrowserPage(workspaceId, {
+          view,
+          query,
+          offset,
+          limit,
+          targetCandidateId: options.targetCandidateId,
+          targetAtaPncpId: options.targetAtaPncpId,
+        }, options.signal);
       if (options.apply === false) return data;
-      if (pageRequestId !== browserPageRequestSequence) return data;
-      if (options.isCurrentRequest && !options.isCurrentRequest()) return data;
+      if (pageRequestId !== browserPageRequestSequence) return options.presentation ? null : data;
+      if (options.isCurrentRequest && !options.isCurrentRequest()) {
+        if (options.presentation) set({ isLoadingBrowser: false });
+        return options.presentation ? null : data;
+      }
       set((current) => ({
         browserView: view,
+        ...(options.presentation ? {
+          browserQuery: query,
+          browserContractFilter: contractFilter,
+          browserRevealLens: null,
+          browserScrollTarget: null,
+          expandedCandidateId: null,
+          detailRequestId: current.detailRequestId + 1,
+          isPreviewOpen: false,
+          selectedCandidateDetail: null,
+          isFetchingDetail: false,
+          isFetchingFiles: false,
+        } : {}),
         browserRows: Array.isArray(data.rows) ? data.rows : [],
         browserOffset: Number(data.offset) || 0,
         candidatePageOffset: view === 'editais' ? (Number(data.offset) || 0) : current.candidatePageOffset,
@@ -798,9 +842,11 @@ export const useWorkspaceStore = create((set, get) => ({
       }));
       return data;
     } catch (err) {
-      if (err?.name === 'AbortError') return null;
       if (options.apply !== false && pageRequestId !== browserPageRequestSequence) return null;
-      if (options.isCurrentRequest && !options.isCurrentRequest()) return null;
+      if (err?.name === 'AbortError' || (options.isCurrentRequest && !options.isCurrentRequest())) {
+        if (options.presentation) set({ isLoadingBrowser: false });
+        return null;
+      }
       if (options.apply !== false) {
         set({ isLoadingBrowser: false, error: err.message });
       }
@@ -838,11 +884,20 @@ export const useWorkspaceStore = create((set, get) => ({
   searchBrowser: async (query) => {
     get().cancelBrowserNavigation();
     const normalized = String(query || '');
-    set({ browserQuery: normalized, browserRevealLens: null, browserOffset: 0 });
+    set({ browserQuery: normalized, browserRevealLens: null, browserContractFilter: null, browserOffset: 0 });
     return get().loadBrowserPage(get().currentWorkspace?.id, {
       view: get().browserView,
       query: normalized,
       offset: 0,
+    });
+  },
+
+  presentBrowserFilter: async (workspaceId, { query, ids, isCurrentRequest }) => {
+    if (!isCurrentRequest()) return null;
+    get().cancelBrowserNavigation();
+    return get().loadBrowserPage(workspaceId, {
+      view: 'editais', query, offset: 0, contractFilter: ids.length ? ids : null,
+      presentation: true, isCurrentRequest, suppressError: true,
     });
   },
 
@@ -870,7 +925,7 @@ export const useWorkspaceStore = create((set, get) => ({
     const workspaceId = get().currentWorkspace?.id;
     if (!workspaceId) return null;
     get().cancelBrowserNavigation();
-    set({ browserView: view, browserRevealLens: null, browserOffset: 0, isLoadingBrowser: true });
+    set({ browserView: view, browserRevealLens: null, browserContractFilter: null, browserOffset: 0, isLoadingBrowser: true });
     return get().loadBrowserPage(workspaceId, {
       view,
       query: get().browserQuery,
@@ -971,6 +1026,7 @@ export const useWorkspaceStore = create((set, get) => ({
           filtered: Number(destination.total) || 0,
         },
         browserRevealLens: revealLens,
+        browserContractFilter: null,
         candidates: editalRowsAsCandidates(destination.rows, current.candidates),
         expandedCandidateId: null,
         browserScrollTarget: candidateId,
@@ -1009,9 +1065,9 @@ export const useWorkspaceStore = create((set, get) => ({
       : get().navigateToParent(candidateId);
   },
 
-  revealCandidate: async (candidateId, { expandItems = true } = {}) => {
+  revealCandidate: async (candidateId, { expandItems = true, isCurrentRequest = () => true } = {}) => {
     const workspaceId = get().currentWorkspace?.id;
-    if (!workspaceId || candidateId === null || candidateId === undefined) return false;
+    if (!workspaceId || !isCurrentRequest() || candidateId === null || candidateId === undefined) return false;
     browserPageRequestSequence += 1;
     if (browserNavigationController) browserNavigationController.abort();
     const controller = new AbortController();
@@ -1027,7 +1083,7 @@ export const useWorkspaceStore = create((set, get) => ({
         offset: 0,
         targetCandidateId: candidateId,
       }, controller.signal);
-      if (get().browserNavigationRequestId !== requestId || controller.signal.aborted) return false;
+      if (get().browserNavigationRequestId !== requestId || controller.signal.aborted || !isCurrentRequest()) return false;
       let revealLens = null;
       if (page.target?.hidden_by_filter) {
         page = await requestBrowserPage(workspaceId, {
@@ -1039,8 +1095,8 @@ export const useWorkspaceStore = create((set, get) => ({
         }, controller.signal);
         revealLens = { query, candidateId };
       }
-      if (page.target && page.target.found === false) return false;
-      if (get().browserNavigationRequestId !== requestId || controller.signal.aborted) return false;
+      if (page.target?.found === false || !page.rows?.some(row => String(row.candidate_id) === String(candidateId))) return false;
+      if (get().browserNavigationRequestId !== requestId || controller.signal.aborted || !isCurrentRequest()) return false;
       browserPageRequestSequence += 1;
       set((current) => ({
         browserView: 'editais',
@@ -1053,9 +1109,11 @@ export const useWorkspaceStore = create((set, get) => ({
           filtered: Number(page.total) || 0,
         },
         browserRevealLens: revealLens,
+        browserContractFilter: null,
         candidates: editalRowsAsCandidates(page.rows, current.candidates),
         expandedCandidateId: expandItems ? candidateId : null,
         browserScrollTarget: candidateId,
+        isLoadingBrowser: false,
       }));
       browserNavigationController = null;
       return true;
@@ -1665,13 +1723,65 @@ export const useWorkspaceStore = create((set, get) => ({
     }
   },
 
-  fetchReportPreview: async (candidateIds = null, metricaReferencia = 'mediana', observacoesUsuario = '', referenceTargetKey = null) => {
+  fetchIssuedReportHistory: async () => {
+    const ws = get().currentWorkspace;
+    if (!ws) return null;
+    const sessionId = get().reportSessionId;
+    const isCurrent = () => get().currentWorkspace?.id === ws.id
+      && get().reportSessionId === sessionId;
+    set({ issuedReportHistoryError: null, isFetchingIssuedReportHistory: true });
+    try {
+      const res = await fetch(`${API_BASE}/workspace/${ws.id}/relatorio/pdfs-emitidos`);
+      if (!res.ok) {
+        const error = await res.json().catch(() => ({}));
+        throw new Error(error.detail || `Erro ao carregar histórico de PDFs: ${res.status}`);
+      }
+      const data = await res.json();
+      if (!Array.isArray(data)) {
+        throw new Error('O histórico de PDFs emitidos retornou um formato inválido.');
+      }
+      if (!isCurrent()) return null;
+      set({ issuedReportHistory: data, isFetchingIssuedReportHistory: false });
+      return data;
+    } catch (err) {
+      if (isCurrent()) {
+        set({ issuedReportHistoryError: err.message, isFetchingIssuedReportHistory: false });
+      }
+      return null;
+    }
+  },
+
+  downloadIssuedReport: async (reportId, filename = 'Relatorio_Pesquisa_Mercado.pdf') => {
+    const ws = get().currentWorkspace;
+    if (!ws || !reportId) return false;
+    const downloadFilename = filename || 'Relatorio_Pesquisa_Mercado.pdf';
+    const workspaceName = ws.nome || ws.descricao_necessidade || ws.id;
+    try {
+      const res = await fetch(
+        `${API_BASE}/workspace/${ws.id}/relatorio/pdfs-emitidos/${encodeURIComponent(reportId)}/download`
+      );
+      if (!res.ok) {
+        const error = await res.json().catch(() => ({}));
+        throw new Error(error.detail || `Erro ao baixar PDF emitido: ${res.status}`);
+      }
+      const blob = await res.blob();
+      triggerBlobDownload(blob, downloadFilename);
+      return true;
+    } catch (err) {
+      const origin = get().currentWorkspace?.id !== ws.id ? ` (workspace “${workspaceName}”)` : '';
+      publishStatusNotice('error', `Falha ao baixar “${downloadFilename}”${origin}: ${err.message}`);
+      return false;
+    }
+  },
+
+  fetchReportPreview: async (metricaReferencia = 'mediana', observacoesUsuario = '', referenceTargetKey = null, reportObservationIds = null) => {
     const ws = get().currentWorkspace;
     if (!ws) return null;
     const body = {
-      candidate_ids: candidateIds, metrica_referencia: metricaReferencia,
+      metrica_referencia: metricaReferencia,
       observacoes_usuario: observacoesUsuario,
       ...(referenceTargetKey ? { reference_target_key: referenceTargetKey } : {}),
+      ...(reportObservationIds !== null ? { report_observation_ids: reportObservationIds } : {}),
     };
     const request = { workspaceId: ws.id, sessionId: get().reportSessionId, body };
     const isCurrent = () => get().reportPreviewRequest === request
@@ -1704,7 +1814,7 @@ export const useWorkspaceStore = create((set, get) => ({
     }
   },
 
-  exportReport: async (candidateIds = null, metricaReferencia = 'mediana', observacoesUsuario = '', format = 'excel', referenceTargetKey = null) => {
+  exportReport: async (metricaReferencia = 'mediana', observacoesUsuario = '', format = 'excel', referenceTargetKey = null, reportObservationIds = null) => {
     const ws = get().currentWorkspace;
     if (!ws) return false;
     const sessionId = get().reportSessionId;
@@ -1718,11 +1828,11 @@ export const useWorkspaceStore = create((set, get) => ({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          candidate_ids: candidateIds,
           metrica_referencia: metricaReferencia,
           observacoes_usuario: observacoesUsuario,
           format: format,
-          ...(referenceTargetKey ? { reference_target_key: referenceTargetKey } : {})
+          ...(referenceTargetKey ? { reference_target_key: referenceTargetKey } : {}),
+          ...(reportObservationIds !== null ? { report_observation_ids: reportObservationIds } : {}),
         })
       });
 
@@ -1746,6 +1856,9 @@ export const useWorkspaceStore = create((set, get) => ({
       a.click();
       a.remove();
       window.URL.revokeObjectURL(url);
+      if (format === 'pdf') {
+        await get().fetchIssuedReportHistory();
+      }
       return true;
     } catch (err) {
       if (isCurrent()) set({ reportExportError: `Falha ao exportar relatório: ${err.message}` });

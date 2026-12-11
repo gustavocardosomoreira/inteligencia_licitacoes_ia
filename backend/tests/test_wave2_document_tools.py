@@ -46,23 +46,56 @@ def document_tools(tmp_path, monkeypatch):
     sessions = sessionmaker(bind=engine)
     monkeypatch.setattr("app.db.session.SessionLocal", sessions)
     session = sessions()
-    pncp_id = f"wave2-document-{uuid.uuid4().hex}"
+    pncp_id = f"00394411000109-1-{uuid.uuid4().int % 999999 + 1:06d}/2026"
+    from app.procurement import HydrationResult, ResourceKind, ResourceRef, ResourceResult, ResourceState
+    from app.procurement.acquisition import get_procurement_acquisition
+
+    real_acquisition = get_procurement_acquisition()
+
+    class Acquisition:
+        def __getattr__(self, name):
+            return getattr(real_acquisition, name)
+
+        def hydrate(self, db, ncp, resources, **kwargs):
+            results = {}
+            for resource in resources:
+                ref = resource if isinstance(resource, ResourceRef) else ResourceRef(resource)
+                if ref.kind == ResourceKind.CONTRATACAO_FILES:
+                    data = [{"sequencialDocumento": 1, "titulo": "ata.pdf"},
+                            {"sequencialDocumento": 2, "titulo": "anexos.zip"}]
+                elif ref.kind == ResourceKind.METADATA:
+                    data = {"numeroControlePNCP": ncp}
+                else:
+                    data = []
+                results[ref.key] = ResourceResult(
+                    ref=ref, state=ResourceState.FRESH if data else ResourceState.EMPTY, data=data,
+                )
+            return HydrationResult(numero_controle_pncp=ncp, resources=results)
+
+    acquisition = Acquisition()
+    for module in ("app.candidate_dossier.cases", "app.procurement.files", "app.procurement.acquisition"):
+        monkeypatch.setattr(f"{module}.get_procurement_acquisition", lambda: acquisition)
     workspace = Workspace(id="wave2-docs", descricao_necessidade="Papel A4", criterios_json="{}")
     candidate = WorkspaceCandidate(
         workspace_id=workspace.id,
         numero_controle_pncp=pncp_id,
         title="Ata de papel A4",
-        arquivos_json='[{"id": 1, "titulo": "ata.pdf"}]',
+        arquivos_json='[{"id": 1, "titulo": "ata.pdf"}, {"id": 2, "titulo": "anexos.zip"}]',
     )
     pdf_path = tmp_path / "ata.pdf"
     _write_pdf(
         pdf_path,
         "Ata de registro de precos. Item 1: Papel A4, 10 resmas, R$ 20,00 por resma, total R$ 200,00.",
     )
+    import zipfile
+    archive_path = tmp_path / "anexos.zip"
+    with zipfile.ZipFile(archive_path, "w") as archive:
+        archive.write(pdf_path, "precos.pdf")
     session.add_all([workspace, candidate, CacheArquivo(
         numero_controle_pncp=pncp_id, id_documento=1,
         nome_arquivo="ata.pdf", caminho_disco=str(pdf_path),
-    )])
+    ), CacheArquivo(numero_controle_pncp=pncp_id, id_documento=2,
+                    nome_arquivo="anexos.zip", caminho_disco=str(archive_path))])
     session.commit()
     ReferentialRevisionService(CandidateDecisionService()).confirm_revision(
         session, workspace.id, "rev-wave2", actor="test",
@@ -71,11 +104,12 @@ def document_tools(tmp_path, monkeypatch):
     def unexpected_inference(**kwargs):
         raise AssertionError("Document access and admission must not call another LLM")
     monkeypatch.setattr(litellm, "completion", unexpected_inference)
+    store = DocumentSourceStore(tmp_path)
     tools = {tool.__name__: tool for tool in create_domain_tools(
         session, workspace.id, router_llm=router,
-        referential_revision="rev-wave2", document_source_store=DocumentSourceStore(tmp_path),
+        referential_revision="rev-wave2", document_source_store=store,
     )}
-    yield tools, candidate.id, pdf_path
+    yield tools, candidate.id, pdf_path, store
     session.close()
     engine.dispose()
     # The public reader persists extracted text beneath its application storage.
@@ -125,62 +159,76 @@ def test_real_pdf_extractor_reports_small_page_limit_without_ocr(tmp_path):
 
 
 
+def _document(tools, candidate_id, name="ata.pdf", parent=None):
+    listing = tools["documentos_listar"](
+        {"tipo": "contratacao", "contratacao": f"@candidate-{candidate_id}"},
+        None, parent, {"limite": 50, "continuacao": None},
+    )
+    assert listing["estado"] in {"sucesso", "parcial"}, listing
+    return next(row["referencia"] for row in listing["dados"]["documentos"] if row["nome"] == name)
+
+
 def test_automatic_reader_returns_source_for_a_long_edital(document_tools):
-    tools, candidate_id, pdf_path = document_tools
+    tools, candidate_id, pdf_path, _ = document_tools
     _write_pdf_pages(
         pdf_path,
         ["Ata de registro de precos."]
         + ["Condicoes de fornecimento: entrega em trinta dias corridos."] * 20,
     )
 
-    result = tools["ler_documento"](
-        candidate_id=candidate_id, arquivo="compra__1", pergunta="Qual o prazo de entrega?",
-    )
+    document = _document(tools, candidate_id)
+    result = tools["documento_ler"](document, {"tipo": "inicio"})
 
-    assert result["status"] == "sucesso"
-    assert result["paginas_processadas"] == 21
-    assert "entrega em trinta dias corridos" in result["texto"]
+    assert result["estado"] == "sucesso", result
+    assert result["dados"]["trechos"][-1]["pagina"] == 21
+    assert any("entrega em trinta dias corridos" in row["texto"] for row in result["dados"]["trechos"])
 
 
 def test_late_price_can_be_located_and_admitted_without_an_inner_inference(document_tools):
-    tools, candidate_id, pdf_path = document_tools
+    tools, candidate_id, pdf_path, store = document_tools
     preamble = "1.2. A licitação será em lotes conforme o Termo de Referência.\n"
     quote = "LICENÇA MICROSOFT WINDOWS 11 PRO: 6 Unid. a R$ 1.249,00; total R$ 7.494,00."
     _write_pdf_pages(pdf_path, [preamble * 47] * 4 + ["TERMO DE REFERÊNCIA\nLOTE 01\n" + quote])
-    read = tools["ler_documento"](candidate_id=candidate_id, arquivo="compra__1")
-    selected = tools["ler_documento"](source_ref=read["source_ref"], busca_literal="WINDOWS 11")
-    assert quote in selected["texto"]
-    result = tools["registrar_observacao_preco"](selected["source_ref"], {
-        "item_key": "windows", "observation_level": "item",
-        "description": "LICENÇA MICROSOFT WINDOWS 11 PRO", "unit": "Unid.",
-        "quantity": 6, "unit_price": 1249, "total_price": 7494,
-        "price_basis": "estimated",
-        "passage_ids": [part["passage_id"] for part in selected["trechos_selecionados"]],
+    read = tools["documento_ler"](_document(tools, candidate_id), {"tipo": "inicio"})
+    assert read["estado"] in {"sucesso", "parcial"}, read
+    selected = tools["documento_ler"](read["dados"]["documento_lido"], {"tipo": "busca_literal", "texto": "WINDOWS 11"})
+    assert selected["estado"] == "sucesso", selected
+    assert any(quote in part["texto"] for part in selected["dados"]["trechos"])
+    result = tools["precos_observacao_salvar"](observacao={
+        "documento": selected["dados"]["documento_lido"],
+        "trechos": [part["referencia"] for part in selected["dados"]["trechos"]],
+        "item_fonte": "windows", "nivel": "item",
+        "descricao": "LICENÇA MICROSOFT WINDOWS 11 PRO", "unidade": "Unid.",
+        "quantidade": 6, "preco_unitario": 1249, "preco_total": 7494,
+        "base_preco": "estimado_publicado", "data_preco": "2026-10-01",
     })
-    assert result["status"] == "recorded"
-    assert result["observation"]["evidence_page"] == 5
-    assert result["observation"]["unit_price"] == 1249
-    assert "LOTE 01" in result["observation"]["evidence_quote"]
-    assert result["observation"]["evidence_pdf_path"] != str(pdf_path)
-    assert Path(result["observation"]["evidence_pdf_path"]).read_bytes() == pdf_path.read_bytes()
+    assert result["estado"] == "sucesso", result
+    observation = result["dados"]["observacao"]
+    assert observation["preco_unitario"] == 1249
+    proof = store.resolve(observation["documento"], workspace_id="wave2-docs", passage_ids=observation["trechos"])
+    assert proof["evidence_page"] == 5
+    assert "LOTE 01" in proof["evidence_quote"]
+    assert proof["pdf_path"] != str(pdf_path)
+    assert Path(proof["pdf_path"]).read_bytes() == pdf_path.read_bytes()
 
 
-def test_archive_member_remains_usable_without_a_fabricated_page(document_tools):
-    import zipfile
-
-    tools, candidate_id, pdf_path = document_tools
-    content = pdf_path.read_bytes()
-    with zipfile.ZipFile(pdf_path, "w") as archive:
-        archive.writestr("precos.pdf", content)
-    read = tools["ler_documento"](candidate_id=candidate_id, arquivo="compra__1")
-    assert read["status"] == "sucesso"
-    assert read["trechos_selecionados"][0]["arquivo_membro"] == "precos.pdf"
-    result = tools["registrar_observacao_preco"](read["source_ref"], {
-        "item_key": "papel", "observation_level": "item", "description": "Papel A4",
-        "unit": "resma", "quantity": 10, "unit_price": 20, "total_price": 200,
-        "price_basis": "homologated",
-        "passage_ids": [part["passage_id"] for part in read["trechos_selecionados"]],
+def test_archive_member_remains_usable_with_its_own_page(document_tools):
+    tools, candidate_id, _, store = document_tools
+    archive = _document(tools, candidate_id, "anexos.zip")
+    member = _document(tools, candidate_id, "precos.pdf", parent=archive)
+    read = tools["documento_ler"](member, {"tipo": "inicio"})
+    assert read["estado"] == "sucesso", read
+    assert read["dados"]["documento"]["membro_de"] == archive
+    result = tools["precos_observacao_salvar"](observacao={
+        "documento": read["dados"]["documento_lido"],
+        "trechos": [part["referencia"] for part in read["dados"]["trechos"]],
+        "item_fonte": "papel", "nivel": "item", "descricao": "Papel A4",
+        "unidade": "resma", "quantidade": 10, "preco_unitario": 20, "preco_total": 200,
+        "base_preco": "homologado", "data_preco": "2026-10-01",
     })
-    assert result["status"] == "recorded"
-    assert result["observation"]["evidence_page"] is None
-    assert result["observation"]["unit_price"] == 20
+    assert result["estado"] == "sucesso", result
+    observation = result["dados"]["observacao"]
+    assert observation["preco_unitario"] == 20
+    proof = store.resolve(observation["documento"], workspace_id="wave2-docs", passage_ids=observation["trechos"])
+    assert proof["source_document_name"] == "precos.pdf"
+    assert proof["evidence_page"] == 1

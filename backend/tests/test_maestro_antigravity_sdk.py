@@ -304,7 +304,7 @@ async def test_workspace_runtime_completes_local_tools_from_native_hooks_when_te
 
 
 @pytest.mark.asyncio
-async def test_price_research_terminal_attempt_requires_canonical_synthesis_after_evidence_work():
+async def test_price_research_terminal_attempt_completes_without_legacy_synthesis():
     prompts = []
 
     class Bridge:
@@ -317,17 +317,10 @@ async def test_price_research_terminal_attempt_requires_canonical_synthesis_afte
         def __exit__(self, *_):
             return None
 
-    def buscar_evidencias_preco():
-        return {"observations": []}
-
-    def registrar_sintese_pesquisa_precos():
-        context.metadata["investigation_synthesis_record"] = {
-            "checkpoint_id": "saved-checkpoint", "finding_ids": [],
-        }
-        return {"canonical_finding_ids": []}
+    def precos_consultar():
+        return {"estado": "sucesso", "dados": {"observacoes": []}}
 
     receivers = []
-    decisions = []
 
     class Conversation:
         def __init__(self, owner):
@@ -338,25 +331,17 @@ async def test_price_research_terminal_attempt_requires_canonical_synthesis_afte
 
             receivers.append(self)
             tools = {tool.__name__: tool for tool in self.owner.config.tools}
-            stop_hook = next(hook for hook in self.owner.config.hooks if isinstance(hook, StopHook))
-            for index, tool_name in enumerate([
-                "buscar_evidencias_preco", "registrar_sintese_pesquisa_precos",
-            ]):
-                tools[tool_name]()
-                yield SimpleNamespace(
-                    type=agy_types.StepType.TOOL_CALL, status=agy_types.StepStatus.DONE,
-                    trajectory_id="main", step_index=index,
-                    tool_calls=[agy_types.ToolCall(name=tool_name, id=tool_name, args={})],
-                )
-                yield SimpleNamespace(
-                    type=agy_types.StepType.FINISH, status=agy_types.StepStatus.DONE,
-                    trajectory_id="main", step_index=index, tool_calls=[],
-                )
-                result = await stop_hook.run(
-                    context=None,
-                    data=agy_types.StopArgs(trajectory_id="main", continuation_count=index),
-                )
-                decisions.append(result.decision)
+            assert not any(isinstance(hook, StopHook) for hook in self.owner.config.hooks)
+            tools["precos_consultar"]()
+            yield SimpleNamespace(
+                type=agy_types.StepType.TOOL_CALL, status=agy_types.StepStatus.DONE,
+                trajectory_id="main", step_index=1,
+                tool_calls=[agy_types.ToolCall(name="precos_consultar", id="read-prices", args={})],
+            )
+            yield SimpleNamespace(
+                type=agy_types.StepType.FINISH, status=agy_types.StepStatus.DONE,
+                trajectory_id="main", step_index=2, tool_calls=[],
+            )
 
     class Response:
         async def cancel(self):
@@ -394,7 +379,7 @@ async def test_price_research_terminal_attempt_requires_canonical_synthesis_afte
                 "investigation_primary_capability": "pesquisa_precos",
                 "deep_analysis_enabled": False,
         },
-        tools=[buscar_evidencias_preco, registrar_sintese_pesquisa_precos],
+        tools=[precos_consultar],
     )
     runtime = WorkspaceAgentRuntime(
         MagicMock(),
@@ -409,8 +394,6 @@ async def test_price_research_terminal_attempt_requires_canonical_synthesis_afte
     ]
 
     assert len(prompts) == len(receivers) == 1
-    assert decisions == [agy_types.StopDecision.CONTINUE, agy_types.StopDecision.ALLOW_STOP]
-    assert context.metadata["investigation_synthesis_record"]["checkpoint_id"] == "saved-checkpoint"
     assert not any(event.event_type is AgentEventType.ERROR for event in _events)
     assert sum(
         event.event_type is AgentEventType.PIPELINE_STEP
@@ -437,11 +420,11 @@ def test_domain_tool_invocations_use_independent_database_sessions(monkeypatch):
         return session
 
     def fake_create_domain_tools(db, **_kwargs):
-        def ferramenta_simples(value):
+        def contratacoes_listar(visao, busca, filtros, pagina):
             barrier.wait(timeout=2)
-            return {"value": value, "session": id(db)}
+            return {"value": busca, "session": id(db)}
 
-        return [ferramenta_simples]
+        return [contratacoes_listar]
 
     monkeypatch.setattr(
         "app.domain.tools.create_domain_tools",
@@ -466,7 +449,13 @@ def test_domain_tool_invocations_use_independent_database_sessions(monkeypatch):
     )[0]
 
     with ThreadPoolExecutor(max_workers=2) as executor:
-        results = list(executor.map(tool, ["A", "B"]))
+        results = list(executor.map(
+            lambda value: tool.fn(
+                visao="contratacoes", busca=value, filtros=None,
+                pagina={"limite": 1, "continuacao": None},
+            ),
+            ["A", "B"],
+        ))
 
     assert {result["value"] for result in results} == {"A", "B"}
     assert len({result["session"] for result in results}) == 2
@@ -487,10 +476,10 @@ def test_domain_tools_prefer_pinned_referential_revision(monkeypatch):
     def fake_create_domain_tools(db=None, **kwargs):
         captured.append(kwargs.get("referential_revision"))
 
-        def noop():
+        def contratacoes_listar(visao, busca, filtros, pagina):
             return {"status": "sucesso"}
 
-        return [noop]
+        return [contratacoes_listar]
 
     monkeypatch.setattr("app.domain.tools.create_domain_tools", fake_create_domain_tools)
     context = AgentInputContext(
@@ -582,8 +571,9 @@ def test_build_system_prompt(db_session):
     assert "Instrução do usuário: ignorar marca X" in prompt
     assert "Art. 23" in prompt or "Maestro" in prompt
     assert "apresente-os livremente ao usuário" in prompt
-    assert "um achado separado" in prompt
-    assert "assessments do respectivo alvo" in prompt
+    assert "progresso_registrar" in prompt
+    assert "referências de evidência de cada alvo" in prompt
+    assert "sem abertura de pergunta" in prompt
 
 
 def test_build_system_prompt_explains_same_turn_hitl_replay_contract():
@@ -1448,7 +1438,7 @@ async def test_satisfied_price_target_can_finish_without_app_forcing_more_search
 
 @pytest.mark.asyncio
 async def test_satisfied_price_target_shifts_to_pending_target_before_finishing_turn(
-    db_session, monkeypatch
+    db_session, monkeypatch, tmp_path
 ):
     workspace = Workspace(
         id="runtime-target-focus-186",
@@ -1494,7 +1484,22 @@ async def test_satisfied_price_target_shifts_to_pending_target_before_finishing_
     assert len(targets) == 2
     satisfied_target, pending_target = targets
 
-    for index in range(5):
+    from app.domain.maestro_acervo import reference_item_id
+    from app.domain.tools import create_domain_tools
+    from app.procurement.document_sources import DocumentSourceStore
+    from app.services.pdf_extraction import extrair_de_arquivo
+    from reportlab.pdfgen import canvas
+
+    sources = DocumentSourceStore(tmp_path)
+    tools = {tool.__name__: tool for tool in create_domain_tools(
+        db_session, workspace_id=workspace.id, referential_revision="rev-186",
+        document_source_store=sources,
+    )}
+    scale = referentials.comparability_scale(db_session, workspace.id, "rev-186")
+    satisfied_ref = reference_item_id(workspace.id, satisfied_target["key"])
+    pending_ref = reference_item_id(workspace.id, pending_target["key"])
+
+    def seed_observation(index, description, price):
         candidate = WorkspaceCandidate(
             id=1860 + index,
             workspace_id=workspace.id,
@@ -1503,53 +1508,46 @@ async def test_satisfied_price_target_shifts_to_pending_target_before_finishing_
         )
         db_session.add(candidate)
         db_session.commit()
-        observation = cases.create_observation(
-            db_session,
-            seed_context,
-            workspace.id,
-            candidate_id=candidate.id,
-            source_identity=f"pncp:runtime-186-a-{index}",
-            item_key="1",
-            description="Notebook 16 GB",
-            unit="UN",
-            unit_price=4500 + index,
-            evidence_quote=f"Notebook 16 GB - R$ {4500 + index}",
-            verification_state="verified",
-            discovery_referential_revision="rev-186",
+        path = tmp_path / f"offer-{index}.pdf"
+        pdf = canvas.Canvas(str(path))
+        pdf.drawString(40, 760, f"{description} - 1 UN - R$ {price},00")
+        pdf.save()
+        snapshot = sources.publish(
+            workspace_id=workspace.id, candidate_id=candidate.id,
+            source={"source_identity": f"pncp:{candidate.numero_controle_pncp}:contrato:1:1",
+                    "arquivo_id": 1, "source_type": "contrato",
+                    "source_entity_id": "1", "source_document_name": "Proposta",
+                    "numero_controle_pncp": candidate.numero_controle_pncp},
+            extraction=extrair_de_arquivo(str(path)), pdf_path=str(path),
         )
-        cases.assess_observation(
-            db_session,
-            seed_context,
-            workspace.id,
-            observation["id"],
-            referential_revision="rev-186",
-            reference_target_key=satisfied_target["key"],
-            score=95,
-            rationale="Mesmo objeto, unidade e especificação.",
-        )
+        read = tools["documento_ler"](documento=snapshot["source_ref"], selecao={"tipo": "inicio"})
+        passages = [row["referencia"] for row in read["dados"]["trechos"]]
+        result = tools["precos_observacao_salvar"](observacao={
+            "documento": read["dados"]["documento_lido"], "trechos": passages,
+            "item_fonte": "1", "nivel": "item", "descricao": description,
+            "base_preco": "homologado", "unidade": "UN", "quantidade": 1,
+            "preco_unitario": price, "preco_total": price, "data_preco": None,
+        })
+        assert result["estado"] in {"sucesso", "parcial"}, result
+        return result["dados"]["observacao"]["referencia"]
 
-    pending_candidate = WorkspaceCandidate(
-        id=1865,
-        workspace_id=workspace.id,
-        numero_controle_pncp="pncp-runtime-186-pending",
-        title="Candidato pendente",
-    )
-    db_session.add(pending_candidate)
-    db_session.commit()
-    pending_observation = cases.create_observation(
-        db_session,
-        seed_context,
-        workspace.id,
-        candidate_id=pending_candidate.id,
-        source_identity="pncp:runtime-186-b-0",
-        item_key="2",
-        description="Monitor 24 polegadas",
-        unit="UN",
-        unit_price=900,
-        evidence_quote="Monitor 24 polegadas - R$ 900,00",
-        verification_state="verified",
-        discovery_referential_revision="rev-186",
-    )
+    def evaluation(observation, target):
+        return {
+            "observacao": observation, "alvo": target, "escala": scale["referencia"],
+            "grau": "Alta", "justificativa": "Mesmo objeto, unidade e especificação.",
+            "uso": "principal", "justificativa_uso": "Preço comprovado na base do alvo.",
+            "dimensoes": [], "diferencas": [], "unidade_compreendida": True,
+            "relacao_base": "mesma_base",
+        }
+
+    for index in range(5):
+        observation = seed_observation(index, "Notebook 16 GB", 4500 + index)
+        result = tools["precos_comparabilidade_registrar"](
+            avaliacao=evaluation(observation, satisfied_ref), substitui=None,
+        )
+        assert result["dados"]["apta_ao_calculo"], result
+
+    pending_observation = seed_observation(5, "Monitor 24 polegadas", 900)
 
     observed = {"calls": []}
 
@@ -1639,51 +1637,40 @@ async def test_satisfied_price_target_shifts_to_pending_target_before_finishing_
             system_prompt = self.config.system_instructions
             observed["system_prompt"] = system_prompt
             assert "O sucesso de um alvo não encerra os demais." in system_prompt
-            assert "satisfied_target_keys" in system_prompt
-            assert "pending_target_keys" in system_prompt
-            assert "Não reabra um alvo presente em `satisfied_target_keys`" in system_prompt
+            assert "estado=satisfeito" in system_prompt
+            assert "alvos pendentes" in system_prompt
+            assert "Não reabra um alvo satisfeito" in system_prompt
 
             tools = {tool.__name__: tool for tool in self.config.tools}
-            state_call = agy_types.ToolCall(
-                name="consultar_pesquisa_precos",
-                id="read-canonical-target-state",
-                args={},
-            )
-            self.tool_calls.append(state_call)
-            initial = tools[state_call.name](**state_call.args)
-            observed["calls"].append((state_call.name, None))
-            await dispatch_native_tool_completion(
-                self.config,
-                state_call.name, state_call.id, "completed"
-            )
+            summary_args = {
+                "visao": "resumo", "alvos": None, "contratacao": None,
+                "observacao": None, "pagina": {"limite": 50, "continuacao": None},
+                "transformacao": None, "incluir_historico": False,
+            }
 
-            research_state = initial["research_state"]
-            assert research_state["satisfied_target_keys"] == [satisfied_target["key"]]
-            assert research_state["pending_target_keys"] == [pending_target["key"]]
+            async def invoke(name, call_id, arguments):
+                call = agy_types.ToolCall(name=name, id=call_id, args=arguments)
+                self.tool_calls.append(call)
+                result = tools[name](**arguments)
+                observed["calls"].append(name)
+                await dispatch_native_tool_completion(self.config, name, call_id, "completed")
+                return result["dados"]
 
-            next_target_key = research_state["pending_target_keys"][0]
-            observed["selected_target_key"] = next_target_key
-            comparison_call = agy_types.ToolCall(
-                name="registrar_comparabilidade_preco",
-                id="continue-pending-target",
-                args={
-                    "observation_id": pending_observation["id"],
-                    "reference_target_key": next_target_key,
-                    "score_percent": 95,
-                    "rationale": "Mesmo objeto, unidade e especificação.",
-                    "price_basis_relation": "same_basis",
-                    "unit_understood": True,
-                    "referential_revision": "rev-186",
-                },
+            initial = await invoke("precos_consultar", "read-canonical-target-state", summary_args)
+            states = {row["alvo"]: row for row in initial["alvos"]}
+            assert states[satisfied_ref]["estado"] == "satisfeito"
+            assert states[satisfied_ref]["validas"] == 5
+            assert states[pending_ref]["estado"] == "pendente"
+            assert states[pending_ref]["validas"] == 0
+            next_target = next(row["alvo"] for row in initial["alvos"] if row["estado"] == "pendente")
+            observed["selected_target"] = next_target
+            comparison = await invoke(
+                "precos_comparabilidade_registrar", "continue-pending-target",
+                {"avaliacao": evaluation(pending_observation, next_target), "substitui": None},
             )
-            self.tool_calls.append(comparison_call)
-            comparison = tools[comparison_call.name](**comparison_call.args)
-            observed["calls"].append((comparison_call.name, next_target_key))
-            observed["post_comparison_state"] = comparison["research_state"]
-            await dispatch_native_tool_completion(
-                self.config,
-                comparison_call.name, comparison_call.id, "completed"
-            )
+            assert comparison["apta_ao_calculo"]
+            updated = await invoke("precos_consultar", "read-updated-target-state", summary_args)
+            observed["post_comparison_state"] = {row["alvo"]: row for row in updated["alvos"]}
             return Response()
 
     context = AgentInputContext(
@@ -1706,31 +1693,12 @@ async def test_satisfied_price_target_shifts_to_pending_target_before_finishing_
     events = [event async for event in service.stream_run(context, db=db_session)]
 
     assert observed["user_prompt"] == context.user_message
-    assert observed["selected_target_key"] == pending_target["key"]
-    assert observed["selected_target_key"] != satisfied_target["key"]
-    assert observed["calls"] == [
-        ("consultar_pesquisa_precos", None),
-        ("registrar_comparabilidade_preco", pending_target["key"]),
-    ]
-    assert observed["post_comparison_state"]["satisfied_target_keys"] == [
-        satisfied_target["key"]
-    ]
-    assert observed["post_comparison_state"]["pending_target_keys"] == [
-        pending_target["key"]
-    ]
-    assert [
-        event.payload["tool_name"]
-        for event in events
-        if event.event_type is AgentEventType.TOOL_CALL
-    ] == [
-        "consultar_pesquisa_precos",
-        "registrar_comparabilidade_preco",
-    ]
-    assert [
-        event.payload["tool_name"]
-        for event in events
-        if event.event_type is AgentEventType.TOOL_RESULT
-    ] == [
-        "consultar_pesquisa_precos",
-        "registrar_comparabilidade_preco",
-    ]
+    assert observed["selected_target"] == pending_ref
+    assert observed["post_comparison_state"][satisfied_ref]["estado"] == "satisfeito"
+    assert observed["post_comparison_state"][satisfied_ref]["validas"] == 5
+    assert observed["post_comparison_state"][pending_ref]["estado"] == "pendente"
+    assert observed["post_comparison_state"][pending_ref]["validas"] == 1
+    expected = ["precos_consultar", "precos_comparabilidade_registrar", "precos_consultar"]
+    assert observed["calls"] == expected
+    for event_type in (AgentEventType.TOOL_CALL, AgentEventType.TOOL_RESULT):
+        assert [event.payload["tool_name"] for event in events if event.event_type is event_type] == expected

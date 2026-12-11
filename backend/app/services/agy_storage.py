@@ -38,6 +38,11 @@ def default_sdk_storage_path(workspace_id: str) -> str:
     return str((_configured_sdk_storage_root() / workspace_id).resolve())
 
 
+def default_issued_report_storage_dir(workspace_id: str) -> str:
+    """Return the stable directory for emitted report bytes in one workspace."""
+    return str((Path(default_sdk_storage_path(workspace_id)) / "_issued_reports").resolve())
+
+
 def default_agy_app_data_dir() -> str:
     """Return a writable persistent home for the AGY local harness."""
     return str((_configured_sdk_storage_root() / "_app_data").resolve())

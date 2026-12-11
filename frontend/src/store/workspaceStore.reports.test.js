@@ -31,9 +31,9 @@ describe('report HTTP actions', () => {
       const body = JSON.parse(options.body);
       return response({ reference_target_key: body.reference_target_key });
     }));
-    await useWorkspaceStore.getState().fetchReportPreview([1], 'mediana', '', 'rev:item:1');
-    const exporting = useWorkspaceStore.getState().exportReport([1], 'mediana', '', 'json', 'rev:item:1');
-    await useWorkspaceStore.getState().fetchReportPreview([1], 'mediana', '', 'rev:item:2');
+    await useWorkspaceStore.getState().fetchReportPreview('mediana', '', 'rev:item:1');
+    const exporting = useWorkspaceStore.getState().exportReport('mediana', '', 'json', 'rev:item:1');
+    await useWorkspaceStore.getState().fetchReportPreview('mediana', '', 'rev:item:2');
     pendingExport.resolve({ ok: true, blob: async () => new Blob(['old sample']) });
     expect(await exporting).toBe(false);
     expect(window.URL.createObjectURL).not.toHaveBeenCalled();
@@ -44,13 +44,13 @@ describe('report HTTP actions', () => {
       ? { ok: true, blob: async () => new Blob(['report']) }
       : response({ reference_target_key: JSON.parse(options.body).reference_target_key }));
     vi.stubGlobal('fetch', fetch);
-    await useWorkspaceStore.getState().fetchReportPreview([1], 'media', 'notas', 'rev:item:1');
+    await useWorkspaceStore.getState().fetchReportPreview('media', 'notas', 'rev:item:1');
     expect(JSON.parse(fetch.mock.calls[0][1].body)).toEqual({
-      candidate_ids: [1], metrica_referencia: 'media', observacoes_usuario: 'notas',
+      metrica_referencia: 'media', observacoes_usuario: 'notas',
       reference_target_key: 'rev:item:1',
     });
-    await useWorkspaceStore.getState().fetchReportPreview([2], 'mediana', '', 'rev:item:1');
-    expect(await useWorkspaceStore.getState().exportReport([2], 'mediana', '', 'pdf', 'rev:item:1')).toBe(true);
+    await useWorkspaceStore.getState().fetchReportPreview('mediana', '', 'rev:item:1');
+    expect(await useWorkspaceStore.getState().exportReport('mediana', '', 'pdf', 'rev:item:1')).toBe(true);
     expect(JSON.parse(fetch.mock.calls[1][1].body)).toMatchObject({ reference_target_key: 'rev:item:1' });
     expect(JSON.parse(fetch.mock.calls[1][1].body)).not.toHaveProperty('research_quantity');
     expect(JSON.parse(fetch.mock.calls[2][1].body)).toMatchObject({ reference_target_key: 'rev:item:1', format: 'pdf' });
@@ -61,8 +61,8 @@ describe('report HTTP actions', () => {
     const old = deferred();
     vi.stubGlobal('fetch', vi.fn().mockReturnValueOnce(old.promise)
       .mockResolvedValueOnce(response({ reference_target_key: 'rev:item:2', estatisticas: { mediana: 12 } })));
-    const previous = useWorkspaceStore.getState().fetchReportPreview([1], 'mediana', '', 'rev:item:1');
-    await useWorkspaceStore.getState().fetchReportPreview([1], 'mediana', '', 'rev:item:2');
+    const previous = useWorkspaceStore.getState().fetchReportPreview('mediana', '', 'rev:item:1');
+    await useWorkspaceStore.getState().fetchReportPreview('mediana', '', 'rev:item:2');
     old.resolve(fail ? { ok: false, json: async () => ({ detail: 'erro antigo' }) }
       : response({ reference_target_key: 'rev:item:1', estatisticas: { mediana: 3200 } }));
     expect(await previous).toBeNull();
@@ -76,10 +76,10 @@ describe('report HTTP actions', () => {
     const old = deferred();
     vi.stubGlobal('fetch', vi.fn().mockReturnValueOnce(old.promise)
       .mockResolvedValueOnce(response({ reference_target_key: 'rev:item:1', estatisticas: { mediana: 6400 } })));
-    const previous = useWorkspaceStore.getState().fetchReportPreview([1], 'mediana', '', 'rev:item:1');
+    const previous = useWorkspaceStore.getState().fetchReportPreview('mediana', '', 'rev:item:1');
     useWorkspaceStore.getState().setReportModalOpen(false);
     useWorkspaceStore.getState().setReportModalOpen(true);
-    await useWorkspaceStore.getState().fetchReportPreview([1], 'mediana', '', 'rev:item:1');
+    await useWorkspaceStore.getState().fetchReportPreview('mediana', '', 'rev:item:1');
     old.resolve(response({ reference_target_key: 'rev:item:1', estatisticas: { mediana: 3200 } }));
     await previous;
     expect(useWorkspaceStore.getState().reportPreviewData.estatisticas.mediana).toBe(6400);
@@ -88,8 +88,8 @@ describe('report HTTP actions', () => {
   it('clears a successful preview and exposes server errors when the next request fails', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(response({ reference_target_key: 'rev:item:1' }))
       .mockResolvedValueOnce({ ok: false, json: async () => ({ detail: 'Referencial alterado' }) }));
-    await useWorkspaceStore.getState().fetchReportPreview([1], 'mediana', '', 'rev:item:1');
-    await useWorkspaceStore.getState().fetchReportPreview([1], 'mediana', '', 'rev:item:2');
+    await useWorkspaceStore.getState().fetchReportPreview('mediana', '', 'rev:item:1');
+    await useWorkspaceStore.getState().fetchReportPreview('mediana', '', 'rev:item:2');
     expect(useWorkspaceStore.getState()).toMatchObject({
       reportPreviewData: null, reportPreviewError: 'Referencial alterado', isFetchingReportPreview: false,
     });
@@ -112,10 +112,35 @@ describe('report HTTP actions', () => {
   it('rejects a preview for a different target and exposes export failures', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(response({ reference_target_key: 'rev:item:1' }))
       .mockResolvedValueOnce({ ok: false, json: async () => ({ detail: 'Exportação indisponível' }) }));
-    expect(await useWorkspaceStore.getState().fetchReportPreview([1], 'mediana', '', 'rev:item:2')).toBeNull();
+    expect(await useWorkspaceStore.getState().fetchReportPreview('mediana', '', 'rev:item:2')).toBeNull();
     expect(useWorkspaceStore.getState().reportPreviewData).toBeNull();
     expect(useWorkspaceStore.getState().reportPreviewError).toMatch(/não corresponde ao alvo/);
-    expect(await useWorkspaceStore.getState().exportReport([1], 'mediana', '', 'json', 'rev:item:2')).toBe(false);
+    expect(await useWorkspaceStore.getState().exportReport('mediana', '', 'json', 'rev:item:2')).toBe(false);
     expect(useWorkspaceStore.getState().reportExportError).toMatch(/Exportação indisponível/);
+  });
+
+  it('keeps download errors separate from history loading errors and successful downloads', async () => {
+    const notice = vi.fn();
+    window.addEventListener('app:status-notice', notice);
+    try {
+      useWorkspaceStore.setState({ currentWorkspace: { id: 'workspace-1', nome: 'Pesquisa A' } });
+      vi.stubGlobal('fetch', vi.fn()
+        .mockResolvedValueOnce({ ok: false, json: async () => ({ detail: 'Lista indisponível' }) })
+        .mockResolvedValueOnce({ ok: false, json: async () => ({ detail: 'PDF indisponível' }) })
+        .mockResolvedValueOnce({ ok: true, blob: async () => new Blob(['PDF original']) }));
+      expect(await useWorkspaceStore.getState().fetchIssuedReportHistory()).toBeNull();
+      expect(notice).not.toHaveBeenCalled();
+      expect(await useWorkspaceStore.getState().downloadIssuedReport('r1', 'Pesquisa.pdf')).toBe(false);
+      expect(notice).toHaveBeenCalledTimes(1);
+      expect(notice.mock.calls[0][0].detail).toMatchObject({
+        tone: 'error', message: 'Falha ao baixar “Pesquisa.pdf”: PDF indisponível',
+      });
+      expect(useWorkspaceStore.getState().issuedReportHistoryError).toBe('Lista indisponível');
+      expect(await useWorkspaceStore.getState().downloadIssuedReport('r1', 'Pesquisa.pdf')).toBe(true);
+      expect(window.URL.createObjectURL).toHaveBeenCalledTimes(1);
+      expect(notice).toHaveBeenCalledTimes(1);
+    } finally {
+      window.removeEventListener('app:status-notice', notice);
+    }
   });
 });

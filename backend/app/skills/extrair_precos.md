@@ -25,6 +25,6 @@ Você é um auditor especializado em orçamentos de licitações. Sua tarefa é 
 
 Não faça inferências ou contas se os dados estiverem ausentes. Retorne estritamente o que está escrito.
 
-Para evidência durável, interprete `ler_documento` e chame `registrar_observacao_preco`
-com source_ref e passage_ids comprovados. Campo desconhecido fica null; uma
-pendência permite nova leitura sem descartar outros preços já registrados.
+Para evidência durável, interprete `documento_ler` e chame `precos_observacao_salvar`
+com a referência do documento e os trechos comprovados. Campo desconhecido fica
+null; uma pendência permite nova leitura sem descartar outros preços já registrados.
