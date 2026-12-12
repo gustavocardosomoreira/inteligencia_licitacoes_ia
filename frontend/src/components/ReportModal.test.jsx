@@ -102,6 +102,7 @@ describe('ReportModal confirmed research targets', () => {
 
   it('uses the registered sample by default and preserves manual observation exclusions', async () => {
     const registered = ['obs-1', 'obs-2', 'obs-3'];
+    const selectable = [...registered, 'complementary'];
     respondPreview = async body => {
       const selected = body.report_observation_ids ?? registered;
       return jsonResponse({
@@ -109,11 +110,12 @@ describe('ReportModal confirmed research targets', () => {
         price_evidence: {
           qualitative: true,
           registered_primary_observation_ids: registered,
+          report_selectable_observation_ids: selectable,
           preview_eligible: selected,
           primary_blockers: [],
-          observations: [...registered, 'complementary'].map(id => ({
+          observations: [...selectable, 'outside'].map(id => ({
             id, description: id, primary_sample: selected.includes(id),
-            primary_exclusion_reason: registered.includes(id)
+            primary_exclusion_reason: selectable.includes(id)
               ? (selected.includes(id) ? null : 'excluded_from_report_sample') : 'outside_primary_sample',
           })),
         },
@@ -123,7 +125,9 @@ describe('ReportModal confirmed research targets', () => {
     const first = await view.findByRole('checkbox', { name: 'obs-1' });
     expect(first.checked).toBe(true);
     expect(requests[0].body).not.toHaveProperty('report_observation_ids');
-    expect(view.getByRole('checkbox', { name: 'complementary' }).disabled).toBe(true);
+    expect(view.getByRole('checkbox', { name: 'complementary' }).disabled).toBe(false);
+    expect(view.getByRole('checkbox', { name: 'complementary' }).checked).toBe(false);
+    expect(view.getByRole('checkbox', { name: 'outside' }).disabled).toBe(true);
     fireEvent.click(view.getByRole('checkbox', { name: 'obs-3' }));
     await waitFor(() => expect(requests.at(-1).body.report_observation_ids).toEqual(['obs-1', 'obs-2']));
     await waitFor(() => expect(view.getByRole('checkbox', { name: 'obs-3' }).checked).toBe(false));
@@ -131,11 +135,17 @@ describe('ReportModal confirmed research targets', () => {
       candidates: useWorkspaceStore.getState().candidates.map(candidate => ({ ...candidate })),
     }));
     expect(view.getByRole('checkbox', { name: 'obs-3' }).checked).toBe(false);
+    fireEvent.click(view.getByRole('checkbox', { name: 'complementary' }));
+    await waitFor(() => expect(requests.at(-1).body.report_observation_ids).toEqual(['obs-1', 'obs-2', 'complementary']));
     fireEvent.click(view.getByRole('button', { name: /Baixar Excel/ }));
     await waitFor(() => expect(requests.at(-1).url).toMatch(/relatorio\/export$/));
-    expect(requests.at(-1).body.report_observation_ids).toEqual(['obs-1', 'obs-2']);
+    expect(requests.at(-1).body.report_observation_ids).toEqual(['obs-1', 'obs-2', 'complementary']);
+    fireEvent.click(view.getByRole('button', { name: /PDF$/ }));
+    await waitFor(() => expect(requests.at(-1).body.format).toBe('pdf'));
+    expect(requests.at(-1).body.report_observation_ids).toEqual(['obs-1', 'obs-2', 'complementary']);
     fireEvent.click(view.getByRole('button', { name: 'Restaurar seleção registrada' }));
     await waitFor(() => expect(view.getByRole('checkbox', { name: 'obs-3' }).checked).toBe(true));
+    expect(view.getByRole('checkbox', { name: 'complementary' }).checked).toBe(false);
     expect(requests.at(-1).body).not.toHaveProperty('report_observation_ids');
   });
 
