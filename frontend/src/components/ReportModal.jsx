@@ -137,6 +137,7 @@ export function ReportModal() {
   const qualitative = evidence?.qualitative;
   const registeredIds = evidence?.registered_primary_observation_ids
     ?? evidence?.intended_primary_observation_ids ?? [];
+  const selectableIds = evidence?.report_selectable_observation_ids ?? registeredIds;
   const checkedIds = selectedIds ?? registeredIds;
   const toggleObservation = id => {
     setManualSelection(previous => {
@@ -337,9 +338,9 @@ export function ReportModal() {
           {qualitative && (
             <section aria-label="Seleção registrada" className="space-y-2">
               <h3 className="text-sm font-bold text-slate-700 uppercase">Seleção registrada por alvo</h3>
-              <p className="text-xs text-slate-600">Marque as observações principais para compor a amostra deste relatório. As avaliações registradas pelo Maestro permanecem intactas.</p>
+              <p className="text-xs text-slate-600">As observações principais vêm marcadas. Você também pode selecionar as complementares para compor a amostra deste relatório. As avaliações registradas pelo Maestro permanecem intactas.</p>
               <div className="flex flex-wrap gap-3 text-xs">
-                <button type="button" className="font-semibold text-teal-700" onClick={() => setManualSelection(previous => ({ ...previous, [selectedTargetKey]: checkedIds.length ? [] : registeredIds }))}>
+                <button type="button" className="font-semibold text-teal-700" onClick={() => setManualSelection(previous => ({ ...previous, [selectedTargetKey]: checkedIds.length ? [] : selectableIds }))}>
                   {checkedIds.length ? 'Desmarcar todas' : 'Marcar todas'}
                 </button>
                 <button type="button" className="font-semibold text-teal-700" onClick={() => setManualSelection(previous => ({ ...previous, [selectedTargetKey]: null }))}>
@@ -367,7 +368,7 @@ export function ReportModal() {
                   <div key={row.id} className="border rounded-lg p-3 text-xs">
                     <label className="flex items-center gap-2 font-semibold">
                       <input type="checkbox" className="accent-teal-600" checked={checkedIds.includes(row.id)}
-                        disabled={!registeredIds.includes(row.id)}
+                        disabled={!selectableIds.includes(row.id)}
                         onChange={() => toggleObservation(row.id)} />
                       {row.description}
                     </label>

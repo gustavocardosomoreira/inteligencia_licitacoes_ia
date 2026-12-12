@@ -354,7 +354,9 @@ class ReportService:
         )
 
         if report_observation_ids is not None:
-            selection_note = "A amostra deste relatório foi selecionada manualmente entre as observações principais registradas; as avaliações do Maestro permanecem vigentes."
+            selection_note = "A amostra deste relatório foi selecionada manualmente entre as observações principais e complementares registradas; as avaliações do Maestro permanecem vigentes."
+            if price_projection.get("manual_complementary_observation_ids"):
+                selection_note += " Observações complementares foram incluídas no cálculo por seleção do usuário."
             factual["parecer_tecnico_auditavel"] += " " + selection_note
             factual["boas_praticas_alertas"].append(selection_note)
 
@@ -597,6 +599,9 @@ class ReportService:
                 row=row, column=11,
                 value=(item.get("qualitative_comparability") or {}).get("grau"),
             ).alignment = align_center
+            sample_use = "incluído" if item.get("primary_sample") else "fora da amostra primária"
+            if (item.get("qualitative_comparability") or {}).get("uso") == "complementar":
+                sample_use = "complementar incluído" if item.get("primary_sample") else "complementar não selecionado"
             group_key = item.get("methodological_group")
             ws2.cell(
                 row=row,
@@ -615,13 +620,13 @@ class ReportService:
                 ws2.cell(
                     row=row,
                     column=14,
-                    value=("incluído" if item.get("primary_sample") else "fora da amostra primária"),
+                    value=sample_use,
                 ).alignment = align_center
             else:
                 ws2.cell(
                     row=row,
                     column=14,
-                    value=("incluído" if item.get("primary_sample") else "fora da amostra primária"),
+                    value=sample_use,
                 ).alignment = align_center
             ws2.cell(row=row, column=15, value=item.get("data_publicacao")).alignment = align_center
             ws2.cell(
@@ -941,7 +946,11 @@ class ReportService:
                             else "N/I"
                         )
                     )
-                    score_fmt = (item.get("qualitative_comparability") or {}).get("grau", "N/I")
+                    qualitative = item.get("qualitative_comparability") or {}
+                    score_fmt = qualitative.get("grau", "N/I")
+                    sample_label = "Incluída" if item.get("primary_sample") else "Fora"
+                    if qualitative.get("uso") == "complementar":
+                        sample_label += " (compl.)"
                     formula_reason = " — ".join(
                         part
                         for part in (
@@ -966,7 +975,7 @@ class ReportService:
                         Paragraph(collected_fmt, table_cell_style),
                         Paragraph(str(item.get("unidade_comparavel") or "N/I"), table_cell_style),
                         Paragraph(comparable_fmt, table_cell_style),
-                        Paragraph(escape(str(score_fmt)) + "<br/>" + ("Incluída" if item.get("primary_sample") else "Fora"), table_cell_style),
+                        Paragraph(escape(str(score_fmt)) + "<br/>" + sample_label, table_cell_style),
                         Paragraph(formula_reason, table_cell_style),
                     ])
 
@@ -996,7 +1005,11 @@ class ReportService:
                 comparable = item.get("preco_comparavel")
                 collected_fmt = f"R$ {collected:,.2f}" if collected is not None else "N/I"
                 comparable_fmt = f"R$ {comparable:,.2f}" if comparable is not None else "N/I"
-                score_fmt = (item.get("qualitative_comparability") or {}).get("grau", "N/I")
+                qualitative = item.get("qualitative_comparability") or {}
+                score_fmt = qualitative.get("grau", "N/I")
+                sample_label = "Incluída" if item.get("primary_sample") else "Fora"
+                if qualitative.get("uso") == "complementar":
+                    sample_label += " (compl.)"
                 contract_text = "\n".join(
                     part
                     for part in (
@@ -1013,7 +1026,7 @@ class ReportService:
                     Paragraph(collected_fmt, table_cell_style),
                     Paragraph(str(item.get("unidade_comparavel") or "N/I"), table_cell_style),
                     Paragraph(comparable_fmt, table_cell_style),
-                    Paragraph(escape(str(score_fmt)) + "<br/>" + ("Incluída" if item.get("primary_sample") else "Fora"), table_cell_style),
+                    Paragraph(escape(str(score_fmt)) + "<br/>" + sample_label, table_cell_style),
                 ])
             t_comp = Table(comp_rows, colWidths=[85, 40, 110, 60, 70, 65, 75, 55])
             t_comp.setStyle(TableStyle([

@@ -51,10 +51,12 @@
 - O relatório Art. 23 mantém a geração determinística da main, com metodologia
   qualitativa por alvo e histórico dos bytes originais dos PDFs emitidos.
 - A prévia e as exportações permitem marcar e desmarcar observações principais
-  por alvo. A seleção manual é exclusiva do relatório, recalcula a estatística e
-  não altera as avaliações do Maestro. Observações complementares e fora da
-  amostra permanecem visíveis; sua promoção exige nova avaliação. Os critérios
-  objetivos de elegibilidade e fontes distintas continuam aplicáveis.
+  e complementares por alvo. Apenas as principais vêm marcadas por padrão.
+  A seleção manual é exclusiva do relatório, recalcula a estatística e não
+  altera as avaliações do Maestro nem sua amostra de pesquisa. Observações
+  fora da amostra permanecem visíveis para auditoria, sem possibilidade de
+  seleção. Os critérios objetivos de elegibilidade e fontes distintas continuam
+  aplicáveis, inclusive às complementares selecionadas.
 - A obrigação de registrar síntese terminal da pesquisa e os mecanismos de
   retenção da resposta vinculados a ela foram retirados.
 

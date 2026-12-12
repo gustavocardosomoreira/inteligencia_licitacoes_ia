@@ -332,10 +332,16 @@ def test_live_report_uses_recorded_qualitative_selection_independent_of_ui_filte
                     title="Outro candidato",
                     valor_estimado=300.0,
                 ),
+                WorkspaceCandidate(
+                    workspace_id=ws.id,
+                    numero_controle_pncp="sample-4",
+                    title="Complementar",
+                    valor_estimado=400.0,
+                ),
             ]
         )
         db.commit()
-        kept, excluded, other_candidate = (
+        kept, excluded, other_candidate, complementary = (
             db.query(WorkspaceCandidate)
             .filter(WorkspaceCandidate.workspace_id == ws.id)
             .order_by(WorkspaceCandidate.id.asc())
@@ -368,6 +374,7 @@ def test_live_report_uses_recorded_qualitative_selection_independent_of_ui_filte
             (kept, 100.0),
             (excluded, 200.0),
             (other_candidate, 300.0),
+            (complementary, 400.0),
         ):
             observation = evidence.create_observation(
                 db,
@@ -383,7 +390,7 @@ def test_live_report_uses_recorded_qualitative_selection_independent_of_ui_filte
             )
             qualitative_assessment(
                 evidence, db, ws.id, observation.id, "rev-1", target_key,
-                use="fora" if candidate.id == excluded.id else "principal",
+                use={excluded.id: "fora", complementary.id: "complementar"}.get(candidate.id, "principal"),
             )
 
         report_service = ReportService(price_evidence_service=evidence)
@@ -392,28 +399,33 @@ def test_live_report_uses_recorded_qualitative_selection_independent_of_ui_filte
         )
         assert default_sample["price_evidence"]["primary_values"] == [100.0, 300.0]
         assert {row["candidate_id"] for row in default_sample["itens_tabela"]} == {
-            kept.id, excluded.id, other_candidate.id,
+            kept.id, excluded.id, other_candidate.id, complementary.id,
         }
         rows = {row["candidate_id"]: row["observation_id"] for row in default_sample["itens_tabela"]}
+        assert set(default_sample["price_evidence"]["report_selectable_observation_ids"]) == {
+            rows[kept.id], rows[other_candidate.id], rows[complementary.id],
+        }
         manual = report_service.compilar_dados_candidatos(
             db, ws.id, reference_target_key=target_key,
-            report_observation_ids=[rows[other_candidate.id]],
+            report_observation_ids=[rows[other_candidate.id], rows[complementary.id]],
         )
-        assert manual["price_evidence"]["primary_values"] == [300.0]
-        assert manual["price_evidence"]["collection"]["direct_observations"] == 1
-        assert manual["price_evidence"]["report_observation_ids"] == [rows[other_candidate.id]]
-        assert {row["observation_id"] for row in manual["itens_tabela"] if row["primary_sample"]} == {rows[other_candidate.id]}
+        assert sorted(manual["price_evidence"]["primary_values"]) == [300.0, 400.0]
+        assert manual["price_evidence"]["collection"]["direct_observations"] == 2
+        assert set(manual["price_evidence"]["report_observation_ids"]) == {rows[other_candidate.id], rows[complementary.id]}
+        assert manual["price_evidence"]["manual_complementary_observation_ids"] == [rows[complementary.id]]
+        assert {row["observation_id"] for row in manual["itens_tabela"] if row["primary_sample"]} == {rows[other_candidate.id], rows[complementary.id]}
+        assert next(row for row in manual["itens_tabela"] if row["candidate_id"] == complementary.id)["qualitative_comparability"]["uso"] == "complementar"
         empty = report_service.compilar_dados_candidatos(
             db, ws.id, reference_target_key=target_key, report_observation_ids=[],
         )
         assert empty["price_evidence"]["primary_values"] == []
         assert empty["price_evidence"]["recommended_estimate"] is None
-        with pytest.raises(ValueError, match="fora da amostra principal"):
+        with pytest.raises(ValueError, match="fora da amostra deste alvo"):
             report_service.compilar_dados_candidatos(
                 db, ws.id, reference_target_key=target_key,
                 report_observation_ids=[rows[excluded.id]],
             )
-        with pytest.raises(ValueError, match="fora da amostra principal"):
+        with pytest.raises(ValueError, match="fora da amostra deste alvo"):
             report_service.compilar_dados_candidatos(
                 db, ws.id, reference_target_key=target_key,
                 report_observation_ids=["foreign-observation"],
@@ -582,6 +594,59 @@ def test_report_endpoints(qualitative_assessment, monkeypatch, tmp_path):
         assert resp_json.headers["content-type"] == "application/json"
         json_out = resp_json.json()
         assert json_out["workspace_id"] == ws.id
+
+        complementary_candidate = WorkspaceCandidate(
+            workspace_id=ws.id, numero_controle_pncp="complementary-report-test",
+            title="Referência complementar", valor_estimado=30000.0,
+        )
+        db.add(complementary_candidate)
+        db.flush()
+        complementary = evidence.create_observation(
+            db, ws.id, complementary_candidate.id,
+            source_identity="complementary-report-test", item_key="1",
+            description="Licença complementar", unit="UN", unit_price=300.0,
+            evidence_quote="Licença complementar por R$ 300,00.",
+            verification_state="verified",
+        )
+        qualitative_assessment(
+            evidence, db, ws.id, complementary.id, "rev-report-test", target_key,
+            use="complementar",
+        )
+        selected_query = {
+            "reference_target_key": target_key,
+            "report_observation_ids": [observation.id, complementary.id],
+        }
+        selected_preview = client.post(f"/api/workspace/{ws.id}/relatorio/preview", json=selected_query)
+        assert selected_preview.status_code == 200
+        assert selected_preview.json()["estatisticas"]["referencia_recomendada"] == 250.0
+        selected_excel = client.post(
+            f"/api/workspace/{ws.id}/relatorio/export", json={**selected_query, "format": "excel"},
+        )
+        assert selected_excel.status_code == 200
+        sheet = load_workbook(io.BytesIO(selected_excel.content))["Detalhamento dos Preços"]
+        assert any(
+            row[4] == "Licença complementar" and row[9] == 300.0 and row[13] == "complementar incluído"
+            for row in sheet.iter_rows(values_only=True)
+        )
+        selected_pdf = client.post(
+            f"/api/workspace/{ws.id}/relatorio/export", json={**selected_query, "format": "pdf"},
+        )
+        assert selected_pdf.status_code == 200
+        with pdfplumber.open(io.BytesIO(selected_pdf.content)) as pdf:
+            pdf_text = "\n".join(page.extract_text() or "" for page in pdf.pages)
+            assert "Observações complementares foram incluídas" in pdf_text
+        selected_id = selected_pdf.headers["X-Issued-Report-Id"]
+        selected_entry = next(
+            row for row in client.get(f"/api/workspace/{ws.id}/relatorio/pdfs-emitidos").json()
+            if row["id"] == selected_id
+        )
+        assert set(selected_entry["context"]["primary_observation_ids"]) == {
+            observation.id, complementary.id,
+        }
+        default_after_export = client.post(
+            f"/api/workspace/{ws.id}/relatorio/preview", json={"reference_target_key": target_key},
+        )
+        assert default_after_export.json()["estatisticas"]["referencia_recomendada"] == 200.0
 
     finally:
         db.close()
