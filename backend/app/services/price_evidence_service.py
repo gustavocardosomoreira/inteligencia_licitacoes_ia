@@ -1374,13 +1374,21 @@ class PriceEvidenceService:
             if record["assessment"].get("qualitative", {}).get("uso") == "principal"
         ]
         registered_ids = {record["observation_id"] for record in intended}
-        # Manual selection is scoped to the target's registered principal
-        # observations. A report cannot silently promote a qualitative judgment.
+        selectable = [
+            record for record in records
+            if record["assessment"].get("qualitative", {}).get("uso") in {"principal", "complementar"}
+        ]
+        selectable_ids = {record["observation_id"] for record in selectable}
+        # The report may explicitly include complementary evidence without
+        # changing the assessment or the agent's default research sample.
         if report_observation_ids is not None:
             requested = set(report_observation_ids)
-            if not requested <= registered_ids:
-                raise ValueError("Seleção do relatório contém observações fora da amostra principal deste alvo")
-            intended = [record for record in intended if record["observation_id"] in requested]
+            if not requested <= selectable_ids:
+                raise ValueError("Seleção do relatório contém observações fora da amostra deste alvo")
+            intended = [record for record in selectable if record["observation_id"] in requested]
+            for record in intended:
+                if record["assessment"]["qualitative"]["uso"] == "complementar":
+                    record["primary_statistical_value"] = record["sensitivity_statistical_value"]
         intended_ids = {record["observation_id"] for record in intended}
         blockers = []
         source_counts = {}
@@ -1412,7 +1420,9 @@ class PriceEvidenceService:
             eligible = bool(record.get("included")) and primary_value is not None
 
             use = record["assessment"].get("qualitative", {}).get("uso")
-            if use != "principal":
+            if use not in {"principal", "complementar"} or (
+                use == "complementar" and report_observation_ids is None
+            ):
                 eligible = False
                 reason = "outside_primary_sample"
             elif observation_id not in intended_ids:
@@ -1422,7 +1432,9 @@ class PriceEvidenceService:
                 eligible = False
                 reason = blocked_by_id.get(observation_id, "primary_population_blocked")
 
-            if eligible and assessment.comparability_status != "direct":
+            if eligible and assessment.comparability_status not in (
+                {"direct", "partial"} if report_observation_ids is not None else {"direct"}
+            ):
                 eligible = False
                 reason = reason or "not_primary_eligible"
 
@@ -1496,7 +1508,10 @@ class PriceEvidenceService:
                     else "no_target_basis_unit_value"
                 ),
             )
-            if record.get("included") and assessment.comparability_status == "partial":
+            if (
+                record.get("included") and assessment.comparability_status == "partial"
+                and observation_id not in selected_ids
+            ):
                 partial_entries.append(sensitivity_entry)
             if (
                 record.get("included")
@@ -1523,6 +1538,8 @@ class PriceEvidenceService:
             "qualitative": True,
             "report_observation_ids": None if report_observation_ids is None else sorted(intended_ids),
             "registered_primary_observation_ids": sorted(registered_ids),
+            "report_selectable_observation_ids": sorted(selectable_ids),
+            "manual_complementary_observation_ids": sorted(selected_ids - registered_ids),
             "primary_blockers": blockers,
             "preview_eligible": [row["observation_id"] for row in intended
                                  if row["observation_id"] not in blocked_by_id],
@@ -1866,7 +1883,7 @@ class PriceEvidenceService:
             ),
             "partial_values": partial_values,
             "estimated_values": estimated_values,
-            "partial_included_in_primary": False,
+            "partial_included_in_primary": bool(population["manual_complementary_observation_ids"]),
             "estimated_included_only_after_explicit_supplementation": True,
             "measure": "unit",
         }
@@ -1944,14 +1961,18 @@ class PriceEvidenceService:
             else None
         )
         limitation = None
+        sample_description = (
+            "observações válidas selecionadas" if report_observation_ids is not None
+            else "observações diretamente válidas"
+        )
         if status["below_minimum"]:
             limitation = (
-                f"A amostra contém {status['direct_observations']} observações diretamente válidas; "
+                f"A amostra contém {status['direct_observations']} {sample_description}; "
                 f"o mínimo configurado é {status['minimum_direct_observations']}."
             )
         elif status["limitation_required"]:
             limitation = (
-                f"A amostra contém {status['direct_observations']} observações diretamente válidas "
+                f"A amostra contém {status['direct_observations']} {sample_description} "
                 f"de fontes distintas, abaixo da meta de {status['target_direct_observations']}."
             )
         if population["primary_blockers"]:
@@ -2009,6 +2030,8 @@ class PriceEvidenceService:
             "qualitative": population["qualitative"],
             "report_observation_ids": population["report_observation_ids"],
             "registered_primary_observation_ids": population["registered_primary_observation_ids"],
+            "report_selectable_observation_ids": population["report_selectable_observation_ids"],
+            "manual_complementary_observation_ids": population["manual_complementary_observation_ids"],
             "primary_statistics": primary_statistics,
             "primary_values_by_basis": primary_values_by_basis,
             "primary_statistics_by_basis": primary_statistics_by_basis,
@@ -2035,7 +2058,10 @@ class PriceEvidenceService:
             "methodology": {
                 "validity": "verified_evidence_and_revisioned_comparability",
                 "primary_sample": ("manual_report_selection" if report_observation_ids is not None else "explicit_qualitative_selection"),
-                "partial_visibility": "visible_outside_primary_statistics",
+                "partial_visibility": (
+                    "manual_report_selection" if population["manual_complementary_observation_ids"]
+                    else "visible_outside_primary_statistics"
+                ),
                 "price_basis": status["search_policy"],
                 "objective_effect": "search_priority_and_estimator_only",
                 "price_basis_transformations": "revision_scoped_and_auditable",
