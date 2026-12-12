@@ -37,20 +37,19 @@ def dispatch_pending_export(
     enqueue: Callable[[str], Any],
     claim_seconds: int,
 ) -> bool:
-    """Deliver one pending queued job without holding a DB transaction during enqueue."""
+    """Send a bounded wake for durable queued work without holding a transaction."""
     now = _utcnow()
-    claim_expires_at = now + timedelta(seconds=claim_seconds)
+    retry_before = now - timedelta(seconds=claim_seconds)
     claimed = (
         db.query(WorkspaceDocumentExport)
         .filter(
             WorkspaceDocumentExport.id == job_id,
             WorkspaceDocumentExport.status == "queued",
-            WorkspaceDocumentExport.last_enqueued_at.is_(None),
-            (WorkspaceDocumentExport.lease_expires_at.is_(None))
-            | (WorkspaceDocumentExport.lease_expires_at <= now),
+            (WorkspaceDocumentExport.last_enqueued_at.is_(None))
+            | (WorkspaceDocumentExport.last_enqueued_at <= retry_before),
         )
         .update(
-            {WorkspaceDocumentExport.lease_expires_at: claim_expires_at},
+            {WorkspaceDocumentExport.last_enqueued_at: now},
             synchronize_session=False,
         )
     )
@@ -58,35 +57,7 @@ def dispatch_pending_export(
     if claimed != 1:
         return False
 
-    try:
-        enqueue(job_id)
-    except Exception:
-        db.query(WorkspaceDocumentExport).filter(
-            WorkspaceDocumentExport.id == job_id,
-            WorkspaceDocumentExport.status == "queued",
-            WorkspaceDocumentExport.last_enqueued_at.is_(None),
-            WorkspaceDocumentExport.lease_expires_at == claim_expires_at,
-        ).update(
-            {WorkspaceDocumentExport.lease_expires_at: None},
-            synchronize_session=False,
-        )
-        db.commit()
-        raise
-
-    delivered_at = _utcnow()
-    db.query(WorkspaceDocumentExport).filter(
-        WorkspaceDocumentExport.id == job_id,
-        WorkspaceDocumentExport.status == "queued",
-        WorkspaceDocumentExport.last_enqueued_at.is_(None),
-        WorkspaceDocumentExport.lease_expires_at == claim_expires_at,
-    ).update(
-        {
-            WorkspaceDocumentExport.last_enqueued_at: delivered_at,
-            WorkspaceDocumentExport.lease_expires_at: None,
-        },
-        synchronize_session=False,
-    )
-    db.commit()
+    enqueue(job_id)
     return True
 
 
@@ -104,10 +75,6 @@ class DocumentExportSelectionInvalid(DocumentExportError):
 
 class DocumentExportEmpty(DocumentExportError):
     """No candidate is eligible for the requested scope."""
-
-
-class DocumentExportQueueUnavailable(DocumentExportError):
-    """The durable job could not be submitted to the worker queue."""
 
 
 class WorkspaceDocumentExportService:
@@ -210,9 +177,53 @@ class WorkspaceDocumentExportService:
         if self._enqueue is not None:
             self._enqueue(job_id)
             return
-        from app.workers.document_export_queue import enqueue_document_export
+        from app.services.document_export_artifact_client import DocumentExportArtifactClient
 
-        enqueue_document_export(job_id)
+        del job_id
+        DocumentExportArtifactClient().wake()
+
+    def _wake_if_pending(self, db: Session, job: WorkspaceDocumentExport) -> bool:
+        if job.status == "running":
+            now = _utcnow()
+            lease_expires_at = as_utc(job.lease_expires_at) if job.lease_expires_at is not None else None
+            if lease_expires_at is not None and lease_expires_at > now:
+                return False
+            retry_before = now - timedelta(seconds=self._dispatch_claim_seconds)
+            claimed = (
+                db.query(WorkspaceDocumentExport)
+                .filter(
+                    WorkspaceDocumentExport.id == job.id,
+                    WorkspaceDocumentExport.status == "running",
+                    (WorkspaceDocumentExport.lease_expires_at.is_(None))
+                    | (WorkspaceDocumentExport.lease_expires_at <= now),
+                    (WorkspaceDocumentExport.last_enqueued_at.is_(None))
+                    | (WorkspaceDocumentExport.last_enqueued_at <= retry_before),
+                )
+                .update(
+                    {WorkspaceDocumentExport.last_enqueued_at: now},
+                    synchronize_session=False,
+                )
+            )
+            db.commit()
+            if claimed != 1:
+                return False
+            try:
+                self._enqueue_job(job.id)
+            except Exception:
+                return False
+            return True
+
+        if job.status != "queued":
+            return False
+        try:
+            return dispatch_pending_export(
+                db,
+                job.id,
+                enqueue=self._enqueue_job,
+                claim_seconds=self._dispatch_claim_seconds,
+            )
+        except Exception:
+            return False
 
     def create_export(
         self,
@@ -235,6 +246,7 @@ class WorkspaceDocumentExportService:
             .first()
         )
         if active is not None:
+            self._wake_if_pending(db, active)
             return active, False
 
         job = WorkspaceDocumentExport(
@@ -271,17 +283,7 @@ class WorkspaceDocumentExportService:
             raise
         db.refresh(job)
 
-        try:
-            dispatch_pending_export(
-                db,
-                job.id,
-                enqueue=self._enqueue_job,
-                claim_seconds=self._dispatch_claim_seconds,
-            )
-        except Exception as exc:
-            raise DocumentExportQueueUnavailable(
-                "O serviço de exportação está temporariamente indisponível."
-            ) from exc
+        self._wake_if_pending(db, job)
         return job, True
 
     @staticmethod
@@ -311,6 +313,7 @@ class WorkspaceDocumentExportService:
         )
         if job is not None:
             self.expire_if_needed(db, job)
+            self._wake_if_pending(db, job)
         return job
 
     def mark_ready(

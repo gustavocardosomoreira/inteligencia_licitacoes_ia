@@ -1,6 +1,6 @@
 # Workspace — exportação assíncrona de documentos
 
-`status`: IMPLEMENTED LOCALLY — implementação concluída na branch `codex/workspace-tools-consolidated`; serviço Railway ainda não configurado/deployado
+`status`: IMPLEMENTED LOCALLY — o runtime mínimo wake → drain → idle está implementado na branch `codex/workspace-tools-consolidated`; validação/cutover no Railway DEV permanece pendente
 
 `data`: 2026-11-22
 
@@ -90,11 +90,19 @@ Responsabilidades do `download-worker`:
 
 Inicialmente usar uma réplica do worker. Escalar só se a carga real justificar.
 
-### Huey
+### Wake → drain → idle
 
-Usar **Huey** como fila de jobs com armazenamento PostgreSQL. Não adicionar Redis apenas para esta funcionalidade.
+`WorkspaceDocumentExport` é a fonte durável de verdade e também a fila lógica das exportações. Não usar Huey, Redis nem qualquer consumer que faça polling contínuo do PostgreSQL.
 
-Huey coordena execução, retry do job e recuperação de trabalho. O estado visível do produto deve continuar em uma pequena projeção própria (`WorkspaceDocumentExport` ou equivalente), para que o backend consiga responder de forma estável mesmo após reload da página.
+O backend cria ou reutiliza o registro durável, confirma a transação e somente depois envia um `POST /wake` privado ao `download-worker`. O sinal de wake é descartável: perder esse HTTP não perde o trabalho, porque o job `queued` já está persistido.
+
+Ao iniciar ou receber `/wake`, o worker reconcilia tentativas `running` com lease vencido e drena os jobs `queued` elegíveis até não restar trabalho. Quando o drain termina, o processo não consulta mais o banco e pode entrar em sleep pelo Railway.
+
+O servidor HTTP deve ficar apto a responder antes de iniciar trabalho potencialmente longo. Startup reconciliation e `/wake` disparam o drain em uma thread de trabalho idempotente; eles não executam uma exportação longa na thread que atende HTTP. Assim, uma requisição de artefato que acorda o serviço consegue receber um ZIP já pronto sem esperar o término de outra exportação.
+
+O drain processa **uma exportação por vez**. Jobs adicionais permanecem duravelmente em `queued` e são consumidos em sequência no mesmo ciclo. Essa política prioriza o menor consumo de RAM/CPU e reduz pressão concorrente sobre PostgreSQL e PNCP. Paralelismo futuro só deve ser introduzido com evidência de fila real e medição de custo.
+
+O runtime deve ser um único processo Python mínimo, seguindo o padrão já comprovado pelo minimal hydrator: servidor HTTP leve, acesso PostgreSQL direto por `psycopg` e dependências específicas do worker. O desenho não deve importar FastAPI, Uvicorn, SQLAlchemy, Huey nem o conjunto completo de `backend/requirements.txt` apenas para manter o serviço residente.
 
 Estados mínimos:
 
@@ -135,7 +143,7 @@ O `download-worker` deve ter volume próprio para staging/artefatos. O backend a
 A indisponibilidade do PNCP é um estado operacional esperado.
 
 - Cada aquisição usa a política bounded de retry/timeout do transporte PNCP.
-- Huey pode repetir o job em falha transitória de execução, mas não deve criar uma tempestade de retries além da política do transporte.
+- A recuperação de interrupção acontece pela linha durável `WorkspaceDocumentExport`: lease, `run_token`, fencing e `recovery_count` continuam protegendo contra publicação por tentativa obsoleta e contra recuperação infinita.
 - Se o PNCP permanecer indisponível e o job não conseguir obter material suficiente para produzir um pacote válido, o job termina `failed`; não fabricar ZIP “vazio” como sucesso.
 - Uma falha isolada de documento não precisa invalidar todo o pacote quando outros documentos foram obtidos. Nesse caso o job pode terminar `completed_partial` e incluir `omitted_files.json` com identidade do documento e motivo sanitizado.
 - Ausência confirmada (404/204) continua diferente de falha de transporte.
@@ -169,13 +177,13 @@ No `download-worker`:
 
 - `DOWNLOAD_WORKER_TOKEN`: mesmo token esperado pelo endpoint privado de artefatos;
 - `DOWNLOAD_EXPORT_STORAGE_DIR`: diretório/volume próprio para staging e artefatos;
-- `DOWNLOAD_EXPORT_WORKERS`: quantidade de consumers Huey;
 - `DOWNLOAD_EXPORT_MAX_DOCUMENT_BYTES` e `DOWNLOAD_EXPORT_MAX_PACKAGE_BYTES`: limites de bytes efetivos do processamento;
 - `DOWNLOAD_EXPORT_ARTIFACT_TTL_SECONDS`: TTL aplicado quando o job é marcado como pronto;
 - `DOWNLOAD_EXPORT_LEASE_SECONDS`: duração da lease por tentativa, usada pelo fencing e pela recuperação de jobs interrompidos;
-- `DOWNLOAD_EXPORT_CLEANUP_INTERVAL_SECONDS`: intervalo da manutenção periódica que reconcilia jobs e remove artefatos expirados.
 
-O scheduler do Huey deve permanecer habilitado para executar a manutenção periódica; a inicialização do consumer não deve usar `-n`.
+Não existe timer de manutenção residente. Reconciliação e limpeza rodam no startup, em `/wake` e ao final de um drain. Acesso a artefato expirado também pode disparar sua remoção. Um arquivo vencido pode permanecer no volume até o próximo desses eventos, sem manter worker ou PostgreSQL acordados apenas para limpeza.
+
+O backend deve tentar o wake por uma janela curta compatível com cold start, usando três tentativas com backoff pequeno como ponto de partida. Uma consulta real de status de um job ainda `queued`, ou de um job `running` cujo lease já venceu, pode realizar novo wake best-effort e limitado. Não existe loop de retry em background.
 
 ## Contrato HTTP
 
@@ -221,6 +229,12 @@ Retorna status, progresso, contagens, erro quando houver e `download_ready`.
 
 Só responde quando o job estiver pronto. O backend revalida escopo/autorização e faz streaming do artefato do worker pela rede privada; não usa `response.blob()` no frontend.
 
+### Wake privado do worker
+
+`POST /wake`
+
+Autenticado pelo token privado já compartilhado entre backend e worker. O endpoint apenas aceita o sinal e garante que exista um drain em execução; chamadas repetidas são idempotentes. O trabalho real é descoberto no PostgreSQL após o wake, portanto o corpo não precisa transportar o job como fonte de verdade.
+
 O endpoint síncrono `download-selected-files/prepare` de `aadfe88` pode desaparecer na história final da branch, já que é first-party e ainda não foi integrado à `main`. Evitar manter dois contratos equivalentes sem necessidade.
 
 ## UX
@@ -257,6 +271,9 @@ O botão existente no painel de multisseleção usa o mesmo estado/job. A seleç
 11. Repetir clique enquanto o mesmo job está ativo não duplica a exportação.
 12. O arquivo final expira e é removido conforme TTL.
 13. O botão individual de uma contratação continua funcionando sem depender desta migração.
+14. Com zero exportações pendentes, o worker não faz polling do PostgreSQL e pode dormir naturalmente no Railway.
+15. Um wake perdido não perde uma exportação já confirmada no banco; uma chamada posterior limitada pode reativar o drain.
+16. O runtime residente do worker usa um único processo e um conjunto mínimo de dependências.
 
 ## Validação mínima
 
@@ -270,6 +287,14 @@ O botão existente no painel de multisseleção usa o mesmo estado/job. A seleç
 - autorização de status/download por Workspace;
 - reload do frontend recuperando job em andamento/pronto;
 - clique duplicado não criando segundo job.
+- wake duplicado mantendo um único processamento efetivo;
+- wake recebido exatamente na saída de um drain vazio não sendo perdido;
+- interrupção/restart com recuperação de `running` stale sem publicação pela tentativa antiga;
+- leitura de status de `running` com lease vencido reativando a recuperação sem polling residente;
+- limpeza de ZIP final órfão e remoção de `artifact_key` expirado após exclusão/ausência confirmada;
+- worker ficando DB-silent após drain vazio e entrando em sleep no Railway;
+- PostgreSQL podendo entrar em sleep quando os demais serviços também estiverem ociosos;
+- medição de RAM/CPU ativa do worker após a redução de dependências.
 
 ## Organização do histórico
 
@@ -280,4 +305,26 @@ A implementação deve ser reconciliada na branch `codex/workspace-tools-consoli
 - a infraestrutura compartilhada do worker pode ficar em um único commit coeso se não houver um commit anterior que a comporte naturalmente;
 - não reescrever `main` nem force-push de `main` para obter estética de histórico.
 
-Nenhuma implementação é autorizada por esta spec além da própria documentação.
+## Estado da implementação e validação local
+
+Implementado em 2026-12-12:
+
+- runtime HTTP mínimo em Python 3.12 com `psycopg` direto e `zipstream-ng`;
+- `POST /wake`, `GET /health` DB-silent e streaming privado de `GET /artifacts/{job_id}`;
+- drain sequencial sem polling de banco após a fila esvaziar;
+- recuperação durável por lease, `run_token`, fencing e `recovery_count`;
+- handoff de wake protegido contra a corrida entre a última leitura de fila vazia e a saída da thread de drain;
+- descoberta PNCP equivalente ao escopo de Procurement para contratação, atas, contratos diretos e contratos vinculados por atas;
+- wake best-effort com retry curto no backend e re-wake limitado para jobs `queued` ou `running` com lease vencido;
+- limpeza de artefatos expirados e ZIPs finais órfãos com proteção da tentativa ativa, limpando também `artifact_key` expirado após remoção/ausência confirmada;
+- imagem do worker configurada para instalar somente as dependências mínimas do runtime.
+
+Validação local concluída:
+
+- testes focados do worker/orquestração: 47 aprovados;
+- suíte completa do backend: 1.759 aprovados e 17 pulados;
+- testes focados do frontend de exportação/reload/seleção: 52 aprovados;
+- importação do runtime não carrega SQLAlchemy, Pydantic, FastAPI, Uvicorn ou Huey;
+- Linux/WSL, Python 3.12: cerca de 36,4 MiB RSS em idle e 36,6 MiB de pico em simulação com 20 MiB de fonte, com memória praticamente constante; CPU em idle ficou em 0,000% de um core na janela observada.
+
+Os números acima são medições locais e não substituem a medição de billing/recursos no Railway DEV. O build Docker local permanece pendente porque o daemon Docker Linux não estava disponível nesta máquina durante a validação final.

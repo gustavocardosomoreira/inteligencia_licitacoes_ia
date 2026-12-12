@@ -73,3 +73,32 @@ Language is still evidence-driven. The implementation sequence builds/measures a
 Python hydrator first and evaluates Go when the Python footprint or projected always-on
 cost makes the extra implementation worthwhile. The complete implementation contract is
 [backend_runtime_cost_and_hydration_split_spec.md](../architecture/backend_runtime_cost_and_hydration_split_spec.md).
+
+## 2026-12-12 document-export worker sleep/cost amendment
+
+The separately deployable `download-worker` remains a narrow execution runtime for Workspace
+document exports. `WorkspaceDocumentExport` in PostgreSQL is the durable source of truth for
+pending, running and completed work. The worker therefore does not require a second durable
+queue or a continuously polling consumer. After the backend commits a queued export, it sends
+a private best-effort wake signal. Startup and wake processing reconcile stale leases and drain
+durable pending work. Once the drain is empty, the runtime must become database-silent so both
+the worker and PostgreSQL remain eligible for Railway sleep.
+
+The cost target favors a single minimal Python process with direct `psycopg` access and a small
+private HTTP surface for health, wake and artifact delivery. Existing lease, `run_token`, fencing,
+recovery-count and artifact-TTL semantics remain required. Periodic database polling solely for
+queue consumption or artifact cleanup is removed; cleanup runs on startup, wake, end-of-drain and
+artifact access. This is another narrow deployment exception justified by an independently
+sleepable workload, not authorization for general microservice decomposition or an event bus.
+
+Implementation note, 2026-12-12: the minimal download runtime is implemented locally on
+`codex/workspace-tools-consolidated`. Its resident import graph excludes SQLAlchemy, Pydantic,
+FastAPI, Uvicorn and Huey; the service uses the standard-library HTTP server, direct `psycopg`
+and `zipstream-ng`. Local Linux/Python 3.12 measurement observed about 36.4 MiB RSS at idle and
+36.6 MiB peak while streaming/compressing a simulated 20 MiB source package, with no measurable
+idle CPU during the sampled 10-second window. The implemented wake handoff closes the drain-exit
+race, status reads can issue a bounded wake for expired running leases, and cleanup removes old
+unreferenced final ZIPs while preserving active attempts and clearing expired artifact references.
+The final local backend suite passed 1,759 tests with 17 skipped, and the focused frontend export
+suite passed 52 tests. Railway DEV cutover and billing/resource measurement remain the operational
+evidence gate before treating the local resource figures as production cost data.

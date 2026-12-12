@@ -24,14 +24,9 @@ class Settings(BaseSettings):
     # the shared Procurement cache.
     DOWNLOAD_WORKER_URL: Optional[str] = None
     DOWNLOAD_WORKER_TOKEN: str = ""
-    DOWNLOAD_EXPORT_STORAGE_DIR: Optional[str] = None
-    DOWNLOAD_EXPORT_WORKERS: int = 2
     DOWNLOAD_EXPORT_MAX_CANDIDATES: int = 50
-    DOWNLOAD_EXPORT_MAX_DOCUMENT_BYTES: int = 25 * 1024 * 1024
-    DOWNLOAD_EXPORT_MAX_PACKAGE_BYTES: int = 250 * 1024 * 1024
     DOWNLOAD_EXPORT_ARTIFACT_TTL_SECONDS: int = DEFAULT_DOWNLOAD_EXPORT_ARTIFACT_TTL_SECONDS
     DOWNLOAD_EXPORT_LEASE_SECONDS: int = 3 * 60
-    DOWNLOAD_EXPORT_CLEANUP_INTERVAL_SECONDS: int = 60
 
     # Operational feature gate for adaptive Investigation/deep-analysis child
     # trajectories. The #94 architecture is implemented; environments may keep
@@ -82,22 +77,13 @@ class Settings(BaseSettings):
     @model_validator(mode="after")
     def validate_download_export_policy(self):
         positive_fields = (
-            "DOWNLOAD_EXPORT_WORKERS",
             "DOWNLOAD_EXPORT_MAX_CANDIDATES",
-            "DOWNLOAD_EXPORT_MAX_DOCUMENT_BYTES",
-            "DOWNLOAD_EXPORT_MAX_PACKAGE_BYTES",
             "DOWNLOAD_EXPORT_ARTIFACT_TTL_SECONDS",
             "DOWNLOAD_EXPORT_LEASE_SECONDS",
-            "DOWNLOAD_EXPORT_CLEANUP_INTERVAL_SECONDS",
         )
         for field_name in positive_fields:
             if int(getattr(self, field_name)) <= 0:
                 raise ValueError(f"{field_name} must be positive")
-        if self.DOWNLOAD_EXPORT_MAX_PACKAGE_BYTES < self.DOWNLOAD_EXPORT_MAX_DOCUMENT_BYTES:
-            raise ValueError(
-                "DOWNLOAD_EXPORT_MAX_PACKAGE_BYTES must be greater than or equal to "
-                "DOWNLOAD_EXPORT_MAX_DOCUMENT_BYTES"
-            )
         return self
 
 

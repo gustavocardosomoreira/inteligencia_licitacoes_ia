@@ -2620,7 +2620,7 @@ class DocumentExportRequest(BaseModel):
 @router.post(
     "/{workspace_id}/document-exports",
     status_code=202,
-    summary="Enfileirar exportação coletiva de documentos do Workspace",
+    summary="Iniciar exportação coletiva de documentos do Workspace",
 )
 def create_document_export(
     workspace_id: str,
@@ -2633,7 +2633,6 @@ def create_document_export(
     from app.services.workspace_document_export import (
         DocumentExportEmpty,
         DocumentExportLimitExceeded,
-        DocumentExportQueueUnavailable,
         DocumentExportSelectionInvalid,
     )
 
@@ -2656,8 +2655,6 @@ def create_document_export(
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except DocumentExportSelectionInvalid as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    except DocumentExportQueueUnavailable as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
     return exports.serialize(job, reused=not created)
 
 

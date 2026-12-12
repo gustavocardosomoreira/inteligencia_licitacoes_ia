@@ -11,8 +11,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends gosu \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
-COPY backend/requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt \
+COPY backend/requirements-download-worker.txt .
+RUN pip install --no-cache-dir -r requirements-download-worker.txt \
     && addgroup --system app \
     && adduser --system --ingroup app app \
     && mkdir -p /app/storage/downloads /app/data \
@@ -24,4 +24,4 @@ RUN chmod 755 /usr/local/bin/docker-entrypoint.sh
 
 EXPOSE 8080
 ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]
-CMD ["python", "-m", "app.workers.document_export_entrypoint"]
+CMD ["python", "-m", "app.minimal_download_worker"]
