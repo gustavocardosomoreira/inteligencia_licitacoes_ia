@@ -477,7 +477,7 @@ def test_contract_catalog_reference_reads_share_immutable_source_and_passages(mo
         "unidade": "unidade", "quantidade": 2, "preco_unitario": 215,
         "preco_total": 430, "data_preco": "2026-11-01",
     }
-    rejected = tools["precos_observacao_salvar"](observacao=fact)
+    rejected = tools["precos_salvar"](registro=dict(operacao="registrar", observacao=fact))
     assert rejected["estado"] == "rejeitado", rejected
     blocker = rejected["impedimentos"][0]
     assert blocker["codigo"] == "source_candidate_mismatch"
@@ -686,9 +686,8 @@ async def test_acervo_contracts_are_published_and_executed_by_native_agy(tmp_pat
         "contratacoes_listar", "contratacao_detalhes", "itens_referencia_listar",
         "documentos_listar", "documento_ler", "pncp_expandir",
         "pergunta_iniciar", "progresso_consultar", "progresso_registrar", "pergunta_concluir",
-        "precos_consultar", "precos_observacao_salvar",
+        "precos_consultar", "precos_salvar",
         "precos_observacao_excluir_registro_indevido",
-        "precos_comparabilidade_registrar",
     }
     for name in runner.tool_names:
         declaration = callable_to_function_tool_dict(runner.get_public_callable(name), runner)

@@ -2,13 +2,23 @@
 
 `status`: `ACCEPTED`
 
-Updated 2026-12-09 following the review of #193.
+Updated 2026-12-12 following the tool-design discussion after #193.
 
 ## Decision
 
 A Price Observation records a referential-neutral fact from a document linked to a contratação. Prices entered in Início describe the need and serve as reference inputs. A correction or completion replaces the full observation and retains its identifier. An exceptional incomplete observation can be retained as evidence, with missing fields identified. Missing data required for the calculation prevents statistical use. Deletion is reserved for an erroneous or duplicate record.
 
-`precos_observacao_salvar` requires the complete observation and, for a correction, its exact existing reference. The versioned document must resolve to a contratação. Início documents remain readable as reference inputs. `precos_observacao_excluir_registro_indevido` requires one exact observation reference and justification. Related assessments, transformations and current findings must be handled so no finding remains supported by the deleted observation. Low comparability, incompleteness or exclusion from the sample are insufficient grounds to delete a valid fact.
+`precos_salvar` records source facts and their assessments through one tool. Its
+closed input distinguishes registration, assessment of an existing observation,
+and factual correction. Registration accepts the complete factual record and
+the assessments that Maestro can substantiate. New assessments are linked to the
+created observation by the backend. Assessment-only writes use the observation
+reference and complete judgments for the affected targets. Omitted targets retain
+their assessments. Factual correction requires the exact observation reference,
+the complete factual record and replacement assessments for all currently
+assessed targets in the active revision. Each call persists atomically.
+
+The versioned document must resolve to a contratação. Início documents remain readable as reference inputs. `precos_observacao_excluir_registro_indevido` requires one exact observation reference and justification. Related assessments, transformations and current findings must be handled so no finding remains supported by the deleted observation. Low comparability, incompleteness or exclusion from the sample are insufficient grounds to delete a valid fact.
 
 Comparability is evaluated qualitatively per target and Research Referential revision. A correction replaces the affected assessment within the same revision. A confirmed change to the referential creates a successor revision. The active scale defaults to Muito alta, Alta, Média, Baixa and Incerta. The scale used for the research is available to Maestro, which can adopt a different scale with justification and use it consistently. Maestro explicitly records each assessment's use as primary, complementary or outside the sample. The backend applies the objective eligibility rules to that selection.
 

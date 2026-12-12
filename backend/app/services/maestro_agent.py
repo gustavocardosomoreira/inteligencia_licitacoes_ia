@@ -438,8 +438,8 @@ class WorkspaceAgentRuntime:
         deep_tool_names = {
             "contratacoes_listar", "contratacao_detalhes",
             "itens_referencia_listar", "documentos_listar", "documento_ler",
-            "pncp_expandir", "precos_consultar", "precos_observacao_salvar",
-            "precos_observacao_excluir_registro_indevido", "precos_comparabilidade_registrar",
+            "pncp_expandir", "precos_consultar", "precos_salvar",
+            "precos_observacao_excluir_registro_indevido",
         }
         child_tools = [
             tool
@@ -509,12 +509,12 @@ class WorkspaceAgentRuntime:
                 "e os trechos reais de suporte. Não conclua ausência a partir de cobertura parcial. "
                 "Quando houver pesquisa de preços, consulte precos_consultar para conhecer a "
                 "escala ativa, os fatos já registrados e a situação de cada alvo. Registre "
-                "somente fatos comprovados com precos_observacao_salvar e avalie sua "
-                "comparabilidade por alvo com precos_comparabilidade_registrar. Justifique "
+                "somente fatos comprovados e suas avaliações por alvo com precos_salvar. "
+                "Use registro.operacao=registrar, avaliar ou corrigir conforme o caso. Justifique "
                 "as diferenças relevantes, o grau na escala ativa, a relação entre bases "
                 "e a escolha de uso principal, complementar ou fora da amostra. Preserve "
                 "campos desconhecidos como nulos. Na mesma chamada de avaliação, informe a "
-                "conversão aplicável em avaliacao.conversao, com operandos comprovados. Ao substituir "
+                "conversão aplicável em registro.avaliacoes[].conversao, com operandos comprovados. Ao substituir "
                 "a avaliação, confira os operandos vigentes e informe null se a conversão "
                 "não se aplicar. A conversão comercial fundamentada pode integrar "
                 "a estatística principal conforme a avaliação. Consulte a projeção canônica "
@@ -2053,9 +2053,9 @@ class MaestroAgentService:
         )
         system_parts.append(
             "\n\n# AVALIAÇÃO DE PREÇOS POR ALVO\n"
-            "Ao registrar ou substituir uma avaliação com precos_comparabilidade_registrar, "
+            "Ao registrar ou substituir avaliações com precos_salvar, "
             "decida a comparabilidade, o uso da amostra e a conversão aplicável na mesma chamada. "
-            "Informe em avaliacao.conversao os operandos fundamentados para a base do alvo, ou null quando "
+            "Informe em registro.avaliacoes[].conversao os operandos fundamentados para a base do alvo, ou null quando "
             "não se aplicar. Ao corrigir uma avaliação, confira novamente os operandos e a "
             "necessidade da conversão. O aplicativo calcula e preserva o preço original e a "
             "conversão de forma auditável."

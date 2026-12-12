@@ -345,9 +345,8 @@ def test_active_catalog_read_and_multiple_references_do_not_open_question(produc
                 "contratacoes_listar", "contratacao_detalhes", "itens_referencia_listar",
                 "documentos_listar", "documento_ler", "pncp_expandir", "pergunta_iniciar",
                 "progresso_consultar", "progresso_registrar", "pergunta_concluir",
-                "precos_consultar", "precos_observacao_salvar",
+                "precos_consultar", "precos_salvar",
                 "precos_observacao_excluir_registro_indevido",
-                "precos_comparabilidade_registrar",
             } <= names
             assert not names.intersection({
                 "consultar_pesquisa_precos", "salvar_analise", "registrar_sintese_pesquisa_precos",
@@ -420,6 +419,7 @@ def test_price_correction_and_conversion_through_public_agui(product, monkeypatc
                   "uso": "principal", "justificativa_uso": "Base ajustada para unidade.",
                   "dimensoes": [], "diferencas": [], "unidade_compreendida": True,
                   "relacao_base": "convertida"}
+    references = {}
     async def research(messages, **kwargs):
         router.calls.append(messages)
         step = len(router.calls)
@@ -432,22 +432,33 @@ def test_price_correction_and_conversion_through_public_agui(product, monkeypatc
             args = {"documento": document["source_ref"], "selecao": {"tipo": "inicio"}}
         elif step == 2:
             fact.update(documento=data["documento_lido"], trechos=[row["referencia"] for row in data["trechos"]])
-            name, args = "precos_observacao_salvar", {"observacao": {**fact, "preco_unitario": 120}}
-        elif step == 3:
-            evaluation["observacao"] = data["observacao"]["referencia"]
             evaluation["conversao"] = {
                 "base_origem": "caixa", "base_destino": "unidade", "campo_valor": "unitario",
                 "divisores": [{"nome": "conteúdo", "valor": 10,
                                "suporte": [{"documento": fact["documento"], "trechos": fact["trechos"]}]}],
                 "justificativa": "A caixa contém 10 unidades.",
             }
-            name, args = "precos_comparabilidade_registrar", {"avaliacao": evaluation}
+            name, args = "precos_salvar", {"registro": {
+                "operacao": "registrar", "observacao": {**fact, "preco_unitario": 120},
+                "avaliacoes": [evaluation],
+            }}
+        elif step == 3:
+            references["observacao"] = data["observacao"]["referencia"]
+            references["avaliacao"] = data["avaliacoes"][0]["avaliacao"]
+            assert data["avaliacoes"][0]["transformacao"]["valor_resultante"] == 12
+            name, args = "precos_salvar", {"registro": {
+                "operacao": "avaliar", "referencia": references["observacao"],
+                "avaliacoes": [{**evaluation, "grau": "Muito alta", "substitui": references["avaliacao"]}],
+            }}
         elif step == 4:
-            assert data["transformacao"]["valor_resultante"] == 12
-            name = "precos_observacao_salvar"
-            args = {"observacao": fact, "substitui": evaluation["observacao"], "avaliacoes": [evaluation]}
+            assert data["observacao"]["preco_unitario"] == 120
+            assert data["avaliacoes"][0]["avaliacao"] == references["avaliacao"]
+            assert data["avaliacoes"][0]["transformacao"]["valor_resultante"] == 12
+            name = "precos_salvar"
+            args = {"registro": {"operacao": "corrigir", "referencia": references["observacao"],
+                                  "observacao": fact, "avaliacoes": [evaluation]}}
         elif step == 5:
-            assert data["observacao"]["referencia"] == evaluation["observacao"]
+            assert data["observacao"]["referencia"] == references["observacao"]
             assert data["observacao"]["observacoes"] == fact["observacoes"]
             name, args = "precos_consultar", report_args
         elif step == 6:
@@ -455,7 +466,7 @@ def test_price_correction_and_conversion_through_public_agui(product, monkeypatc
             assert data["transformacoes"][0]["valor_original"] == 100
             assert data["transformacoes"][0]["valor_resultante"] == 10
             name = "precos_observacao_excluir_registro_indevido"
-            args = {"observacao": evaluation["observacao"], "justificativa": "Conferência identificou duplicidade."}
+            args = {"observacao": references["observacao"], "justificativa": "Conferência identificou duplicidade."}
         elif step == 7:
             name, args = "precos_consultar", report_args
         else:

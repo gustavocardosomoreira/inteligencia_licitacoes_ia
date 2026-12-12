@@ -23,7 +23,10 @@ def tool_schema(name, direction="input"):
     def resolve(value):
         if isinstance(value, dict):
             if "$ref" in value:
-                return resolve(definitions[value["$ref"].removeprefix("#/$defs/")])
+                target = definitions
+                for segment in value["$ref"].removeprefix("#/$defs/").split("/"):
+                    target = target[segment.replace("~1", "/").replace("~0", "~")]
+                return resolve(target)
             return {key: resolve(item) for key, item in value.items()}
         if isinstance(value, list):
             return [resolve(item) for item in value]

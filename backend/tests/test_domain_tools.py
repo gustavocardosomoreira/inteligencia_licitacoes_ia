@@ -56,8 +56,7 @@ def test_only_current_contracts_reach_parent_and_child_runtime(db_session):
     expected_child = {
         "contratacoes_listar", "contratacao_detalhes", "itens_referencia_listar",
         "documentos_listar", "documento_ler", "pncp_expandir", "precos_consultar",
-        "precos_observacao_salvar", "precos_observacao_excluir_registro_indevido",
-        "precos_comparabilidade_registrar",
+        "precos_salvar", "precos_observacao_excluir_registro_indevido",
     }
     expected_parent = expected_child | {
         "pergunta_iniciar", "progresso_consultar", "progresso_registrar", "pergunta_concluir",
@@ -73,9 +72,9 @@ def test_only_current_contracts_reach_parent_and_child_runtime(db_session):
         child = WorkspaceAgentRuntime._deep_analysis_subagent(tools, capability=capability)
         assert {tool.__name__ for tool in child.tools} == expected_child
         assert all(any(tool is parent for parent in tools) for tool in child.tools)
-        assert "avaliacao.conversao" in child.system_instructions
+        assert "registro.avaliacoes[].conversao" in child.system_instructions
         assert "precos_base_transformar" not in child.system_instructions
-    assert "avaliacao.conversao" in parent_prompt
+    assert "registro.avaliacoes[].conversao" in parent_prompt
     assert "precos_base_transformar" not in parent_prompt
 
 
@@ -93,9 +92,8 @@ def test_price_contract_catalog_is_qualitative_without_percentage_or_freeze(db_s
         for t in create_domain_tools(db_session, ws.id)
     }
     assert {
-        "precos_observacao_salvar",
+        "precos_salvar",
         "precos_observacao_excluir_registro_indevido",
-        "precos_comparabilidade_registrar",
     } <= set(tools)
     assert {
         "precos_base_transformar",
@@ -109,13 +107,13 @@ def test_price_contract_catalog_is_qualitative_without_percentage_or_freeze(db_s
     }.isdisjoint(tools)
     assert not any("freeze" in name or "congel" in name for name in tools)
 
-    declaration = callable_to_function_tool_dict(tools["precos_comparabilidade_registrar"])
+    declaration = callable_to_function_tool_dict(tools["precos_salvar"])
     serialized = json.dumps(declaration, ensure_ascii=False)
     assert "score_percent" not in serialized
     assert '"score"' not in serialized
     assert "0 a 100" not in serialized
     canonical_schema = json.dumps(
-        tool_schema("precos_comparabilidade_registrar", "input"),
+        tool_schema("precos_salvar", "input"),
         ensure_ascii=False,
     )
     assert '"grau"' in canonical_schema

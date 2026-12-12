@@ -3821,231 +3821,6 @@
         }
       ]
     },
-    "precos_observacao_salvar_input": {
-      "type": "object",
-      "properties": {
-        "observacao": {
-          "$ref": "#/$defs/ObservacaoPrecoEntrada"
-        },
-        "substitui": {
-          "anyOf": [
-            {
-              "type": "string",
-              "minLength": 1
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "avaliacoes": {
-          "anyOf": [
-            {
-              "type": "array",
-              "items": {
-                "$ref": "#/$defs/Comparabilidade"
-              },
-              "minItems": 0
-            },
-            {
-              "type": "null"
-            }
-          ]
-        }
-      },
-      "required": [
-        "observacao",
-        "substitui",
-        "avaliacoes"
-      ],
-      "additionalProperties": false
-    },
-    "precos_observacao_salvar_output": {
-      "anyOf": [
-        {
-          "type": "object",
-          "properties": {
-            "estado": {
-              "type": "string",
-              "enum": [
-                "sucesso",
-                "vazio",
-                "parcial"
-              ]
-            },
-            "dados": {
-              "type": "object",
-              "properties": {
-                "observacao": {
-                  "$ref": "#/$defs/ObservacaoPreco"
-                },
-                "admissao": {
-                  "type": "string",
-                  "enum": [
-                    "admitida",
-                    "pendente"
-                  ]
-                },
-                "campos_pendentes": {
-                  "type": "array",
-                  "items": {
-                    "type": "string",
-                    "minLength": 1
-                  },
-                  "minItems": 0
-                }
-              },
-              "required": [
-                "observacao",
-                "admissao",
-                "campos_pendentes"
-              ],
-              "additionalProperties": false
-            },
-            "impedimentos": {
-              "type": "array",
-              "items": {
-                "$ref": "#/$defs/Impedimento"
-              },
-              "minItems": 0
-            },
-            "recibo": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/Recibo"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            }
-          },
-          "required": [
-            "estado",
-            "dados",
-            "impedimentos",
-            "recibo"
-          ],
-          "additionalProperties": false
-        },
-        {
-          "$ref": "#/$defs/FalhaFerramenta"
-        }
-      ]
-    },
-    "precos_comparabilidade_registrar_input": {
-      "type": "object",
-      "properties": {
-        "avaliacao": {
-          "$ref": "#/$defs/Comparabilidade"
-        },
-        "substitui": {
-          "anyOf": [
-            {
-              "type": "string",
-              "minLength": 1
-            },
-            {
-              "type": "null"
-            }
-          ]
-        }
-      },
-      "required": [
-        "avaliacao",
-        "substitui"
-      ],
-      "additionalProperties": false
-    },
-    "precos_comparabilidade_registrar_output": {
-      "anyOf": [
-        {
-          "type": "object",
-          "properties": {
-            "estado": {
-              "type": "string",
-              "enum": [
-                "sucesso",
-                "vazio",
-                "parcial"
-              ]
-            },
-            "dados": {
-              "type": "object",
-              "properties": {
-                "avaliacao": {
-                  "type": "string",
-                  "minLength": 1
-                },
-                "uso_solicitado": {
-                  "type": "string",
-                  "enum": [
-                    "principal",
-                    "complementar",
-                    "fora"
-                  ]
-                },
-                "apta_ao_calculo": {
-                  "type": "boolean",
-                  "default": true
-                },
-                "impedimentos_calculo": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/$defs/Impedimento"
-                  },
-                  "minItems": 0
-                },
-                "transformacao": {
-                  "anyOf": [
-                    {
-                      "$ref": "#/$defs/Transformacao"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                }
-              },
-              "required": [
-                "avaliacao",
-                "uso_solicitado",
-                "apta_ao_calculo",
-                "impedimentos_calculo"
-              ],
-              "additionalProperties": false
-            },
-            "impedimentos": {
-              "type": "array",
-              "items": {
-                "$ref": "#/$defs/Impedimento"
-              },
-              "minItems": 0
-            },
-            "recibo": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/Recibo"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            }
-          },
-          "required": [
-            "estado",
-            "dados",
-            "impedimentos",
-            "recibo"
-          ],
-          "additionalProperties": false
-        },
-        {
-          "$ref": "#/$defs/FalhaFerramenta"
-        }
-      ]
-    },
     "ToolRequest": {
       "oneOf": [
         {
@@ -4260,26 +4035,10 @@
           "type": "object",
           "properties": {
             "ferramenta": {
-              "const": "precos_observacao_salvar"
+              "const": "precos_salvar"
             },
             "argumentos": {
-              "$ref": "#/$defs/precos_observacao_salvar_input"
-            }
-          },
-          "required": [
-            "ferramenta",
-            "argumentos"
-          ],
-          "additionalProperties": false
-        },
-        {
-          "type": "object",
-          "properties": {
-            "ferramenta": {
-              "const": "precos_comparabilidade_registrar"
-            },
-            "argumentos": {
-              "$ref": "#/$defs/precos_comparabilidade_registrar_input"
+              "$ref": "#/$defs/precos_salvar_input"
             }
           },
           "required": [
@@ -4520,26 +4279,10 @@
           "type": "object",
           "properties": {
             "ferramenta": {
-              "const": "precos_observacao_salvar"
+              "const": "precos_salvar"
             },
             "resultado": {
-              "$ref": "#/$defs/precos_observacao_salvar_output"
-            }
-          },
-          "required": [
-            "ferramenta",
-            "resultado"
-          ],
-          "additionalProperties": false
-        },
-        {
-          "type": "object",
-          "properties": {
-            "ferramenta": {
-              "const": "precos_comparabilidade_registrar"
-            },
-            "resultado": {
-              "$ref": "#/$defs/precos_comparabilidade_registrar_output"
+              "$ref": "#/$defs/precos_salvar_output"
             }
           },
           "required": [
@@ -4867,6 +4610,363 @@
         "justificativa"
       ],
       "additionalProperties": false
+    },
+    "AvaliacaoPrecoEntrada": {
+      "type": "object",
+      "properties": {
+        "alvo": {
+          "$ref": "#/$defs/Comparabilidade/properties/alvo"
+        },
+        "grau": {
+          "$ref": "#/$defs/Comparabilidade/properties/grau"
+        },
+        "justificativa": {
+          "$ref": "#/$defs/Comparabilidade/properties/justificativa"
+        },
+        "uso": {
+          "$ref": "#/$defs/Comparabilidade/properties/uso"
+        },
+        "justificativa_uso": {
+          "$ref": "#/$defs/Comparabilidade/properties/justificativa_uso"
+        },
+        "dimensoes": {
+          "$ref": "#/$defs/Comparabilidade/properties/dimensoes"
+        },
+        "diferencas": {
+          "$ref": "#/$defs/Comparabilidade/properties/diferencas"
+        },
+        "unidade_compreendida": {
+          "$ref": "#/$defs/Comparabilidade/properties/unidade_compreendida"
+        },
+        "relacao_base": {
+          "$ref": "#/$defs/Comparabilidade/properties/relacao_base"
+        },
+        "escala": {
+          "$ref": "#/$defs/Comparabilidade/properties/escala"
+        },
+        "conversao": {
+          "$ref": "#/$defs/Comparabilidade/properties/conversao"
+        }
+      },
+      "required": [
+        "alvo",
+        "grau",
+        "justificativa",
+        "uso",
+        "justificativa_uso",
+        "dimensoes",
+        "diferencas",
+        "unidade_compreendida",
+        "relacao_base",
+        "escala"
+      ],
+      "additionalProperties": false
+    },
+    "ReavaliacaoPrecoEntrada": {
+      "type": "object",
+      "properties": {
+        "alvo": {
+          "$ref": "#/$defs/Comparabilidade/properties/alvo"
+        },
+        "grau": {
+          "$ref": "#/$defs/Comparabilidade/properties/grau"
+        },
+        "justificativa": {
+          "$ref": "#/$defs/Comparabilidade/properties/justificativa"
+        },
+        "uso": {
+          "$ref": "#/$defs/Comparabilidade/properties/uso"
+        },
+        "justificativa_uso": {
+          "$ref": "#/$defs/Comparabilidade/properties/justificativa_uso"
+        },
+        "dimensoes": {
+          "$ref": "#/$defs/Comparabilidade/properties/dimensoes"
+        },
+        "diferencas": {
+          "$ref": "#/$defs/Comparabilidade/properties/diferencas"
+        },
+        "unidade_compreendida": {
+          "$ref": "#/$defs/Comparabilidade/properties/unidade_compreendida"
+        },
+        "relacao_base": {
+          "$ref": "#/$defs/Comparabilidade/properties/relacao_base"
+        },
+        "escala": {
+          "$ref": "#/$defs/Comparabilidade/properties/escala"
+        },
+        "conversao": {
+          "$ref": "#/$defs/Comparabilidade/properties/conversao"
+        },
+        "substitui": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Referência da avaliação corrente quando substituída."
+        }
+      },
+      "required": [
+        "alvo",
+        "grau",
+        "justificativa",
+        "uso",
+        "justificativa_uso",
+        "dimensoes",
+        "diferencas",
+        "unidade_compreendida",
+        "relacao_base",
+        "escala"
+      ],
+      "additionalProperties": false
+    },
+    "precos_salvar_input": {
+      "type": "object",
+      "properties": {
+        "registro": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "operacao": {
+                  "const": "registrar",
+                  "type": "string"
+                },
+                "observacao": {
+                  "$ref": "#/$defs/ObservacaoPrecoEntrada"
+                },
+                "avaliacoes": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/AvaliacaoPrecoEntrada"
+                  },
+                  "minItems": 0
+                }
+              },
+              "required": [
+                "operacao",
+                "observacao"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "operacao": {
+                  "const": "avaliar",
+                  "type": "string"
+                },
+                "referencia": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "avaliacoes": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/ReavaliacaoPrecoEntrada"
+                  },
+                  "minItems": 1
+                }
+              },
+              "required": [
+                "operacao",
+                "referencia",
+                "avaliacoes"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "operacao": {
+                  "const": "corrigir",
+                  "type": "string"
+                },
+                "referencia": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "observacao": {
+                  "$ref": "#/$defs/ObservacaoPrecoEntrada"
+                },
+                "avaliacoes": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/AvaliacaoPrecoEntrada"
+                  },
+                  "minItems": 0
+                }
+              },
+              "required": [
+                "operacao",
+                "referencia",
+                "observacao",
+                "avaliacoes"
+              ],
+              "additionalProperties": false
+            }
+          ]
+        }
+      },
+      "required": [
+        "registro"
+      ],
+      "additionalProperties": false
+    },
+    "AvaliacaoPrecoSalva": {
+      "type": "object",
+      "properties": {
+        "avaliacao": {
+          "type": "string",
+          "minLength": 1
+        },
+        "uso_solicitado": {
+          "type": "string",
+          "enum": [
+            "principal",
+            "complementar",
+            "fora"
+          ]
+        },
+        "apta_ao_calculo": {
+          "type": "boolean",
+          "default": true
+        },
+        "impedimentos_calculo": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Impedimento"
+          },
+          "minItems": 0
+        },
+        "transformacao": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Transformacao"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "detalhes": {
+          "type": "object",
+          "properties": {
+            "referencia": {
+              "type": "string",
+              "minLength": 1
+            },
+            "avaliacao": {
+              "$ref": "#/$defs/Comparabilidade"
+            },
+            "revisao": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "referencia",
+            "avaliacao",
+            "revisao"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "avaliacao",
+        "uso_solicitado",
+        "apta_ao_calculo",
+        "impedimentos_calculo",
+        "detalhes",
+        "transformacao"
+      ],
+      "additionalProperties": false
+    },
+    "precos_salvar_output": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "estado": {
+              "type": "string",
+              "enum": [
+                "sucesso",
+                "vazio",
+                "parcial"
+              ]
+            },
+            "dados": {
+              "type": "object",
+              "properties": {
+                "observacao": {
+                  "$ref": "#/$defs/ObservacaoPreco"
+                },
+                "admissao": {
+                  "type": "string",
+                  "enum": [
+                    "admitida",
+                    "pendente"
+                  ]
+                },
+                "campos_pendentes": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "minItems": 0
+                },
+                "avaliacoes": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/AvaliacaoPrecoSalva"
+                  },
+                  "minItems": 0
+                }
+              },
+              "required": [
+                "observacao",
+                "admissao",
+                "campos_pendentes",
+                "avaliacoes"
+              ],
+              "additionalProperties": false
+            },
+            "impedimentos": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Impedimento"
+              },
+              "minItems": 0
+            },
+            "recibo": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Recibo"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "estado",
+            "dados",
+            "impedimentos",
+            "recibo"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "$ref": "#/$defs/FalhaFerramenta"
+        }
+      ]
     }
   },
   "$ref": "#/$defs/ToolRequest",
@@ -4884,8 +4984,7 @@
     "pergunta_concluir": "Encerra explicitamente uma pergunta e registra suas limitações. Uma resposta parcial pode ser registrada em progresso sem encerrar a pergunta.",
     "interface_navegar": "Muda a apresentação reversível da interface para abrir, destacar, filtrar ou restaurar dados.",
     "precos_consultar": "Consulta resumo, observações, amostra ou relatório calculado dos alvos informados. Preserva a população exata das estatísticas.",
-    "precos_observacao_salvar": "Salva um fato de preço sustentado por uma contratação e documento versionado. Corrige integralmente por referência explícita, com avaliações completas por alvo.",
-    "precos_comparabilidade_registrar": "Registra a avaliação qualitativa e o uso principal, complementar ou fora da amostra, com justificativa. A escala é a ativa para o trabalho. Decide a relação de base e a conversão aplicável na mesma operação.",
-    "precos_observacao_excluir_registro_indevido": "Exclui uma observação errada ou duplicada por referência exata e justificativa."
+    "precos_observacao_excluir_registro_indevido": "Exclui uma observação errada ou duplicada por referência exata e justificativa.",
+    "precos_salvar": "Registra, avalia ou corrige fatos de preço e avaliações por alvo com conversões fundamentadas em uma transação."
   }
 }

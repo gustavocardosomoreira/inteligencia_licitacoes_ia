@@ -66,10 +66,10 @@ def accumulated_message_text(events) -> str:
 async def test_cancel_observed_at_normal_exhaustion_does_not_restart_turn(
     isolated_agy_storage,
 ):
-    def precos_comparabilidade_registrar() -> dict:
+    def precos_salvar() -> dict:
         pytest.fail("Cancelled turn executed a tool")
 
-    context = price_context([precos_comparabilidade_registrar])
+    context = price_context([precos_salvar])
     control = TurnControl(context.workspace_id, "cancel-before-continuation")
 
     class Router(_PriceResearchTerminalBoundaryRouter):
@@ -131,10 +131,10 @@ async def test_cancelled_reader_does_not_start_another_chat_or_tool(monkeypatch)
         def __exit__(self, *_):
             return None
 
-    def precos_comparabilidade_registrar():
+    def precos_salvar():
         pytest.fail("CancelledError iniciou ferramenta")
 
-    context = price_context([precos_comparabilidade_registrar])
+    context = price_context([precos_salvar])
     control = TurnControl(context.workspace_id, "cancelled-reader")
     await control.cancel()
     events = [
@@ -148,7 +148,7 @@ async def test_cancelled_reader_does_not_start_another_chat_or_tool(monkeypatch)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("tool_name", ["documento_ler", "precos_observacao_salvar"])
+@pytest.mark.parametrize("tool_name", ["documento_ler", "precos_salvar"])
 async def test_intermediate_text_preserves_tool_events_without_resending_turn(
     isolated_agy_storage, tool_name
 ):
@@ -292,10 +292,10 @@ async def test_http_terminal_response_does_not_restart_turn(
             server.shutdown()
             server.server_close()
 
-    def precos_comparabilidade_registrar() -> dict:
+    def precos_salvar() -> dict:
         pytest.fail("Fatal model failure invoked a tool")
 
-    context = price_context([precos_comparabilidade_registrar])
+    context = price_context([precos_salvar])
     control = TurnControl(context.workspace_id, "fatal-http") if interactive else None
     events = [event async for event in WorkspaceAgentRuntime(
         MagicMock(), bridge_factory=lambda **_: Bridge(),
@@ -315,10 +315,10 @@ async def test_normal_stop_does_not_restart_turn(isolated_agy_storage, mode):
             self.calls.append(messages)
             yield final_chunk()
 
-    def precos_comparabilidade_registrar() -> dict:
+    def precos_salvar() -> dict:
         pytest.fail("Unexpected tool call")
 
-    context = price_context([] if mode == "tool_unavailable" else [precos_comparabilidade_registrar])
+    context = price_context([] if mode == "tool_unavailable" else [precos_salvar])
     if mode == "no_investigation":
         context.metadata.pop("investigation_id")
     if mode == "benchmarking":

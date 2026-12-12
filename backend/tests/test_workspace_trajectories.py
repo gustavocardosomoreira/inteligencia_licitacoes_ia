@@ -266,7 +266,7 @@ async def test_runtime_enables_only_main_start_subagent_and_disables_nested_chil
     def documento_ler():
         pass
 
-    def precos_observacao_salvar():
+    def precos_salvar():
         pass
 
     def precos_consultar():
@@ -283,7 +283,7 @@ async def test_runtime_enables_only_main_start_subagent_and_disables_nested_chil
         maestro_instructions="",
         user_message="analisar profundamente o candidato 1",
         metadata={"system_prompt": "prompt"},
-        tools=[documento_ler, precos_observacao_salvar, precos_consultar, buscar_pncp],
+        tools=[documento_ler, precos_salvar, precos_consultar, buscar_pncp],
     )
     runtime = WorkspaceAgentRuntime(
         MagicMock(), bridge_factory=lambda **_: Bridge(), agent_factory=FakeAgent
@@ -303,7 +303,7 @@ async def test_runtime_enables_only_main_start_subagent_and_disables_nested_chil
     assert child.capabilities.enabled_tools == []
     assert {tool.__name__ for tool in child.tools} == {
         "documento_ler",
-        "precos_observacao_salvar",
+        "precos_salvar",
         "precos_consultar",
     }
 

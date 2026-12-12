@@ -364,6 +364,10 @@ class PriceResearchCases:
             sort_keys=True, ensure_ascii=False, separators=(",", ":"),
         )
         operation_id = "price-source:" + hashlib.sha256(identity.encode("utf-8")).hexdigest()
+        if contract_fact or replace_id is not None:
+            lock_progress_workspace(db, workspace_id)
+            if revision:
+                self.require_active_revision(db, context, workspace_id, revision)
         existing = next((
             item for item in self._evidence.list_observations(
                 db, workspace_id, candidate_id=candidate_id,
@@ -379,7 +383,6 @@ class PriceResearchCases:
         evaluations = replacement_evaluations or []
         current_by_target = {}
         if replace_id is not None:
-            lock_progress_workspace(db, workspace_id)
             self._authorize(context, action="price_research.observation.create",
                             workspace_id=workspace_id, resource_kind="price_observation",
                             resource_id=replace_id)
@@ -394,8 +397,6 @@ class PriceResearchCases:
             current_targets = set(current_by_target)
             if not current_targets.issubset({key for key, _ in evaluations}):
                 raise ValueError("Informe as avaliações completas de todos os alvos já avaliados.")
-        elif evaluations:
-            raise ValueError("Avaliações nesta operação são exigidas somente na correção de um fato.")
         try:
             result = self.create_observation(
                 db, context, workspace_id,
@@ -419,18 +420,15 @@ class PriceResearchCases:
                 admission_operation_id=operation_id,
                 allow_incomplete_source=contract_fact,
                 replace_id=replace_id,
-                commit=replace_id is None,
+                commit=replace_id is None and not contract_fact,
                 **facts,
             )
-            if replace_id is not None:
-                for key, evaluation in evaluations:
-                    current = current_by_target.get(key)
-                    self.assess_qualitative(
-                        db, context, workspace_id, revision=revision, target_key=key,
-                        evaluation=evaluation,
-                        supersedes=current.id if current is not None else None,
-                        commit=False,
-                    )
+            assessment_results = []
+            if contract_fact or replace_id is not None:
+                assessment_results = self._save_qualitative_evaluations(
+                    db, context, workspace_id, revision, result["id"], evaluations,
+                    correction_targets=current_by_target if replace_id is not None else None,
+                )
                 db.commit()
         except Exception:
             db.rollback()
@@ -439,6 +437,7 @@ class PriceResearchCases:
             "status": "replaced" if replace_id else "already_recorded" if existing is not None else "recorded",
             "observation_id": result["id"],
             "observation": result,
+            "assessments": assessment_results,
             "source_ref": source_ref,
         }
 
@@ -890,6 +889,52 @@ class PriceResearchCases:
             )
         ]
 
+    def _save_qualitative_evaluations(
+        self, db, context, workspace_id, revision, observation_id, evaluations, *,
+        correction_targets=None,
+    ):
+        if not evaluations:
+            return []
+        prior = {
+            row.reference_target_key: row.id
+            for row in self._evidence.list_assessments(
+                db, workspace_id, observation_id, referential_revision=revision,
+            )
+            if row.qualitative_json
+        }
+        results = []
+        for key, evaluation in evaluations:
+            evaluation = dict(evaluation)
+            supersedes = evaluation.pop("substitui", None)
+            if correction_targets is not None:
+                current = correction_targets.get(key)
+                supersedes = current.id if current is not None else None
+            row = self.assess_qualitative(
+                db, context, workspace_id, revision=revision, target_key=key,
+                evaluation={**evaluation, "observacao": observation_id},
+                supersedes=supersedes, commit=False,
+            )
+            status = "created" if key not in prior else "updated" if supersedes else "existing"
+            results.append({"assessment": row, "status": status})
+        return results
+
+    def assess_price_observation(
+        self, db, context, workspace_id, observation_id, *, revision, evaluations,
+    ):
+        """Save judgments together, leaving source facts and omitted targets untouched."""
+        try:
+            lock_progress_workspace(db, workspace_id)
+            self.require_active_revision(db, context, workspace_id, revision)
+            observation = self.get_observation(db, context, workspace_id, observation_id)
+            assessments = self._save_qualitative_evaluations(
+                db, context, workspace_id, revision, observation_id, evaluations,
+            )
+            db.commit()
+            return {"observation": observation, "assessments": assessments}
+        except Exception:
+            db.rollback()
+            raise
+
     def assess_qualitative(
         self, db: Session, context: ExecutionContext, workspace_id: str, *,
         revision: str, target_key: str, evaluation: dict[str, Any],
@@ -918,7 +963,9 @@ class PriceResearchCases:
                 reference_target_key=target_key, evaluation=evaluation, supersedes=supersedes,
                 commit=False,
             )
-            if conversion is not None:
+            if conversion is not None and not self._evidence.list_price_basis_transformations(
+                db, workspace_id, assessment_id=row.id,
+            ):
                 self.create_price_basis_transformation(
                     db, context, workspace_id, evaluation["observacao"], row.id,
                     relation={"derivada_global": "derived_from_global", "convertida": "converted_basis"}[relation],

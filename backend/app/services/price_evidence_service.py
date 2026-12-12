@@ -470,6 +470,12 @@ class PriceEvidenceService:
                 db.commit()
                 db.refresh(replacement)
             return replacement
+        # SQLite legacy transaction mode needs a real outer transaction
+        # before SAVEPOINT, otherwise releasing it commits the observation.
+        if not commit and db.get_bind().dialect.name == "sqlite":
+            connection = db.connection()
+            if not connection.connection.driver_connection.in_transaction:
+                connection.exec_driver_sql("BEGIN")
         try:
             with db.begin_nested():
                 db.add(observation)
@@ -882,9 +888,17 @@ class PriceEvidenceService:
         )
         if current is not None:
             self._remove_dependent_findings(db, workspace_id, set(), {current.id})
-            db.query(PriceBasisTransformation).filter_by(
-                workspace_id=workspace_id, assessment_id=current.id,
-            ).delete(synchronize_session=False)
+            previous = _loads(current.qualitative_json, {})
+            keep_conversion = (
+                current.evidence_satisfied
+                and previous.get("relacao_base") == payload["relacao_base"]
+                and previous.get("conversao") == payload["conversao"]
+                and payload["conversao"] is not None
+            )
+            if not keep_conversion:
+                db.query(PriceBasisTransformation).filter_by(
+                    workspace_id=workspace_id, assessment_id=current.id,
+                ).delete(synchronize_session=False)
             for column in PriceComparabilityAssessment.__table__.columns:
                 if column.name not in {"id", "workspace_id", "observation_id",
                                        "referential_revision", "reference_target_key", "created_at"}:

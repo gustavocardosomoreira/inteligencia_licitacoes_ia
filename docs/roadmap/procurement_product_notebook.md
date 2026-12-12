@@ -1,5 +1,22 @@
 # Caderno de produto e prática de licitações
 
+## 2026-12-12 — ferramenta única para preços e avaliações
+
+- **DECIDIDO** — `precos_salvar` reúne registro factual, comparabilidade e
+  conversão. A entrada distingue registrar um preço novo, avaliar um preço
+  existente e corrigir um erro factual. O registro novo pode conter avaliações
+  já fundamentadas, vinculadas pelo backend ao preço criado. A reavaliação recebe
+  a referência existente e os julgamentos completos dos alvos informados. A
+  correção factual recebe o fato completo e as avaliações afetadas da revisão
+  ativa. A chamada é atômica.
+- **DECIDIDO** — a reavaliação pode responder a feedback sem reenviar os fatos
+  da fonte. Preço e avaliação conservam suas identidades e o julgamento segue
+  vinculado ao referencial confirmado usado na comparação.
+- **PRÁTICA** — registrar um preço exige compreender descrição, unidade,
+  quantidade e período. O primeiro número de uma tabela pode depender de notas
+  e definições nas páginas seguintes. O estudo de 19 PDFs registra exemplos e
+  limites em `docs/research/2026-12-12-price-tool-pdf-study.md`.
+
 ## 2026-12-11 — avaliação de comparabilidade e conversão
 
 - **DECIDIDO** — para uma observação e um alvo, o Maestro avalia a

@@ -99,8 +99,8 @@ DOMAIN_TOOL_NAMES = {
     "contratacoes_listar", "contratacao_detalhes", "itens_referencia_listar",
     "documentos_listar", "documento_ler", "pncp_expandir",
     "pergunta_iniciar", "progresso_consultar", "progresso_registrar", "pergunta_concluir",
-    "precos_consultar", "precos_observacao_salvar",
-    "precos_observacao_excluir_registro_indevido", "precos_comparabilidade_registrar",
+    "precos_consultar", "precos_salvar",
+    "precos_observacao_excluir_registro_indevido",
 }
 
 

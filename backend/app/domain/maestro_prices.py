@@ -39,13 +39,6 @@ def _response(data, *, blockers=None, receipt=None, empty=False):
     }
 
 
-def _receipt(operation, reference, *, existing=False):
-    return {
-        "operacao": operation, "criados": [] if existing else [reference],
-        "atualizados": [], "ja_existentes": [reference] if existing else [], "falhas": [],
-    }
-
-
 def _proof(row):
     try:
         locator = json.loads(row.get("evidence_locator") or "{}")
@@ -168,77 +161,126 @@ def create_price_contract_tools(
             requested_goal=goals.get(reference_item_id(workspace_id, target["key"])),
         )
 
-    def precos_observacao_salvar(
-        observacao: dict, substitui: str | None = None, avaliacoes: list[dict] | None = None,
-    ) -> dict:
-        """Salva o fato de fonte a partir de documento_lido e trechos comprovados.
-        Para corrigir um fato, informe sua referência em substitui, todos os campos
-        da observação e avaliações completas de todos os alvos já avaliados na
-        revisão vigente. A referência do fato permanece. Conversões anteriores
-        precisam ser novamente fundamentadas com os fatos corrigidos.
-        Na criação, deixe substitui e avaliacoes nulos.
-        Use em documento e trechos os identificadores retornados por documento_ler,
-        sem copiar o texto dos trechos. Guarde dados.observacao.referencia para avaliar o fato.
-        Campos desconhecidos permanecem nulos; nova leitura pode completar a evidência.
-        Em observacoes, registre ressalvas e o fundamento de campos inferidos do documento.
-        A observação é independente do alvo e não estabelece comparabilidade.
-        item_fonte identifica o item ou lote no documento examinado (número ou
-        descrição identificadora se não numerado), nunca a referência do alvo.
+    def precos_salvar(registro: dict) -> dict:
+        """Registra, avalia ou corrige um preço e suas avaliações em uma chamada.
+        registro.operacao=registrar: informe observacao com o fato completo e,
+        opcionalmente, avaliacoes fundamentadas por alvo. O backend vincula o preço.
+        registro.operacao=avaliar: informe referencia do preço existente e avaliacoes
+        completas dos alvos pertinentes. Use substitui na avaliação existente.
+        Alvos omitidos permanecem intactos; não reenvie o fato.
+        registro.operacao=corrigir: informe referencia, observacao completa e
+        avaliacoes de todos os alvos já avaliados na revisão vigente. O backend
+        mantém as referências do preço e avaliações; fundamente novamente as conversões.
+        Em observacao, use documento e trechos retornados por documento_ler.
+        item_fonte identifica o item ou lote no documento, não o alvo da pesquisa.
+        Campos factuais desconhecidos ficam nulos; registre ressalvas em observacoes.
+        Consulte precos_consultar para escala_ativa, referências e situação da coleta.
+        Use a escala e categoria vigentes; justifique grau, diferenças, relação de
+        base e uso da amostra. Informe conversao com operandos comprovados, ou null
+        quando não se aplicar ou faltarem provas. Avaliações são independentes por alvo.
         """
-        if observacao["item_fonte"].startswith("refitem_"):
+        operation = registro["operacao"]
+        fact = registro.get("observacao")
+        reference = registro.get("referencia")
+        evaluations = registro.get("avaliacoes") or []
+        if fact and fact["item_fonte"].startswith("refitem_"):
             return falha("item_fonte_invalido", "Informe o item ou lote do documento, não o alvo da pesquisa.",
-                         ["observacao.item_fonte"], "Use a numeração do documento ou a descrição identificadora do item.")
+                         ["registro.observacao.item_fonte"], "Use a numeração do documento ou a descrição identificadora do item.")
         try:
-            replacements = []
-            if avaliacoes:
-                revision, targets = revision_and_targets()
+            revision, targets = (revision_and_targets()
+                                 if evaluations or operation == "avaliar"
+                                 else (requested_revision, {}))
+            entries = []
+            if evaluations:
+                scale = referentials.comparability_scale(db, workspace_id, revision)
+                labels = [row["rotulo"] for row in scale["categorias"]]
                 seen = set()
-                for evaluation in avaliacoes:
+                for evaluation in evaluations:
                     target = targets.get(evaluation["alvo"])
-                    if not substitui or evaluation["observacao"] != substitui:
-                        raise ValueError("Cada avaliação deve citar a observação substituída.")
                     if target is None or target["key"] in seen:
                         raise ValueError("Informe uma avaliação por alvo vigente, sem duplicação.")
                     seen.add(target["key"])
-                    replacements.append((target["key"], evaluation))
-            result = cases.admit_source_observation(
-                db, context, workspace_id, source_ref=observacao["documento"],
-                referential_revision=requested_revision, contract_fact=True,
-                observed_at=observacao["data_preco"],
-                notes=observacao.get("observacoes"),
-                replace_id=substitui, replacement_evaluations=replacements,
-                proposal={
-                    "item_key": observacao["item_fonte"],
-                    "observation_level": "lot" if observacao["nivel"] == "lote" else "item",
-                    "description": observacao["descricao"], "price_basis": PRICE_BASE[observacao["base_preco"]],
-                    "passage_ids": observacao["trechos"], "unit": observacao["unidade"],
-                    "quantity": observacao["quantidade"], "unit_price": observacao["preco_unitario"],
-                    "total_price": observacao["preco_total"],
-                },
-            )
-            if result["status"] not in {"recorded", "already_recorded", "replaced"}:
-                return falha(result.get("code", result["status"]),
-                             result.get("error", "Confira o documento e os trechos."), ["observacao"],
-                             "Leia o documento e use documento_lido e as referências dos trechos devolvidos.")
+                    if evaluation["escala"] != scale["referencia"] or evaluation["grau"] not in labels:
+                        return falha("escala_invalida",
+                                     f"Escala ativa: {scale['referencia']}. Categorias válidas: {', '.join(labels)}.",
+                                     ["registro.avaliacoes.escala", "registro.avaliacoes.grau"],
+                                     "Use a referência exata e a categoria adequada ou consulte precos_consultar com visao=resumo.")
+                    entries.append((target["key"], evaluation))
+            if operation == "avaliar":
+                if not _proof(cases.get_observation(db, context, workspace_id, reference)):
+                    raise ValueError("A referência não identifica uma observação de fonte documental.")
+                result = cases.assess_price_observation(
+                    db, context, workspace_id, reference, revision=revision, evaluations=entries,
+                )
+            else:
+                result = cases.admit_source_observation(
+                    db, context, workspace_id, source_ref=fact["documento"],
+                    referential_revision=revision, contract_fact=True,
+                    observed_at=fact["data_preco"], notes=fact.get("observacoes"),
+                    replace_id=reference, replacement_evaluations=entries,
+                    proposal={
+                        "item_key": fact["item_fonte"],
+                        "observation_level": "lot" if fact["nivel"] == "lote" else "item",
+                        "description": fact["descricao"], "price_basis": PRICE_BASE[fact["base_preco"]],
+                        "passage_ids": fact["trechos"], "unit": fact["unidade"],
+                        "quantity": fact["quantidade"], "unit_price": fact["preco_unitario"],
+                        "total_price": fact["preco_total"],
+                    },
+                )
+                if result["status"] not in {"recorded", "already_recorded", "replaced"}:
+                    return falha(result.get("code", result["status"]),
+                                 result.get("error", "Confira o documento e os trechos."), ["registro.observacao"],
+                                 "Leia o documento e use documento_lido e as referências dos trechos devolvidos.")
             row = _observation(result["observation"])
             pending = [field for field in ("unidade", "quantidade", "data_preco") if row[field] is None]
             if row["preco_unitario"] is None and row["preco_total"] is None:
                 pending.extend(["preco_unitario", "preco_total"])
             blockers = [_block("campos_pendentes", "Há dados da fonte a esclarecer.", pending,
                                "Leia outros trechos e registre o fato completo.")] if pending else []
-            receipt = _receipt("precos_observacao_salvar", row["referencia"],
-                               existing=result["status"] == "already_recorded")
-            if result["status"] == "replaced":
-                receipt["criados"] = []
-                receipt["atualizados"] = [row["referencia"]]
+            receipt = {"operacao": "precos_salvar", "criados": [], "atualizados": [],
+                       "ja_existentes": [], "falhas": []}
+            fact_status = {"recorded": "criados", "replaced": "atualizados",
+                           "already_recorded": "ja_existentes"}
+            receipt[fact_status.get(result.get("status"), "ja_existentes")].append(row["referencia"])
+            saved = []
+            for item in result["assessments"]:
+                assessment = item["assessment"]
+                evaluation = assessment["qualitative"]
+                proj = projection(revision, targets[evaluation["alvo"]])
+                calculation_blockers = _projection_blockers(proj) if evaluation["uso"] == "principal" else []
+                blockers.extend(calculation_blockers)
+                projected = next(value for value in proj["observations"]
+                                 if value["assessment"]["id"] == assessment["id"])
+                conversion = projected["transformation"]
+                transformed = _transformation(conversion, projected, assessment) if conversion and all(
+                    divisor.get("support") for divisor in conversion["divisors"]
+                ) else None
+                saved.append({
+                    "avaliacao": assessment["id"], "detalhes": _evaluation(assessment),
+                    "uso_solicitado": evaluation["uso"], "apta_ao_calculo": projected["primary_sample"],
+                    "impedimentos_calculo": calculation_blockers, "transformacao": transformed,
+                })
+                receipt[{"created": "criados", "updated": "atualizados",
+                         "existing": "ja_existentes"}[item["status"]]].append(assessment["id"])
+            if not saved and operation == "registrar":
+                active = referentials.active_revision_id(db, workspace_id)
+                if not active or not cases.list_assessments(
+                    db, context, workspace_id, row["referencia"], referential_revision=active,
+                ):
+                    blockers.append(_block("avaliacao_pendente", "Preço registrado sem avaliação por alvo.",
+                                           [row["referencia"]], "Avalie os alvos pertinentes quando houver fundamento."))
             return _response({
                 "observacao": row, "admissao": "pendente" if pending else "admitida",
-                "campos_pendentes": pending,
+                "campos_pendentes": pending, "avaliacoes": saved,
             }, blockers=blockers, receipt=receipt)
         except DocumentSourceError as exc:
-            return falha(exc.code, str(exc), ["observacao.documento", "observacao.trechos"])
+            db.rollback()
+            return falha(exc.code, str(exc), ["registro"])
         except ValueError as exc:
-            return falha("observacao_invalida", str(exc), ["observacao"])
+            db.rollback()
+            return falha("avaliacao_invalida" if operation == "avaliar" else "observacao_invalida",
+                         str(exc), ["registro"],
+                         "Consulte precos_consultar com visao=observacoes para recuperar as referências e avaliações vigentes.")
 
     def precos_observacao_excluir_registro_indevido(observacao: str, justificativa: str) -> dict:
         """Exclui uma única observação errada ou duplicada, com referência exata e justificativa.
@@ -250,58 +292,6 @@ def create_price_contract_tools(
         except ValueError as exc:
             db.rollback()
             return falha("exclusao_invalida", str(exc), ["observacao", "justificativa"])
-
-    def precos_comparabilidade_registrar(avaliacao: dict, substitui: str | None = None) -> dict:
-        """Registra avaliação qualitativa revisionada e uso explícito por alvo.
-        Em avaliacao.observacao, use dados.observacao.referencia do registro do fato
-        ou a referencia em dados.observacoes de precos_consultar. Em alvo, use a
-        referência de itens_referencia_listar ou de dados.alvos em precos_consultar.
-        Obtenha a escala com precos_consultar (visao=resumo). Use exatamente
-        escala_ativa.referencia em escala e um rótulo de escala_ativa.categorias
-        em grau. Não invente identificadores nem atribua percentuais à escala.
-        Decida a relação de base e a conversão aplicável na mesma avaliação.
-        Em conversao, informe o campo de valor, as bases e os divisores comprovados
-        em trechos documentais. Se não for aplicável ou faltarem provas, use null
-        ou omita; uma relação que exige conversão sem operandos bloqueia o cálculo.
-        Para corrigir uma avaliação, informe sua referência em substitui e
-        reapresente os operandos quando a conversão ainda for aplicável.
-        """
-        try:
-            revision, targets = revision_and_targets()
-            target = targets.get(avaliacao["alvo"])
-            if not target:
-                raise ValueError("O alvo não pertence à revisão ativa da pesquisa.")
-            scale = referentials.comparability_scale(db, workspace_id, revision)
-            labels = [row["rotulo"] for row in scale["categorias"]]
-            if avaliacao["escala"] != scale["referencia"] or avaliacao["grau"] not in labels:
-                return falha("escala_invalida",
-                             f"Escala ativa: {scale['referencia']}. Categorias válidas: {', '.join(labels)}.",
-                             ["avaliacao.escala", "avaliacao.grau"],
-                             "Use a referência exata e a categoria adequada ou consulte precos_consultar com visao=resumo.")
-            prior = cases.list_assessments(db, context, workspace_id, avaliacao["observacao"])
-            row = cases.assess_qualitative(
-                db, context, workspace_id, revision=revision, target_key=target["key"],
-                evaluation=avaliacao, supersedes=substitui,
-            )
-            proj = projection(revision, target)
-            blockers = _projection_blockers(proj) if avaliacao["uso"] == "principal" else []
-            projected = next(item for item in proj["observations"] if item["assessment"]["id"] == row["id"])
-            apt = projected["primary_sample"]
-            conversion = projected["transformation"]
-            transformed = _transformation(conversion, projected, row) if conversion and all(
-                divisor.get("support") for divisor in conversion["divisors"]
-            ) else None
-            return _response({
-                "avaliacao": row["id"], "uso_solicitado": avaliacao["uso"],
-                "apta_ao_calculo": apt, "impedimentos_calculo": blockers,
-                "transformacao": transformed,
-            }, blockers=blockers, receipt=_receipt(
-                "precos_comparabilidade_registrar", row["id"],
-                existing=any(item["id"] == row["id"] for item in prior),
-            ))
-        except ValueError as exc:
-            return falha("avaliacao_invalida", str(exc), ["avaliacao", "substitui"],
-                         "Consulte precos_consultar com visao=observacoes para recuperar as referências e avaliações vigentes.")
 
     def precos_consultar(
         visao: str, alvos: list[str] | None, contratacao: str | None,
@@ -403,5 +393,4 @@ def create_price_contract_tools(
         except ValueError as exc:
             return falha("consulta_invalida", str(exc), ["alvos", "contratacao", "observacao", "pagina", "transformacao"])
 
-    return [precos_consultar, precos_observacao_salvar, precos_observacao_excluir_registro_indevido,
-            precos_comparabilidade_registrar]
+    return [precos_consultar, precos_salvar, precos_observacao_excluir_registro_indevido]

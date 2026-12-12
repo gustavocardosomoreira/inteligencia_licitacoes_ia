@@ -22,6 +22,7 @@ const TOOL_LABELS = {
   listar_fontes_referenciais: 'Consultando fontes',
   ler_fonte_referencial: 'Lendo referência',
   consultar_pesquisa_precos: 'Consultando preços',
+  precos_salvar: 'Registrando preço e avaliação',
   precos_observacao_salvar: 'Registrando preço',
   precos_observacao_excluir_registro_indevido: 'Excluindo registro indevido',
   precos_comparabilidade_registrar: 'Registrando comparabilidade',

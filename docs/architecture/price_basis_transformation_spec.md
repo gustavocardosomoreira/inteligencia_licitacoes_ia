@@ -5,8 +5,8 @@
 `blocks`: `#131`
 `related`: `#99`, `#128`, ADR-012
 
-Updated 2026-12-11. The post-review decisions for #193 establish qualitative
-comparability and a single operation for assessment and applicable conversion.
+Updated 2026-12-12. The post-review decisions for #193 establish qualitative
+comparability and a single price-saving tool with explicit operations.
 
 ## Purpose
 
@@ -21,10 +21,12 @@ reflect the corrected facts. An earlier transformation cannot silently be reused
 for changed operands. Assessment correction is explicit per target within the
 same revision; a change to the Research Referential still creates a successor revision.
 
-`precos_comparabilidade_registrar` receives the qualitative assessment and any
-applicable evidence-backed transformation as one decision. Maestro provides the
-applicable operands when creating or replacing the assessment. The application
-validates and calculates the transformation and persists the pair atomically.
+`precos_salvar` receives the qualitative assessment and any applicable
+evidence-backed transformation as one decision. It accepts a new source
+observation with its assessments, an assessment-only write to an existing
+observation, or a factual correction with the affected assessments. Maestro
+provides the applicable operands when creating or replacing an assessment. The
+application validates and calculates the transformation and persists the call atomically.
 The source price and the transformation retain their separate audit records.
 
 The revision-specific comparability assessment owns the relation between that observation and the requested price basis:

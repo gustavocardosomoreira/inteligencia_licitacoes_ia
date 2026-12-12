@@ -538,13 +538,10 @@ def test_focused_child_has_no_generic_analysis_write_and_keeps_price_admission_t
     def documento_ler():
         return None
 
-    def precos_observacao_salvar():
+    def precos_salvar():
         return None
 
     def precos_consultar():
-        return None
-
-    def precos_comparabilidade_registrar():
         return None
 
     def precos_base_transformar():
@@ -557,9 +554,8 @@ def test_focused_child_has_no_generic_analysis_write_and_keeps_price_admission_t
         [
             contratacao_detalhes,
             documento_ler,
-            precos_observacao_salvar,
+            precos_salvar,
             precos_consultar,
-            precos_comparabilidade_registrar,
             precos_base_transformar,
             salvar_analise,
         ]
@@ -567,9 +563,8 @@ def test_focused_child_has_no_generic_analysis_write_and_keeps_price_admission_t
     child_tool_names = {tool.__name__ for tool in config.tools}
 
     assert "documento_ler" in child_tool_names
-    assert "precos_observacao_salvar" in child_tool_names
+    assert "precos_salvar" in child_tool_names
     assert "precos_consultar" in child_tool_names
-    assert "precos_comparabilidade_registrar" in child_tool_names
     assert "precos_base_transformar" not in child_tool_names
     assert "salvar_analise" not in child_tool_names
     assert "fonte" in config.system_instructions.lower()

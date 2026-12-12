@@ -54,7 +54,7 @@ A [ADR-012](../adr/ADR-012-auditable-price-evidence-and-directional-objectives.m
 definem as regras aprovadas para esta etapa e prevalecem sobre os trechos
 anteriores da #193 em conflito. A comparabilidade é qualitativa na escala ativa,
 com uso explícito por alvo; o score percentual fica somente como alternativa
-futura documentada. `precos_observacao_salvar` cria ou substitui integralmente a
+futura documentada. `precos_salvar` cria ou substitui integralmente a
 observação de uma contratação a partir de documento versionado, mantendo o ID
 na correção. Avaliações afetadas são substituídas explicitamente por alvo na
 revisão vigente, sem reaproveitamento de transformações incompatíveis.
@@ -73,10 +73,35 @@ relatório confirma que o histórico entrega os bytes originais após mudanças 
 pesquisa. A migração foi validada localmente com dados históricos de teste.
 
 A rodada seguinte removeu o catálogo legado de execução. O Maestro registra a
-comparabilidade e a conversão aplicável em `precos_comparabilidade_registrar`,
-em uma transação. O painel da prévia mostra referências aptas e pendentes antes
+preço, comparabilidade e conversão aplicável em `precos_salvar`, em uma
+transação. A operação de avaliação usa a referência do preço existente e altera
+somente os julgamentos dos alvos informados. A operação de correção exige o
+registro factual completo e as avaliações afetadas na revisão ativa.
+O painel da prévia mostra referências aptas e pendentes antes
 da emissão. Falhas de download de PDF usam o aviso do aplicativo e identificam
 o Workspace de origem quando o usuário já mudou de espaço.
+
+O eval focal com Nemotron 3.5 Super VL em 2026-12-12 exercitou a ferramenta
+unificada pela rota AG-UI em dois turnos, com configuração DEV lida em modo
+somente leitura e estado local descartável. O primeiro turno salvou preço anual,
+comparabilidade e conversão mensal. O segundo reavaliou sem alterar o fato nem
+seus identificadores. Os payloads aceitos são válidos no schema final. O resultado
+é parcial, com três tentativas de salvamento por turno até corrigir referências,
+escala e substituição. O harness bloqueou 14 tentativas de PNCP externo.
+O modo de correção factual tem regressões determinísticas; o eval real
+exercitou registro e reavaliação. O pacote foi capturado pelo CLI canônico.
+
+Validação da ferramenta única em 2026-12-12, na branch local. Backend completo
+com 1687 testes aprovados, 16 pulados e quatro falhas. Três falhas já eram
+conhecidas (arquivo do adaptador antigo, import antigo do runtime e ordem de
+eventos AGY). O quarto teste, de timeout do Router, passou na reexecução isolada.
+Frontend com 417 testes aprovados e a falha conhecida de restauração da conversa.
+Build aprovado. As três revisões independentes identificaram zero regressões
+novas. Spec levantou dois comportamentos herdados por análise estática, ainda
+pendentes de avaliação de escopo: uma correção pode trocar a contratação de
+origem e repetição de uma substituição idêntica pode invalidar achados.
+Padrões teve zero achados. Holística sugeriu mensagens de recuperação mais
+específicas para referências inválidas, apoiada nos erros do eval real.
 
 Contrato atual: [ponte completa](../architecture/maestro_agui_full_bridge_contract.md)
 e [migração da conversa](../architecture/maestro_assistant_ui_migration.md).

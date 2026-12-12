@@ -44,11 +44,12 @@ def test_price_research_catalog_admits_agent_interpretation_without_nested_infer
 
     assert {
         "precos_consultar",
-        "precos_observacao_salvar",
+        "precos_salvar",
         "precos_observacao_excluir_registro_indevido",
-        "precos_comparabilidade_registrar",
     } <= set(tools)
     assert {
+        "precos_observacao_salvar",
+        "precos_comparabilidade_registrar",
         "registrar_observacao_preco",
         "consultar_pesquisa_precos",
         "registrar_comparabilidade_preco",
@@ -73,9 +74,8 @@ def test_native_child_receives_the_same_source_admission_and_resume_operations(s
 
     assert {
         "documento_ler",
-        "precos_observacao_salvar",
+        "precos_salvar",
         "precos_consultar",
-        "precos_comparabilidade_registrar",
     } <= names
 
 
@@ -163,11 +163,11 @@ def test_qualitative_price_contract_preserves_explicit_selection(admitted_docume
                 nivel="lote", descricao=proposal["description"], base_preco="homologado",
                 unidade="conjunto/mês", quantidade=None, preco_unitario=3200,
                 preco_total=None, data_preco=None)
-    rejected = call("precos_observacao_salvar", observacao={**fact, "trechos": ["inventado"]})
+    rejected = call("precos_salvar", registro=dict(operacao="registrar", observacao={**fact, "trechos": ["inventado"]}))
     assert rejected["estado"] == "rejeitado"
-    rejected_target = call("precos_observacao_salvar", observacao={**fact, "item_fonte": target})
+    rejected_target = call("precos_salvar", registro=dict(operacao="registrar", observacao={**fact, "item_fonte": target}))
     assert rejected_target["impedimentos"][0]["codigo"] == "item_fonte_invalido"
-    admitted = call("precos_observacao_salvar", observacao=fact)
+    admitted = call("precos_salvar", registro=dict(operacao="registrar", observacao=fact))
     assert admitted["estado"] == "parcial"
     observation = admitted["dados"]["observacao"]["referencia"]
     unassessed = call("precos_consultar", visao="observacoes", alvos=[target], contratacao=None,
@@ -175,22 +175,21 @@ def test_qualitative_price_contract_preserves_explicit_selection(admitted_docume
                       transformacao=None, incluir_historico=False)["dados"]
     assert unassessed["observacoes"][0]["referencia"] == observation
     assert unassessed["avaliacoes"] == []
-    assert call("precos_observacao_salvar", observacao=fact)["dados"]["observacao"]["referencia"] == observation
-    evaluation = dict(observacao=observation, alvo=target, grau="Alta", justificativa="Mesma manutenção mensal do conjunto.",
+    assert call("precos_salvar", registro=dict(operacao="registrar", observacao=fact))["dados"]["observacao"]["referencia"] == observation
+    evaluation = dict(alvo=target, grau="Alta", justificativa="Mesma manutenção mensal do conjunto.",
                       uso="complementar", justificativa_uso="Conferir a fonte.", dimensoes=[], diferencas=[],
                       unidade_compreendida=True, relacao_base="mesma_base", escala=initial["escala_ativa"]["referencia"])
-    wrong_scale = call("precos_comparabilidade_registrar", avaliacao={**evaluation, "escala": "inventada"}, substitui=None)
+    wrong_scale = call("precos_salvar", registro=dict(operacao="avaliar", referencia=observation, avaliacoes=[{**{**evaluation, "escala": "inventada"}, "substitui": None}]))
     error = wrong_scale["impedimentos"][0]
     assert error["codigo"] == "escala_invalida"
     assert initial["escala_ativa"]["referencia"] in error["mensagem"]
     assert "Alta" in error["mensagem"]
     assert "precos_consultar" in error["recuperacao"]
-    assessed = call("precos_comparabilidade_registrar", avaliacao=evaluation, substitui=None)
-    assert assessed["dados"]["uso_solicitado"] == "complementar"
+    assessed = call("precos_salvar", registro=dict(operacao="avaliar", referencia=observation, avaliacoes=[{**evaluation, "substitui": None}]))
+    assert assessed["dados"]["avaliacoes"][0]["uso_solicitado"] == "complementar"
     assert consult()["relatorios"][0]["estatisticas"]["quantidade"] == 0
-    revised = call("precos_comparabilidade_registrar", avaliacao={**evaluation, "uso": "principal", "justificativa_uso": "Preço mensal comprovado."},
-                   substitui=assessed["dados"]["avaliacao"])
-    assert revised["dados"]["apta_ao_calculo"]
+    revised = call("precos_salvar", registro=dict(operacao="avaliar", referencia=observation, avaliacoes=[{**{**evaluation, "uso": "principal", "justificativa_uso": "Preço mensal comprovado."}, "substitui": assessed["dados"]["avaliacoes"][0]["avaliacao"]}]))
+    assert revised["dados"]["avaliacoes"][0]["apta_ao_calculo"]
     report = consult()["relatorios"][0]
     assert report["observacoes_incluidas"] == [observation]
     assert report["estatisticas"]["mediana"] == 3200
@@ -198,7 +197,7 @@ def test_qualitative_price_contract_preserves_explicit_selection(admitted_docume
                    observacao=observation, pagina={"limite": 5, "continuacao": None},
                    transformacao=None, incluir_historico=True)["dados"]
     assert {row["referencia"] for row in history["avaliacoes"]} == {
-        assessed["dados"]["avaliacao"], revised["dados"]["avaliacao"],
+        assessed["dados"]["avaliacoes"][0]["avaliacao"], revised["dados"]["avaliacoes"][0]["avaliacao"],
     }
     with source_workspace() as db:
         from app.services.report_service import ReportService
@@ -258,22 +257,22 @@ def test_qualitative_contract_uses_confirmed_custom_scale_and_independent_target
         unidade="conjunto/mês", quantidade=None, preco_unitario=3200,
         preco_total=None, data_preco=None,
     )
-    observation = tools["precos_observacao_salvar"](observacao=fact)["dados"]["observacao"]["referencia"]
+    observation = tools["precos_salvar"](registro=dict(operacao="registrar", observacao=fact))["dados"]["observacao"]["referencia"]
     first, second = [row["alvo"] for row in initial["alvos"]]
     evaluation = dict(
-        observacao=observation, alvo=first, grau="Correspondente",
+        alvo=first, grau="Correspondente",
         justificativa="Mesmo serviço mensal para dois elevadores.",
         uso="principal", justificativa_uso="Preço mensal comprovado.",
         dimensoes=[], diferencas=[], unidade_compreendida=True,
         relacao_base="mesma_base", escala=scale["referencia"],
     )
-    record = tools["precos_comparabilidade_registrar"]
-    assert record(avaliacao={**evaluation, "grau": "Alta"}, substitui=None)["estado"] == "rejeitado"
-    assert record(avaliacao=evaluation, substitui=None)["dados"]["apta_ao_calculo"]
+    record = tools["precos_salvar"]
+    assert record(registro=dict(operacao="avaliar", referencia=observation, avaliacoes=[{**{**evaluation, "grau": "Alta"}, "substitui": None}]))["estado"] == "rejeitado"
+    assert record(registro=dict(operacao="avaliar", referencia=observation, avaliacoes=[{**evaluation, "substitui": None}]))["dados"]["avaliacoes"][0]["apta_ao_calculo"]
     other = {**evaluation, "alvo": second, "grau": "Outro escopo", "uso": "fora",
              "justificativa": "Manutenção não é fornecimento de motor.",
              "justificativa_uso": "Objeto distinto."}
-    assert record(avaliacao=other, substitui=None)["dados"]["uso_solicitado"] == "fora"
+    assert record(registro=dict(operacao="avaliar", referencia=observation, avaliacoes=[{**other, "substitui": None}]))["dados"]["avaliacoes"][0]["uso_solicitado"] == "fora"
     result = consult()
     assert result["escala_ativa"] == scale
     reports = {row["alvo"]: row for row in result["relatorios"]}
@@ -282,35 +281,24 @@ def test_qualitative_contract_uses_confirmed_custom_scale_and_independent_target
     assert reports[second]["estatisticas"]["media"] is None
     assert reports[second]["exclusoes"] == [{"observacao": observation, "motivo": "Objeto distinto."}]
 
-    missing_reassessment = tools["precos_observacao_salvar"](
-        observacao={**fact, "quantidade": 1, "preco_unitario": 3300, "data_preco": "2026-11-02"},
-        substitui=observation,
-    )
+    missing_reassessment = tools["precos_salvar"](registro=dict(operacao="corrigir", observacao={**fact, "quantidade": 1, "preco_unitario": 3300, "data_preco": "2026-11-02"}, referencia=observation, avaliacoes=[]))
     assert missing_reassessment["estado"] == "rejeitado"
     assert "todos os alvos" in missing_reassessment["impedimentos"][0]["mensagem"]
 
     original_assessment_ids = {row["referencia"] for row in result["avaliacoes"]}
-    invalid_correction = tools["precos_observacao_salvar"](
-        observacao={**fact, "preco_unitario": 9999},
-        substitui=observation,
-        avaliacoes=[evaluation, {**other, "escala": "inventada"}],
-    )
+    invalid_correction = tools["precos_salvar"](registro=dict(operacao="corrigir", observacao={**fact, "preco_unitario": 9999}, referencia=observation, avaliacoes=[evaluation, {**other, "escala": "inventada"}]))
     assert invalid_correction["estado"] == "rejeitado"
     unchanged = consult()
     assert {row["referencia"] for row in unchanged["avaliacoes"]} == original_assessment_ids
     assert {row["alvo"]: row for row in unchanged["relatorios"]}[first]["estatisticas"]["mediana"] == 3200
 
-    corrected = tools["precos_observacao_salvar"](
-        observacao={**fact, "quantidade": 1, "preco_unitario": 3300, "data_preco": "2026-11-02"},
-        substitui=observation,
-        avaliacoes=[
+    corrected = tools["precos_salvar"](registro=dict(operacao="corrigir", observacao={**fact, "quantidade": 1, "preco_unitario": 3300, "data_preco": "2026-11-02"}, referencia=observation, avaliacoes=[
             {**evaluation, "justificativa": "Fato corrigido, mesma aderência ao primeiro alvo."},
             {**other, "justificativa": "Fato corrigido continua fora do segundo alvo."},
-        ],
-    )
+        ]))
     assert corrected["estado"] == "sucesso", corrected
     assert corrected["dados"]["observacao"]["referencia"] == observation
-    assert corrected["recibo"]["atualizados"] == [observation]
+    assert set(corrected["recibo"]["atualizados"]) == {observation, *original_assessment_ids}
     corrected_state = consult()
     corrected_reports = {row["alvo"]: row for row in corrected_state["relatorios"]}
     assert corrected_reports[first]["estatisticas"]["mediana"] == 3300
@@ -353,9 +341,9 @@ def test_qualitative_price_contract_transformations(admitted_document, source_wo
     fact = dict(documento=document, trechos=proposal["passage_ids"], item_fonte=proposal["item_key"],
                 nivel="lote", descricao=proposal["description"], base_preco="homologado",
                 unidade="GLOBAL", quantidade=None, preco_unitario=None, preco_total=96000, data_preco=None)
-    observation = call("precos_observacao_salvar", observacao=fact)["dados"]["observacao"]["referencia"]
+    observation = call("precos_salvar", registro=dict(operacao="registrar", observacao=fact))["dados"]["observacao"]["referencia"]
     evaluation = dict(
-        observacao=observation, alvo=initial["alvos"][0]["alvo"], grau="Alta",
+        alvo=initial["alvos"][0]["alvo"], grau="Alta",
         justificativa="Mesmo conjunto com base global.", uso="principal", justificativa_uso="Período comprovado.",
         dimensoes=[], diferencas=[], unidade_compreendida=True, relacao_base=relation,
         escala=initial["escala_ativa"]["referencia"])
@@ -364,26 +352,23 @@ def test_qualitative_price_contract_transformations(admitted_document, source_wo
                       divisores=[{"nome": "período", "valor": 30, "suporte": support}],
                       justificativa="O valor global refere-se a 30 meses.")
     invalid = {**conversion, "divisores": [{"nome": "período", "valor": 31, "suporte": support}]}
-    rejected = call("precos_comparabilidade_registrar", avaliacao={**evaluation, "conversao": invalid})
+    rejected = call("precos_salvar", registro=dict(operacao="avaliar", referencia=observation, avaliacoes=[{**{**evaluation, "conversao": invalid}, "substitui": None}]))
     assert rejected["estado"] == "rejeitado"
     assert consult()["dados"]["avaliacoes"] == []
-    pending = call("precos_comparabilidade_registrar", avaliacao=evaluation)
+    pending = call("precos_salvar", registro=dict(operacao="avaliar", referencia=observation, avaliacoes=[{**evaluation, "substitui": None}]))
     assert pending["estado"] == "parcial"
-    assessment = pending["dados"]["avaliacao"]
+    assessment = pending["dados"]["avaliacoes"][0]["avaliacao"]
     assert consult()["dados"]["relatorios"][0]["estatisticas"]["media"] is None
-    result = call("precos_comparabilidade_registrar", avaliacao={**evaluation, "conversao": conversion},
-                  substitui=assessment)
-    assert result["dados"]["transformacao"]["valor_resultante"] == 3200
-    assert result["dados"]["transformacao"]["valor_original"] == 96000
-    assert result["dados"]["apta_ao_calculo"] is True
-    ref = result["dados"]["transformacao"]["referencia"]
-    assert call("precos_comparabilidade_registrar", avaliacao={**evaluation, "conversao": conversion})["dados"]["transformacao"]["referencia"] == ref
-    rejected = call("precos_comparabilidade_registrar", avaliacao={**evaluation, "conversao": invalid},
-                    substitui=assessment)
+    result = call("precos_salvar", registro=dict(operacao="avaliar", referencia=observation, avaliacoes=[{**{**evaluation, "conversao": conversion}, "substitui": assessment}]))
+    assert result["dados"]["avaliacoes"][0]["transformacao"]["valor_resultante"] == 3200
+    assert result["dados"]["avaliacoes"][0]["transformacao"]["valor_original"] == 96000
+    assert result["dados"]["avaliacoes"][0]["apta_ao_calculo"] is True
+    ref = result["dados"]["avaliacoes"][0]["transformacao"]["referencia"]
+    assert call("precos_salvar", registro=dict(operacao="avaliar", referencia=observation, avaliacoes=[{**{**evaluation, "conversao": conversion}, "substitui": None}]))["dados"]["avaliacoes"][0]["transformacao"]["referencia"] == ref
+    rejected = call("precos_salvar", registro=dict(operacao="avaliar", referencia=observation, avaliacoes=[{**{**evaluation, "conversao": invalid}, "substitui": assessment}]))
     assert rejected["estado"] == "rejeitado"
     assert consult(ref)["dados"]["relatorios"][0]["estatisticas"]["media"] == 3200
-    rejected = call("precos_observacao_salvar", observacao={**fact, "preco_total": 99000},
-                    substitui=observation, avaliacoes=[{**evaluation, "conversao": invalid}])
+    rejected = call("precos_salvar", registro=dict(operacao="corrigir", observacao={**fact, "preco_total": 99000}, referencia=observation, avaliacoes=[{**evaluation, "conversao": invalid}]))
     assert rejected["estado"] == "rejeitado"
     assert consult(ref)["dados"]["observacoes"][0]["preco_total"] == 96000
     assert consult(ref)["dados"]["relatorios"][0]["estatisticas"]["media"] == 3200
@@ -391,12 +376,10 @@ def test_qualitative_price_contract_transformations(admitted_document, source_wo
     assert details["transformacoes"][0]["divisores"][0]["suporte"] == support
     assert details["transformacoes"][0]["valor_original"] == 96000
     assert consult(ref)["dados"]["relatorios"][0]["estatisticas"]["media"] == 3200
-    corrected = call("precos_observacao_salvar", observacao={**fact, "preco_total": 99000},
-                     substitui=observation, avaliacoes=[{**evaluation, "conversao": conversion}])
+    corrected = call("precos_salvar", registro=dict(operacao="corrigir", observacao={**fact, "preco_total": 99000}, referencia=observation, avaliacoes=[{**evaluation, "conversao": conversion}]))
     assert corrected["dados"]["observacao"]["referencia"] == observation
     assert consult()["dados"]["relatorios"][0]["estatisticas"]["media"] == 3300
-    revised = call("precos_comparabilidade_registrar", avaliacao={**evaluation, "conversao": None},
-                   substitui=assessment)
+    revised = call("precos_salvar", registro=dict(operacao="avaliar", referencia=observation, avaliacoes=[{**{**evaluation, "conversao": None}, "substitui": assessment}]))
     assert revised["estado"] == "parcial"
     assert consult()["dados"]["transformacoes"] == []
     assert consult()["dados"]["relatorios"][0]["estatisticas"]["media"] is None
@@ -421,9 +404,7 @@ def test_incomplete_contract_observation_is_preserved_and_excluded_from_statisti
         "data_preco": None,
     }
 
-    saved = tools["precos_observacao_salvar"](
-        observacao=fact, substitui=None, avaliacoes=None,
-    )
+    saved = tools["precos_salvar"](registro=dict(operacao="registrar", observacao=fact))
 
     assert saved["estado"] == "parcial"
     observation = saved["dados"]["observacao"]
@@ -445,15 +426,15 @@ def test_incomplete_contract_observation_is_preserved_and_excluded_from_statisti
 @pytest.mark.asyncio
 async def test_real_agy_schema_and_dispatch_accept_null_source_facts(admitted_document):
     from google.antigravity.connections.local.local_connection import callable_to_tool_proto
-    from google.antigravity.tools.tool_runner import ToolRunner
+    from google.antigravity.tools.tool_runner import ToolRunner, ToolWithSchema
 
     _, document, proposal, tools_for, _ = admitted_document
-    tools = tools_for()
+    tools = {name: ToolWithSchema(tool, tool.input_schema) for name, tool in tools_for().items()}
     runner = ToolRunner(tools=list(tools.values()))
-    proto = callable_to_tool_proto(tools["precos_observacao_salvar"], tool_runner=runner)
+    proto = callable_to_tool_proto(tools["precos_salvar"], tool_runner=runner)
     schema = json.loads(proto.parameters_json_schema)
-    assert set(schema["required"]) == {"observacao"}
-    assert {"substitui", "avaliacoes"} <= set(schema["properties"])
+    assert set(schema["required"]) == {"registro"}
+    assert {branch["properties"]["operacao"]["const"] for branch in schema["properties"]["registro"]["oneOf"]} == {"registrar", "avaliar", "corrigir"}
     fact = {
         "documento": document,
         "trechos": proposal["passage_ids"],
@@ -468,12 +449,7 @@ async def test_real_agy_schema_and_dispatch_accept_null_source_facts(admitted_do
         "data_preco": None,
     }
 
-    recorded = await runner.execute(
-        "precos_observacao_salvar",
-        observacao=fact,
-        substitui=None,
-        avaliacoes=None,
-    )
+    recorded = await runner.execute("precos_salvar", registro=dict(operacao="registrar", observacao=fact))
     assert recorded["estado"] == "parcial"
     observation = recorded["dados"]["observacao"]
     assert observation["quantidade"] is None
@@ -488,3 +464,178 @@ async def test_real_agy_schema_and_dispatch_accept_null_source_facts(admitted_do
         incluir_historico=False,
     )
     assert resumed["dados"]["observacoes"][0]["referencia"] == observation["referencia"]
+
+
+@pytest.mark.asyncio
+async def test_unified_price_save_registers_fact_and_assessment_atomically(admitted_document):
+    from google.antigravity.tools.tool_runner import ToolRunner
+    from app.domain.maestro_tool_schema import tool_schema
+    from jsonschema import Draft202012Validator
+
+    _, document, proposal, tools_for, _ = admitted_document
+    tools = tools_for()
+    runner = ToolRunner(tools=list(tools.values()))
+    filters = dict(visao="relatorio", alvos=None, contratacao=None, observacao=None,
+                   pagina={"limite": 50, "continuacao": None}, transformacao=None,
+                   incluir_historico=True)
+    initial = (await runner.execute("precos_consultar", **filters))["dados"]
+    fact = dict(documento=document, trechos=proposal["passage_ids"], item_fonte=proposal["item_key"],
+                nivel="lote", descricao=proposal["description"], base_preco="homologado",
+                unidade="GLOBAL", quantidade=30, preco_unitario=None, preco_total=96000,
+                data_preco="2026-11-02")
+    evaluation = dict(
+        alvo=initial["alvos"][0]["alvo"], grau="Alta", justificativa="Mesmo serviço.",
+        uso="principal", justificativa_uso="Período comprovado.", dimensoes=[], diferencas=[],
+        unidade_compreendida=True, relacao_base="derivada_global",
+        escala=initial["escala_ativa"]["referencia"],
+        conversao=dict(base_origem="global", base_destino="conjunto/mês", campo_valor="total",
+                       divisores=[dict(nome="período", valor=30,
+                                       suporte=[dict(documento=document, trechos=proposal["passage_ids"])])],
+                       justificativa="O documento informa 30 meses."),
+    )
+    invalid = {**evaluation, "conversao": {**evaluation["conversao"], "divisores": [
+        {**evaluation["conversao"]["divisores"][0], "valor": 31}
+    ]}}
+    rejected = await runner.execute("precos_salvar", registro=dict(
+        operacao="registrar", observacao=fact, avaliacoes=[invalid],
+    ))
+    assert rejected["estado"] == "rejeitado"
+    assert (await runner.execute("precos_consultar", **filters))["dados"]["observacoes"] == []
+    registered = await runner.execute("precos_salvar", registro=dict(
+        operacao="registrar", observacao=fact, avaliacoes=[evaluation],
+    ))
+    Draft202012Validator(tool_schema("precos_salvar", "output")).validate(registered)
+    assert registered["estado"] == "sucesso", registered
+    assert registered["dados"]["avaliacoes"][0]["transformacao"]["valor_resultante"] == 3200
+    state = (await runner.execute("precos_consultar", **filters))["dados"]
+    assert state["relatorios"][0]["estatisticas"]["mediana"] == 3200
+    assert len(state["observacoes"]) == len(state["avaliacoes"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_unified_price_save_multiple_targets_and_correction(
+    admitted_document, source_workspace, monkeypatch,
+):
+    from google.antigravity.tools.tool_runner import ToolRunner
+    from app.services.candidate_decision_service import CandidateDecisionService
+    from app.workspace_core import ReferentialRevisionService
+
+    store, document, proposal, _, _ = admitted_document
+    with source_workspace() as db:
+        workspace = db.get(Workspace, "source-tools")
+        workspace.criterios_json = json.dumps({
+            "entry_reference": {"itens": [
+                {"descricao": "Manutenção mensal do conjunto", "unidade": "conjunto/mês", "quantidade": 30},
+                {"descricao": "Manutenção mensal por elevador", "unidade": "elevador/mês", "quantidade": 60},
+            ]},
+        })
+        ReferentialRevisionService(CandidateDecisionService()).confirm_revision(
+            db, "source-tools", "rev-two", actor="test",
+        )
+    runner = ToolRunner(tools=create_scoped_domain_tools(
+        source_workspace, "source-tools", referential_revision="rev-two",
+        document_source_store=store,
+    ))
+    async def consult():
+        return (await runner.execute(
+            "precos_consultar", visao="relatorio", alvos=None, contratacao=None,
+            observacao=None, pagina={"limite": 50, "continuacao": None},
+            transformacao=None, incluir_historico=True,
+        ))["dados"]
+
+    initial = await consult()
+    first, second = [row["alvo"] for row in initial["alvos"]]
+    fact = dict(
+        documento=document, trechos=proposal["passage_ids"], item_fonte=proposal["item_key"],
+        nivel="lote", descricao=proposal["description"], base_preco="homologado",
+        unidade="GLOBAL", quantidade=30, preco_unitario=None, preco_total=96000,
+        data_preco="2026-11-02",
+    )
+    support = [dict(documento=document, trechos=proposal["passage_ids"])]
+    period = dict(nome="período", valor=30, suporte=support)
+    elevators = dict(nome="elevadores", valor=2, suporte=support)
+    evaluation = dict(
+        alvo=first, grau="Alta", justificativa="Mesmo serviço.",
+        uso="principal", justificativa_uso="Período comprovado.",
+        dimensoes=[], diferencas=[], unidade_compreendida=True,
+        relacao_base="derivada_global", escala=initial["escala_ativa"]["referencia"],
+        conversao=dict(
+            base_origem="global", base_destino="conjunto/mês", campo_valor="total",
+            divisores=[period], justificativa="O documento informa 30 meses.",
+        ),
+    )
+    other = {**evaluation, "alvo": second, "conversao": {
+        **evaluation["conversao"], "base_destino": "elevador/mês",
+        "divisores": [period, elevators],
+        "justificativa": "O documento informa 30 meses e dois elevadores.",
+    }}
+    invalid = {**other, "conversao": {
+        **other["conversao"], "divisores": [period, {**elevators, "valor": 31}],
+    }}
+
+    async def save(**record):
+        return await runner.execute("precos_salvar", registro=record)
+
+    for record in [
+        dict(operacao="registrar", referencia="wrong", observacao=fact),
+        dict(operacao="registrar", observacao=fact, avaliacoes=[{**evaluation, "observacao": "wrong"}]),
+        dict(operacao="registrar", observacao=fact, avaliacoes=[evaluation, invalid]),
+    ]:
+        assert (await save(**record))["estado"] == "rejeitado"
+        assert (await consult())["observacoes"] == []
+
+    registered = await save(operacao="registrar", observacao=fact, avaliacoes=[evaluation, other])
+    assert registered["estado"] == "sucesso", registered
+    original = await consult()
+    reference = original["observacoes"][0]["referencia"]
+    ids = {row["avaliacao"]["alvo"]: row["referencia"] for row in original["avaliacoes"]}
+    assert {row["alvo"]: row["estatisticas"]["mediana"] for row in original["relatorios"]} == {
+        first: 3200, second: 1600,
+    }
+    assert len(original["transformacoes"]) == 2
+    assert (await save(
+        operacao="avaliar", referencia=reference, observacao=fact,
+        avaliacoes=[{**evaluation, "substitui": ids[first]}],
+    ))["estado"] == "rejeitado"
+
+    def unexpected_read(*args, **kwargs):
+        raise AssertionError("Reavaliação de julgamento não deve reler a fonte")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "describe", unexpected_read)
+        patch.setattr(store, "resolve", unexpected_read)
+        revised = await save(
+            operacao="avaliar", referencia=reference,
+            avaliacoes=[{**evaluation, "grau": "Média", "justificativa": "Fundamentação revisada.", "substitui": ids[first]}],
+        )
+    assert revised["estado"] == "sucesso", revised
+    reassessed = await consult()
+    assert next(row["avaliacao"]["grau"] for row in reassessed["avaliacoes"] if row["referencia"] == ids[first]) == "Média"
+    assert reassessed["observacoes"] == original["observacoes"]
+    assert reassessed["transformacoes"] == original["transformacoes"]
+    assert next(row for row in reassessed["avaliacoes"] if row["referencia"] == ids[second]) == next(
+        row for row in original["avaliacoes"] if row["referencia"] == ids[second]
+    )
+    assert reassessed["relatorios"] == original["relatorios"]
+
+    corrected_fact = {**fact, "unidade": "lote", "preco_total": 99000}
+    for assessments in ([evaluation], [evaluation, invalid]):
+        rejected = await save(
+            operacao="corrigir", referencia=reference,
+            observacao=corrected_fact, avaliacoes=assessments,
+        )
+        assert rejected["estado"] == "rejeitado", rejected
+        assert await consult() == reassessed
+    corrected = await save(
+        operacao="corrigir", referencia=reference,
+        observacao=corrected_fact, avaliacoes=[evaluation, other],
+    )
+    assert corrected["estado"] == "sucesso", corrected
+    final = await consult()
+    assert final["observacoes"][0]["referencia"] == reference
+    assert final["observacoes"][0]["documento"] == document
+    assert final["observacoes"][0]["preco_total"] == 99000
+    assert {row["referencia"] for row in final["avaliacoes"]} == set(ids.values())
+    assert {row["alvo"]: row["estatisticas"]["mediana"] for row in final["relatorios"]} == {
+        first: 3300, second: 1650,
+    }

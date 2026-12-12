@@ -1522,18 +1522,18 @@ async def test_satisfied_price_target_shifts_to_pending_target_before_finishing_
         )
         read = tools["documento_ler"](documento=snapshot["source_ref"], selecao={"tipo": "inicio"})
         passages = [row["referencia"] for row in read["dados"]["trechos"]]
-        result = tools["precos_observacao_salvar"](observacao={
+        result = tools["precos_salvar"](registro=dict(operacao="registrar", observacao={
             "documento": read["dados"]["documento_lido"], "trechos": passages,
             "item_fonte": "1", "nivel": "item", "descricao": description,
             "base_preco": "homologado", "unidade": "UN", "quantidade": 1,
             "preco_unitario": price, "preco_total": price, "data_preco": None,
-        })
+        }))
         assert result["estado"] in {"sucesso", "parcial"}, result
         return result["dados"]["observacao"]["referencia"]
 
-    def evaluation(observation, target):
+    def evaluation(target):
         return {
-            "observacao": observation, "alvo": target, "escala": scale["referencia"],
+            "alvo": target, "escala": scale["referencia"],
             "grau": "Alta", "justificativa": "Mesmo objeto, unidade e especificação.",
             "uso": "principal", "justificativa_uso": "Preço comprovado na base do alvo.",
             "dimensoes": [], "diferencas": [], "unidade_compreendida": True,
@@ -1542,10 +1542,11 @@ async def test_satisfied_price_target_shifts_to_pending_target_before_finishing_
 
     for index in range(5):
         observation = seed_observation(index, "Notebook 16 GB", 4500 + index)
-        result = tools["precos_comparabilidade_registrar"](
-            avaliacao=evaluation(observation, satisfied_ref), substitui=None,
+        result = tools["precos_salvar"](
+            registro=dict(operacao="avaliar", referencia=observation,
+                          avaliacoes=[evaluation(satisfied_ref)]),
         )
-        assert result["dados"]["apta_ao_calculo"], result
+        assert result["dados"]["avaliacoes"][0]["apta_ao_calculo"], result
 
     pending_observation = seed_observation(5, "Monitor 24 polegadas", 900)
 
@@ -1665,10 +1666,11 @@ async def test_satisfied_price_target_shifts_to_pending_target_before_finishing_
             next_target = next(row["alvo"] for row in initial["alvos"] if row["estado"] == "pendente")
             observed["selected_target"] = next_target
             comparison = await invoke(
-                "precos_comparabilidade_registrar", "continue-pending-target",
-                {"avaliacao": evaluation(pending_observation, next_target), "substitui": None},
+                "precos_salvar", "continue-pending-target",
+                {"registro": {"operacao": "avaliar", "referencia": pending_observation,
+                              "avaliacoes": [evaluation(next_target)]}},
             )
-            assert comparison["apta_ao_calculo"]
+            assert comparison["avaliacoes"][0]["apta_ao_calculo"]
             updated = await invoke("precos_consultar", "read-updated-target-state", summary_args)
             observed["post_comparison_state"] = {row["alvo"]: row for row in updated["alvos"]}
             return Response()
@@ -1698,7 +1700,7 @@ async def test_satisfied_price_target_shifts_to_pending_target_before_finishing_
     assert observed["post_comparison_state"][satisfied_ref]["validas"] == 5
     assert observed["post_comparison_state"][pending_ref]["estado"] == "pendente"
     assert observed["post_comparison_state"][pending_ref]["validas"] == 1
-    expected = ["precos_consultar", "precos_comparabilidade_registrar", "precos_consultar"]
+    expected = ["precos_consultar", "precos_salvar", "precos_consultar"]
     assert observed["calls"] == expected
     for event_type in (AgentEventType.TOOL_CALL, AgentEventType.TOOL_RESULT):
         assert [event.payload["tool_name"] for event in events if event.event_type is event_type] == expected

@@ -194,15 +194,16 @@ def test_late_price_can_be_located_and_admitted_without_an_inner_inference(docum
     selected = tools["documento_ler"](read["dados"]["documento_lido"], {"tipo": "busca_literal", "texto": "WINDOWS 11"})
     assert selected["estado"] == "sucesso", selected
     assert any(quote in part["texto"] for part in selected["dados"]["trechos"])
-    result = tools["precos_observacao_salvar"](observacao={
+    result = tools["precos_salvar"](registro=dict(operacao="registrar", observacao={
         "documento": selected["dados"]["documento_lido"],
         "trechos": [part["referencia"] for part in selected["dados"]["trechos"]],
         "item_fonte": "windows", "nivel": "item",
         "descricao": "LICENÇA MICROSOFT WINDOWS 11 PRO", "unidade": "Unid.",
         "quantidade": 6, "preco_unitario": 1249, "preco_total": 7494,
         "base_preco": "estimado_publicado", "data_preco": "2026-10-01",
-    })
-    assert result["estado"] == "sucesso", result
+    }))
+    assert result["estado"] == "parcial", result
+    assert result["impedimentos"][0]["codigo"] == "avaliacao_pendente"
     observation = result["dados"]["observacao"]
     assert observation["preco_unitario"] == 1249
     proof = store.resolve(observation["documento"], workspace_id="wave2-docs", passage_ids=observation["trechos"])
@@ -219,14 +220,15 @@ def test_archive_member_remains_usable_with_its_own_page(document_tools):
     read = tools["documento_ler"](member, {"tipo": "inicio"})
     assert read["estado"] == "sucesso", read
     assert read["dados"]["documento"]["membro_de"] == archive
-    result = tools["precos_observacao_salvar"](observacao={
+    result = tools["precos_salvar"](registro=dict(operacao="registrar", observacao={
         "documento": read["dados"]["documento_lido"],
         "trechos": [part["referencia"] for part in read["dados"]["trechos"]],
         "item_fonte": "papel", "nivel": "item", "descricao": "Papel A4",
         "unidade": "resma", "quantidade": 10, "preco_unitario": 20, "preco_total": 200,
         "base_preco": "homologado", "data_preco": "2026-10-01",
-    })
-    assert result["estado"] == "sucesso", result
+    }))
+    assert result["estado"] == "parcial", result
+    assert result["impedimentos"][0]["codigo"] == "avaliacao_pendente"
     observation = result["dados"]["observacao"]
     assert observation["preco_unitario"] == 20
     proof = store.resolve(observation["documento"], workspace_id="wave2-docs", passage_ids=observation["trechos"])
