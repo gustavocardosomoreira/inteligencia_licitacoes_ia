@@ -882,7 +882,7 @@ class PriceEvidenceService:
                                          and relation == "same_basis" and observation.unit_price),
             evidence_satisfied=evidence_ok, unit_understood=evaluation["unidade_compreendida"],
             price_basis_accepted=relation == "same_basis", price_basis_relation=relation,
-            dimension_scores_json="{}", mismatches_json=_json(evaluation["diferencas"], []),
+            dimension_scores_json="{}", mismatches_json=_json(evaluation.get("diferencas", []), []),
             rationale=evaluation["justificativa"],
             created_at=self._timestamp(after=rows[-1].created_at if rows else None),
         )

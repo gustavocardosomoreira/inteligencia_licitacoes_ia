@@ -567,8 +567,8 @@ def test_focused_child_has_no_generic_analysis_write_and_keeps_price_admission_t
     assert "precos_consultar" in child_tool_names
     assert "precos_base_transformar" not in child_tool_names
     assert "salvar_analise" not in child_tool_names
-    assert "fonte" in config.system_instructions.lower()
-    assert "verific" in config.system_instructions.lower()
+    assert "fonte" in config.system_instructions.sections[0].content.lower()
+    assert "verific" in config.system_instructions.sections[0].content.lower()
 
 
 def test_maestro_skill_describes_adaptive_deep_analysis_instead_of_forced_delegation():
@@ -577,13 +577,15 @@ def test_maestro_skill_describes_adaptive_deep_analysis_instead_of_forced_delega
     prompt = (
         Path(__file__).parents[1] / "app" / "skills" / "pesquisa_precos_skill.md"
     ).read_text(encoding="utf-8")
-    lowered = prompt.lower()
+    from app.services.maestro_prompts import MAESTRO_COMMON
+
+    lowered = (MAESTRO_COMMON + prompt).lower()
 
     assert "profundidade documental" in lowered
     assert "trajetória filha" in lowered
     assert "não crie um filho por candidato" in lowered
-    assert "escolha da estratégia de pesquisa continua sendo sua" in lowered
-    assert "ordem mecânica obrigatória" in lowered
+    assert "você decide como pesquisar" in lowered
+    assert "não siga uma sequência fixa" in lowered
 
 
 def test_runtime_child_is_linked_once_with_public_identity_and_checkpoint(database):
@@ -812,14 +814,36 @@ def test_successor_child_receives_focus_packet_question_checkpoint_and_continuit
         trajectory_plan=plan,
         capability="pesquisa_precos",
         question=plan.question,
+        turn_snapshot={"turn": {"focused_candidate": "@candidate-99"}},
     )
 
-    instructions = config.system_instructions
+    assert [section.title for section in config.system_instructions.sections] == ["ChildAnalysis", "ChildFocusSnapshot"]
+    instructions = config.system_instructions.sections[-1].content
     assert "Compare edital e termo de referência" in instructions
     assert "pncp:contratacao:1:documento:1" in instructions
     assert "Edital já lido" in instructions
     assert "edital.pdf" in instructions
     assert "retomada direta" in instructions.lower()
+    assert "@candidate-99" not in instructions
+
+
+def test_explicit_focus_packet_takes_precedence_over_unbound_turn_snapshot():
+    import json
+
+    packet = _packet()
+    config = WorkspaceAgentRuntime._deep_analysis_subagent(
+        question="Verificar garantia",
+        workspace_context={"focus_packet": packet.to_dict()},
+        turn_snapshot={
+            "turn": {"focused_candidate": "@candidate-99"},
+            "referential": {"revision": "rev-other"},
+        },
+    )
+    focus = json.loads(config.system_instructions.sections[-1].content)
+    assert focus["candidate_id"] == 1481
+    assert focus["referential_revision"] == "rev-148"
+    assert focus["focus_packet"] == packet.to_dict()
+    assert "focus" not in focus
 
 
 def test_benchmarking_child_is_read_only_before_issue_100():
@@ -852,7 +876,7 @@ def test_benchmarking_child_is_read_only_before_issue_100():
 
     names = {tool.__name__ for tool in config.tools}
     assert names == {"contratacao_detalhes", "documento_ler"}
-    assert "síntese conversacional e fontes verificáveis" in config.system_instructions.lower()
+    assert "síntese concisa dos achados" in config.system_instructions.sections[0].content.lower()
 
 
 @pytest.mark.asyncio
@@ -1376,6 +1400,8 @@ async def test_resume_failure_refreshes_focus_packet_before_successor(
 
 
 def test_child_tools_follow_investigation_admission_over_current_workspace_mode(database):
+    import json
+
     db = database()
     _seed(db)
     cases = InvestigationCases(
@@ -1434,6 +1460,10 @@ def test_child_tools_follow_investigation_admission_over_current_workspace_mode(
         "contratacao_detalhes",
         "documento_ler",
     }
+    child_focus = json.loads(config.system_instructions.sections[-1].content)
+    assert child_focus["capability"] == "benchmarking"
+
+
 def test_native_child_registration_has_no_workspace_turn_dependency(database, monkeypatch):
     db = database()
     _seed(db)

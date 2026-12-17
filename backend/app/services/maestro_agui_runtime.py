@@ -230,7 +230,8 @@ class MaestroAguiRuntime:
             children = [service.runtime._deep_analysis_subagent(tools,
                 trajectory_plan=plan,
                 capability=context.workspace_type, question=context.user_message,
-                workspace_context=context.metadata.get("workspace_context"))] if deep else []
+                workspace_context=context.metadata.get("workspace_context"),
+                turn_snapshot=context.metadata.get("maestro_turn_snapshot"))] if deep else []
             agent, provider = self._build(scope, service,
                 system_instructions=service.build_system_prompt(context), tools=tools, subagents=children,
                 capabilities=CapabilitiesConfig(enable_subagents=deep, agent_behavior=types.AgentBehavior.INTERACTIVE,
@@ -241,7 +242,7 @@ class MaestroAguiRuntime:
             self._live[key] = live
             # Only the new prompt goes to AGY. Its own history is authoritative.
             stream = agent.start_run(input_data.model_copy(
-                update={"messages": [message.model_copy(update={"content": context.user_message})]},
+                update={"messages": [message]},
             ))
             return self._stream(key, agent, stream)
 

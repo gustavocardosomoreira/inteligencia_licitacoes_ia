@@ -1,6 +1,6 @@
 # Price Research effectiveness — active handoff
 
-Updated: 2026-12-01. Canonical integration target: `main`.
+Updated: 2026-12-13. Canonical integration target: `main`.
 
 ## Exportação coletiva de documentos do Workspace — integração local
 
@@ -43,8 +43,9 @@ escopo explícito por item, também são reconhecidos na entrada do turno. Pedid
 ambíguos ou fora desse formato ficam para a interpretação do Maestro; a projeção
 mantém a meta padrão na ausência de um valor estruturado. A expansão é
 interpretada pelo Maestro no contexto do turno. Cabe ao Maestro decidir quando
-chamar `pncp_expandir` e quando o HITL nativo é apropriado; a política e a
-frequência dessa decisão ficam na #192, inclusive para trajetórias filhas. A
+chamar `pncp_expandir` e quando o HITL nativo é apropriado; a política
+aprovada na #192 distingue instrução explícita, pedido de avaliação e proposta
+material do Maestro, inclusive na delegação. A
 ferramenta não acrescenta trava própria de autorização.
 O contrato determinístico da ferramenta está na [ADR-004](../adr/ADR-004-buscar-pncp-side-effects.md).
 
@@ -65,9 +66,9 @@ operandos e justificativa, e seguem a elegibilidade da amostra, sem aceite
 específico. O HITL nativo geral permanece. O histórico de PDFs emitidos (ID, data,
 Workspace e download dos bytes originais) substitui ambos os congelamentos
 de amostra de preços; o relatório de trabalho e a prévia usam os dados atuais.
-A #192 fica fora desta implementação salvo adequações mecânicas. Achados de
-Benchmarking (#100), `aprendizado_propor` (#126) e ferramentas web futuras
-seguem indisponíveis. O teste integrado pela rota AG-UI cobre criação, correção
+A #192 é uma alteração posterior a esta implementação. A admissão específica de
+achados de Benchmarking (#100), `aprendizado_propor` (#126) e ferramentas web
+futuras seguem indisponíveis. O teste integrado pela rota AG-UI cobre criação, correção
 com o mesmo ID, conversão fundamentada e exclusão de um preço. O teste de
 relatório confirma que o histórico entrega os bytes originais após mudanças na
 pesquisa. A migração foi validada localmente com dados históricos de teste.
@@ -102,6 +103,22 @@ pendentes de avaliação de escopo: uma correção pode trocar a contratação d
 origem e repetição de uma substituição idêntica pode invalidar achados.
 Padrões teve zero achados. Holística sugeriu mensagens de recuperação mais
 específicas para referências inválidas, apoiada nos erros do eval real.
+
+A #192 foi implementada no worktree de revisão. A [ADR-011](../adr/ADR-011-directory-focus-packet-context-assembly.md)
+define a fotografia por turno raiz, as leituras canônicas e a continuidade no
+AGY. Benchmarking usa os contratos existentes de perguntas, progresso e preço
+documentado pertinente. A admissão especializada de achados continua em #100.
+Na captura pela rota pública, foram conferidos troca de foco e revisão,
+referências acima dos limites e continuidade após ferramenta ou HITL. O controle
+ao vivo com o mesmo modelo mediu uma primeira requisição 57% menor. No controle
+anterior, o aplicativo aceitou cinco fontes, ante duas, com ressalvas na revisão
+documental. Em 2026-12-16, o usuário aprovou a rodada com Luna, que reuniu sete
+referências, seis consideradas defensáveis na revisão independente. Os testes
+focais adicionais verificaram resposta simples, expansão explícita e avaliada,
+Benchmarking, registro documental e retomada de HITL. A suíte backend passou com
+1.719 testes e 16 ignorados. Permanecem as ressalvas de comparabilidade, replay
+da conversão e classificação da base de preço. O uso real de cache por provedor
+e a implantação ainda não foram verificados.
 
 Contrato atual: [ponte completa](../architecture/maestro_agui_full_bridge_contract.md)
 e [migração da conversa](../architecture/maestro_assistant_ui_migration.md).

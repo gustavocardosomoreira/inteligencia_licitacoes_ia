@@ -24,9 +24,11 @@ flowchart TB
     end
 
     subgraph SDKAgent ["Phase 2: Adaptive Agentic Investigation (google.antigravity SDK)"]
-        G --> DIR["Complete compact Workspace Directory"]
-        DIR --> I["🎯 Maestro Agent (AGY SDK)<br/>durable conversation + revisioned referential"]
-        I --> FP["Focus Packet on @ reference, UI priority,<br/>or autonomous candidate choice"]
+        G --> DIR["Queryable Workspace Directory"]
+        DIR --> SNAP["Bounded root-turn snapshot"]
+        SNAP --> I["🎯 Maestro Agent (AGY SDK)<br/>durable conversation + revisioned referential"]
+        I -->|Canonical reads| DIR
+        I --> FP["Candidate Dossier / focused detail on demand"]
         FP --> H["Bounded document/archive processing"]
         I --> INV["Investigation<br/>question, progress, gaps, outcomes"]
         INV -->|Bounded grounded retrieval| LD["ler_documento → source_ref + passages"]

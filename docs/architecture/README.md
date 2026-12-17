@@ -20,8 +20,10 @@ flowchart TB
     end
 
     subgraph SDKAgent ["Phase 2: Adaptive Agentic Investigation (google.antigravity SDK)"]
-        D --> DIR["Complete compact Workspace Directory"]
-        DIR --> I["🎯 Maestro Agent (AGY SDK)<br/>revisioned research referential"]
+        D --> DIR["Queryable Workspace Directory"]
+        DIR --> SNAP["Bounded root-turn snapshot"]
+        SNAP --> I["🎯 Maestro Agent (AGY SDK)<br/>revisioned research referential"]
+        I -->|Canonical reads| DIR
         I --> INV["Investigation<br/>question, progress, gaps, outcomes"]
         I -->|Read canonical source| LD["ler_documento → source_ref + passages"]
         LD -->|Interpret| INTP["Maestro / AGY child"]
@@ -58,7 +60,7 @@ flowchart TB
 - **[system_architecture.md](file:///E:/gusta/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/architecture/system_architecture.md)**: End-to-end system execution pipeline flowchart, `google.antigravity` SDK 3-layer architecture breakdown, RouterLLM / LiteLLM multi-provider configuration, `AgentProtocol` seam, and machine-readable skill registry.
 - **[domain_and_hitl_protocol.md](file:///E:/gusta/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/architecture/domain_and_hitl_protocol.md)**: Domain Tool Catalog, current persistence payload, item-level evidence rules (default target 5, explicit user target override, minimum 3 with limitation), homologated-first policy, and supported AGY interaction/cancellation protocol.
 - **[frontend_architecture.md](file:///E:/gusta/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/architecture/frontend_architecture.md)**: Full ASCII Frontend/Backend architecture diagram, `@assistant-ui/react` runtime integration (`MaestroRuntimeAdapter.js`), Client Tool DOM events (`destacar_candidato`, `salvar_analise`, `filtrar_lista`), responsibility matrix, and PNCP Design System style tokens (`Raleway` font, navy `#003366`, slate `#f8fafc`).
-- **[maestro_workspace_intelligence.md](file:///E:/gusta/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/architecture/maestro_workspace_intelligence.md)**: Canonical Maestro workspace-awareness, revisioned referential, directory-plus-focus context, UI intent, candidate-state, price-evidence, benchmark-planning, file-manifest, and memory rules.
+- **[maestro_workspace_intelligence.md](file:///E:/gusta/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/architecture/maestro_workspace_intelligence.md)**: Canonical Maestro workspace-awareness, revisioned referential, turn snapshot and canonical reads, UI intent, candidate-state, price-evidence, benchmark-planning, file-manifest, and memory rules.
 - **[ADR-015](../adr/ADR-015-workspace-knowledge-capture-and-memory-promotion.md)**: Separates automatic Research Finding capture, non-blocking Learning Proposals, user-confirmed Experiential Memory, and blocking Research Decision Requests.
 - **[ADR-016](../adr/ADR-016-workspace-first-adaptive-maestro-interaction.md)**: Keeps the PNCP-like candidate browser as the Workspace entry point while chat, focused content, child inspection, safe activity, and steering use one adaptive interaction shell.
 - **[catalog_assisted_discovery.md](file:///E:/gusta/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/architecture/catalog_assisted_discovery.md)**: Positive-only CATMAT/CATSER discovery lane, item-level catalog signals, reversible UI lens, code/file provenance, and strict-filter false-negative safeguards.

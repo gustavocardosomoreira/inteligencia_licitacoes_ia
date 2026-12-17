@@ -64,9 +64,37 @@ def _observation(row):
 
 
 def _evaluation(row):
+    qualitative = row["qualitative"]
+    evaluation = {
+        key: value for key, value in qualitative.items()
+        if key not in {"substitui", "justificativa_uso", "dimensoes", "diferencas"}
+    }
+    # Preserve distinct legacy evidence in the single rationale without changing the stored assessment.
+    parts = []
+
+    def normalize(text):
+        return " ".join(text.casefold().split()).rstrip(".?!")
+
+    def append_distinct(text):
+        if not text or not text.strip():
+            return
+        normalized = normalize(text)
+        if any(normalize(part) == normalized or normalize(part).startswith(normalized + " ")
+               for part in parts):
+            return
+        parts.append(text.strip())
+
+    append_distinct(qualitative.get("justificativa"))
+    append_distinct(qualitative.get("justificativa_uso"))
+    for difference in qualitative.get("diferencas") or []:
+        append_distinct(difference)
+    for dimension in qualitative.get("dimensoes") or []:
+        append_distinct(dimension.get("justificativa"))
+    if len(parts) > 1 or not evaluation.get("justificativa"):
+        evaluation["justificativa"] = "\n".join(parts)
     return {
         "referencia": row["id"], "revisao": row["referential_revision"],
-        "avaliacao": {key: value for key, value in row["qualitative"].items() if key != "substitui"},
+        "avaliacao": evaluation,
     }
 
 
@@ -103,7 +131,9 @@ def _report(target, reference, projection, assessments):
     intended = projection["intended_primary_observation_ids"]
     exclusions = [
         {"observacao": assessment["observation_id"],
-         "motivo": assessment["qualitative"]["justificativa_uso"] or BLOCKERS["outside_primary_sample"]}
+         "motivo": (assessment["qualitative"].get("justificativa_uso")
+                    or assessment["qualitative"].get("justificativa")
+                    or BLOCKERS["outside_primary_sample"])}
         for assessment in assessments
         if assessment["qualitative"]["uso"] != "principal"
     ]
@@ -171,12 +201,18 @@ def create_price_contract_tools(
         registro.operacao=corrigir: informe referencia, observacao completa e
         avaliacoes de todos os alvos já avaliados na revisão vigente. O backend
         mantém as referências do preço e avaliações; fundamente novamente as conversões.
-        Em observacao, use documento e trechos retornados por documento_ler.
+        Em observacao.documento, use a referência exata de documento_lido retornada
+        por documento_ler, nunca a referência docp da listagem. Use os trechos da leitura.
         item_fonte identifica o item ou lote no documento, não o alvo da pesquisa.
+        Registre unidade, quantidade, preco_unitario e preco_total originais do mesmo
+        item ou lote da fonte e da base de preço informada. Não substitua esses fatos
+        pelos dados do referencial nem por valores convertidos ou normalizados para o alvo.
+        Trate a relação com o referencial e eventuais conversões em avaliacoes.
         Campos factuais desconhecidos ficam nulos; registre ressalvas em observacoes.
         Consulte precos_consultar para escala_ativa, referências e situação da coleta.
-        Use a escala e categoria vigentes; justifique grau, diferenças, relação de
-        base e uso da amostra. Informe conversao com operandos comprovados, ou null
+        Use a escala e categoria vigentes. Em justificativa, fundamente o grau e o
+        uso na amostra, considerando semelhanças, diferenças relevantes e relação
+        de base. Informe conversao com operandos comprovados, ou null
         quando não se aplicar ou faltarem provas. Avaliações são independentes por alvo.
         """
         operation = registro["operacao"]

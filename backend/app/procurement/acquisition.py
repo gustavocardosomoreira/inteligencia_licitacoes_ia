@@ -30,6 +30,7 @@ class ExecutionClass(str, Enum):
 class ResourceKind(str, Enum):
     METADATA = "metadata"
     ITEMS = "items"
+    ITEM_RESULTS = "item_results"
     CONTRATACAO_FILES = "contratacao_files"
     ATA_ENTITIES = "ata_entities"
     CONTRATO_ENTITIES = "contrato_entities"
@@ -180,11 +181,16 @@ class ProcurementAcquisition:
         """Return when a currently satisfied local result needs revalidation."""
         if result.fetched_at is None:
             return None
-        if result.state is ResourceState.EMPTY:
-            return result.fetched_at.astimezone(timezone.utc) + self._empty_ttl
-        if result.state is ResourceState.FRESH:
-            return result.fetched_at.astimezone(timezone.utc) + self._ttl
-        return None
+        if result.state not in {ResourceState.EMPTY, ResourceState.FRESH}:
+            return None
+        ttl = self._resource_ttl(result.ref, is_empty=result.state is ResourceState.EMPTY)
+        return result.fetched_at.astimezone(timezone.utc) + ttl
+
+    def _resource_ttl(self, ref: ResourceRef, *, is_empty: bool) -> timedelta:
+        # Published outcomes can be corrected or cancelled after an item is homologated.
+        if is_empty or ref.kind is ResourceKind.ITEM_RESULTS:
+            return self._empty_ttl
+        return self._ttl
 
     def hydrate(
         self,
@@ -573,7 +579,7 @@ class ProcurementAcquisition:
             if record.is_empty is not None
             else record.data is None or record.data == [] or record.data == {}
         )
-        ttl = self._empty_ttl if is_empty else self._ttl
+        ttl = self._resource_ttl(ref, is_empty=is_empty)
         if age > ttl:
             return ResourceResult(
                 ref=ref,

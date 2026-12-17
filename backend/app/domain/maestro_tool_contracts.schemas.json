@@ -773,45 +773,6 @@
             "fora"
           ]
         },
-        "justificativa_uso": {
-          "type": "string",
-          "minLength": 1
-        },
-        "dimensoes": {
-          "type": "array",
-          "items": {
-            "type": "object",
-            "properties": {
-              "aspecto": {
-                "type": "string",
-                "minLength": 1
-              },
-              "avaliacao": {
-                "type": "string",
-                "minLength": 1
-              },
-              "justificativa": {
-                "type": "string",
-                "minLength": 1
-              }
-            },
-            "required": [
-              "aspecto",
-              "avaliacao",
-              "justificativa"
-            ],
-            "additionalProperties": false
-          },
-          "minItems": 0
-        },
-        "diferencas": {
-          "type": "array",
-          "items": {
-            "type": "string",
-            "minLength": 1
-          },
-          "minItems": 0
-        },
         "unidade_compreendida": {
           "type": "boolean",
           "default": true
@@ -847,9 +808,6 @@
         "grau",
         "justificativa",
         "uso",
-        "justificativa_uso",
-        "dimensoes",
-        "diferencas",
         "unidade_compreendida",
         "relacao_base",
         "escala"
@@ -1323,10 +1281,12 @@
       "type": "object",
       "properties": {
         "documento": {
+          "description": "Referência exata de documento_lido retornada por documento_ler. Não use a referência docp da listagem.",
           "type": "string",
           "minLength": 1
         },
         "trechos": {
+          "description": "Referências dos trechos retornados pela leitura que fundamentam os fatos do item ou lote da fonte.",
           "type": "array",
           "items": {
             "type": "string",
@@ -1335,10 +1295,12 @@
           "minItems": 1
         },
         "item_fonte": {
+          "description": "Identificação do item ou lote no documento de origem, distinta do alvo do referencial.",
           "type": "string",
           "minLength": 1
         },
         "nivel": {
+          "description": "Nível do fato registrado na fonte: item ou lote. Os campos factuais devem corresponder a esse mesmo nível.",
           "type": "string",
           "enum": [
             "item",
@@ -1357,6 +1319,7 @@
           ]
         },
         "unidade": {
+          "description": "Unidade original do item ou lote na fonte, sem substituição pela unidade do referencial ou da conversão. Use null se desconhecida.",
           "anyOf": [
             {
               "type": "string",
@@ -1368,6 +1331,7 @@
           ]
         },
         "quantidade": {
+          "description": "Quantidade original do item ou lote na fonte, na unidade original e na base de preço informada. Não use a quantidade do referencial nem uma quantidade convertida. Use null se desconhecida.",
           "anyOf": [
             {
               "type": "number",
@@ -1379,6 +1343,7 @@
           ]
         },
         "preco_unitario": {
+          "description": "Preço unitário original do item ou lote na fonte, na unidade e base de preço originais. Não use preço convertido para o alvo. Use null se desconhecido.",
           "anyOf": [
             {
               "type": "number",
@@ -1390,6 +1355,7 @@
           ]
         },
         "preco_total": {
+          "description": "Preço total original do item ou lote na fonte, correspondente à quantidade e à base de preço originais. Não use total estimado para o referencial nem valor convertido. Use null se desconhecido.",
           "anyOf": [
             {
               "type": "number",
@@ -1872,6 +1838,18 @@
               "type": "null"
             }
           ]
+        },
+        "numero_item": {
+          "description": "Número do PNCP devolvido na lista. Informe para consultar apenas esse item e seu resultado homologado; omita continuacao_itens.",
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -1940,13 +1918,151 @@
                             "type": "null"
                           }
                         ]
+                      },
+                      "numero_item": {
+                        "anyOf": [
+                          {
+                            "type": "integer",
+                            "minimum": 1
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "valor_unitario_estimado": {
+                        "anyOf": [
+                          {
+                            "type": "number",
+                            "minimum": 0
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "valor_total_estimado": {
+                        "anyOf": [
+                          {
+                            "type": "number",
+                            "minimum": 0
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "resultado_pncp": {
+                        "type": "object",
+                        "properties": {
+                          "estado": {
+                            "type": "string",
+                            "enum": [
+                              "sucesso",
+                              "vazio",
+                              "desatualizado",
+                              "indisponivel"
+                            ]
+                          },
+                          "pagina_pncp": {
+                            "anyOf": [
+                              {
+                                "type": "string",
+                                "minLength": 1
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "resultados": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "situacao": {
+                                  "anyOf": [
+                                    {
+                                      "type": "string",
+                                      "minLength": 1
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "data_resultado": {
+                                  "anyOf": [
+                                    {
+                                      "type": "string",
+                                      "minLength": 1
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "quantidade_homologada": {
+                                  "anyOf": [
+                                    {
+                                      "type": "number",
+                                      "exclusiveMinimum": 0
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "valor_unitario_homologado": {
+                                  "anyOf": [
+                                    {
+                                      "type": "number",
+                                      "minimum": 0
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "valor_total_homologado": {
+                                  "anyOf": [
+                                    {
+                                      "type": "number",
+                                      "minimum": 0
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "situacao",
+                                "data_resultado",
+                                "quantidade_homologada",
+                                "valor_unitario_homologado",
+                                "valor_total_homologado"
+                              ],
+                              "additionalProperties": false
+                            }
+                          }
+                        },
+                        "required": [
+                          "estado",
+                          "pagina_pncp",
+                          "resultados"
+                        ],
+                        "additionalProperties": false
                       }
                     },
                     "required": [
                       "referencia",
                       "descricao",
                       "unidade",
-                      "quantidade"
+                      "quantidade",
+                      "numero_item",
+                      "valor_unitario_estimado",
+                      "valor_total_estimado"
                     ],
                     "additionalProperties": false
                   },
@@ -4621,19 +4737,12 @@
           "$ref": "#/$defs/Comparabilidade/properties/grau"
         },
         "justificativa": {
-          "$ref": "#/$defs/Comparabilidade/properties/justificativa"
+          "type": "string",
+          "minLength": 1,
+          "description": "Fundamente conjuntamente o grau e o uso escolhidos, explicitando diferenças materiais, seu efeito na comparabilidade e inferências ou incertezas relevantes."
         },
         "uso": {
           "$ref": "#/$defs/Comparabilidade/properties/uso"
-        },
-        "justificativa_uso": {
-          "$ref": "#/$defs/Comparabilidade/properties/justificativa_uso"
-        },
-        "dimensoes": {
-          "$ref": "#/$defs/Comparabilidade/properties/dimensoes"
-        },
-        "diferencas": {
-          "$ref": "#/$defs/Comparabilidade/properties/diferencas"
         },
         "unidade_compreendida": {
           "$ref": "#/$defs/Comparabilidade/properties/unidade_compreendida"
@@ -4653,9 +4762,6 @@
         "grau",
         "justificativa",
         "uso",
-        "justificativa_uso",
-        "dimensoes",
-        "diferencas",
         "unidade_compreendida",
         "relacao_base",
         "escala"
@@ -4672,19 +4778,10 @@
           "$ref": "#/$defs/Comparabilidade/properties/grau"
         },
         "justificativa": {
-          "$ref": "#/$defs/Comparabilidade/properties/justificativa"
+          "$ref": "#/$defs/AvaliacaoPrecoEntrada/properties/justificativa"
         },
         "uso": {
           "$ref": "#/$defs/Comparabilidade/properties/uso"
-        },
-        "justificativa_uso": {
-          "$ref": "#/$defs/Comparabilidade/properties/justificativa_uso"
-        },
-        "dimensoes": {
-          "$ref": "#/$defs/Comparabilidade/properties/dimensoes"
-        },
-        "diferencas": {
-          "$ref": "#/$defs/Comparabilidade/properties/diferencas"
         },
         "unidade_compreendida": {
           "$ref": "#/$defs/Comparabilidade/properties/unidade_compreendida"
@@ -4716,9 +4813,6 @@
         "grau",
         "justificativa",
         "uso",
-        "justificativa_uso",
-        "dimensoes",
-        "diferencas",
         "unidade_compreendida",
         "relacao_base",
         "escala"
@@ -4985,6 +5079,6 @@
     "interface_navegar": "Muda a apresentação reversível da interface para abrir, destacar, filtrar ou restaurar dados.",
     "precos_consultar": "Consulta resumo, observações, amostra ou relatório calculado dos alvos informados. Preserva a população exata das estatísticas.",
     "precos_observacao_excluir_registro_indevido": "Exclui uma observação errada ou duplicada por referência exata e justificativa.",
-    "precos_salvar": "Registra, avalia ou corrige fatos de preço e avaliações por alvo com conversões fundamentadas em uma transação."
+    "precos_salvar": "Registra, avalia ou corrige fatos originais de preço do item ou lote da fonte e avaliações por alvo em uma transação. Em observacao, preserve quantidade, unidade, preço unitário e total originais e use a referência documento_lido da leitura. Em cada avaliação, escolha explicitamente grau e uso, sem mapeamento automático entre eles, e fundamente ambos em uma única justificativa que explicite diferenças materiais e inferências relevantes. Referencial e conversões fundamentadas pertencem às avaliações."
   }
 }

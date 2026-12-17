@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import math
 import re
 from collections import Counter
 from typing import Any, Literal, TypedDict
@@ -13,6 +14,8 @@ from app.candidate_dossier.models import CandidateDossier, DossierSection, Secti
 from app.domain.maestro_acervo import (
     Paginacao, _json, _positive_number, _text, falha, resposta_colecao,
 )
+from app.integrations.pncp import build_pncp_edital_url
+from app.procurement.acquisition import ResourceKind, ResourceRef, ResourceState, get_procurement_acquisition
 from app.procurement.document_sources import DocumentSourceError, DocumentSourceStore
 from app.procurement.documents import ProcurementDocumentService
 from app.procurement.files import ProcurementFileService
@@ -192,6 +195,59 @@ def _success(data: dict, state: str = "sucesso") -> dict:
     return {"estado": state, "dados": data, "impedimentos": [], "recibo": None}
 
 
+def _pncp_money(value: Any) -> float | None:
+    if isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (OverflowError, TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) and number >= 0 else None
+
+
+def _dossier_item(identity: str, index: int, raw: dict) -> dict:
+    raw_number = raw.get("numeroItem")
+    number = _positive_number(raw_number) if not isinstance(raw_number, bool) else None
+    return {
+        "referencia": "itempncp_" + _hash([identity, index, raw_number]),
+        "numero_item": int(number) if number is not None and number.is_integer() else None,
+        "descricao": _text(raw.get("descricao")),
+        "unidade": _text(raw.get("unidadeMedida")),
+        "quantidade": _positive_number(raw.get("quantidade")),
+        "valor_unitario_estimado": _pncp_money(raw.get("valorUnitarioEstimado")),
+        "valor_total_estimado": _pncp_money(raw.get("valorTotal")),
+    }
+
+
+def _pncp_item_results(db: Session, purchase: str, number: int) -> dict:
+    # A contract or ata sequence is not a purchase sequence. Only use the
+    # purchase identity resolved in the scoped Dossier, never a number guessed from the user.
+    if not re.fullmatch(r"\d{14}-1-\d+/\d{4}", purchase):
+        return {"estado": "indisponivel", "pagina_pncp": None, "resultados": []}
+    ref = ResourceRef(ResourceKind.ITEM_RESULTS, str(number))
+    result = get_procurement_acquisition().hydrate(db, purchase, [ref]).get(ref)
+    by_state = {
+        ResourceState.FRESH: "sucesso",
+        ResourceState.EMPTY: "vazio",
+        ResourceState.STALE: "desatualizado",
+    }
+    state = by_state.get(result.state, "indisponivel")
+    results = result.data if isinstance(result.data, list) else []
+    published = [
+        {
+            "situacao": _text(row.get("situacaoCompraItemResultadoNome")),
+            "data_resultado": _text(row.get("dataResultado")),
+            "quantidade_homologada": _positive_number(row.get("quantidadeHomologada")),
+            "valor_unitario_homologado": _pncp_money(row.get("valorUnitarioHomologado")),
+            "valor_total_homologado": _pncp_money(row.get("valorTotalHomologado")),
+        }
+        for row in results if isinstance(row, dict)
+    ]
+    if state == "sucesso" and not published:
+        state = "indisponivel"
+    return {"estado": state, "pagina_pncp": build_pncp_edital_url(purchase), "resultados": published}
+
+
 def create_document_index_tools(
     db: Session, workspace_id: str, context: ExecutionContext,
     dossiers: CandidateDossierCases, referential_sources: ReferentialSourceCases,
@@ -201,9 +257,14 @@ def create_document_index_tools(
     document_store: DocumentSourceStore,
 ):
     def contratacao_detalhes(
-        contratacao: str, continuacao_itens: str | None = None,
+        contratacao: str, continuacao_itens: str | None = None, numero_item: int | None = None,
     ) -> dict[str, Any]:
-        """Consulta dados, itens, documentos e análises históricas da contratação.
+        """Lista dados, itens com valores estimados e documentos da contratação.
+
+        Informe numero_item, devolvido pela lista, para consultar apenas esse item e
+        seus resultados homologados no PNCP. Omita a continuação nesse caso.
+        Descrição e unidade cadastradas podem estar incorretas. Confira as condições
+        técnicas e comerciais nos documentos do mesmo item antes de avaliar.
 
         Use a referência devolvida por contratacoes_listar ou pncp_expandir.
         Na primeira consulta, omita continuacao_itens ou informe null JSON
@@ -226,17 +287,25 @@ def create_document_index_tools(
                 "valor_homologado": _positive_number(data.get("valor_homologado")),
             }
             items = [
-                {
-                    "referencia": "itempncp_" + _hash([identity, index, item.get("numeroItem")]),
-                    "descricao": _text(item.get("descricao")),
-                    "unidade": _text(item.get("unidadeMedida")),
-                    "quantidade": _positive_number(item.get("quantidade")),
-                }
+                _dossier_item(identity, index, item)
                 for index, item in enumerate(dossier.items.value, start=1) if isinstance(item, dict)
             ]
+            complete_items = _complete(dossier.items)
+            if numero_item is not None:
+                if continuacao_itens is not None:
+                    return falha("selecao_item_invalida", "Selecione o item sem a continuação.", ["continuacao_itens"])
+                items = [item for item in items if item["numero_item"] == numero_item]
+                if len(items) != 1:
+                    return falha(
+                        "item_pncp_indisponivel",
+                        "O número deve identificar um único item na lista disponível desta contratação.",
+                        ["numero_item"],
+                    )
+                items[0]["resultado_pncp"] = _pncp_item_results(db, dossier.numero_controle_pncp, numero_item)
+                complete_items = True
             items, item_coverage = _paginate(
                 items, 50, continuacao_itens, [workspace_id, identity, "items"],
-                complete=_complete(dossier.items),
+                complete=complete_items,
             )
             docs, complete = _document_index(dossier, None)
             docs, doc_coverage = _document_page(
@@ -253,6 +322,10 @@ def create_document_index_tools(
                                        ("metadados", dossier.metadata), ("análises", dossier.analyses))
                 if not _complete(section)
             ]
+            if numero_item is not None and items[0]["resultado_pncp"]["estado"] in {
+                "desatualizado", "indisponivel",
+            }:
+                warnings.append("Resultado do item no PNCP indisponível para confirmação atual.")
             return _success({
                 "contratacao": summary, "itens": items, "documentos": docs,
                 "analises_historicas": analyses, "cobertura_itens": item_coverage,

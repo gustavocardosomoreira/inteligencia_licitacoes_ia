@@ -215,6 +215,8 @@ Failures in optional metadata, item, related-file, archive, extraction, evidence
 
 ### Focus Packet
 
+The [ADR-011 refinement of 2026-12-13](../adr/ADR-011-directory-focus-packet-context-assembly.md) removes automatic detailed Focus Packet hydration solely for the root Maestro prompt. The root snapshot carries only the focus identity and compact candidate card, and canonical details are retrieved on demand. Existing focused consumers, including delegated context when supplied, retain the Dossier projection contract below.
+
 The Focus Packet is model-safe and bounded. It includes the most decision-useful subset of the Dossier and always preserves candidate identity, active capability, Referential Revision, section states, freshness, provenance and omission counts. It excludes credentials, provider payloads, raw tool inputs/results, hidden reasoning, raw document text and unsafe arbitrary persisted keys.
 
 The serialized byte budget is configurable inside the module. Its production default must be documented by the implementation and measured in the existing 200-candidate context smoke test. Tests also run with a deliberately small budget to prove deterministic reduction rather than relying on naturally small fixtures.

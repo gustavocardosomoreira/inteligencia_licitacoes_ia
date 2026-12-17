@@ -67,7 +67,7 @@ research artifacts complement this surface rather than replacing it.
 | **Research Ledger** | Capability-owned canonical evidence, findings, citations, decisions, freshness, and completion state. | Conversation history or a shared generic research lifecycle. |
 | **Research artifact** | On-demand/reconstructible human- and LLM-readable synthesis of an Investigation and its admitted ledger state: question, scope, sources, conclusions, evidence, limitations, and open questions. | A mandatory pipeline stage, a second source of truth, or an unverified transcript dump. |
 | **Candidate Dossier** | Read-only canonical focused projection of candidate facts, documents, research state, decisions, freshness, and relevant confirmed Workspace knowledge. | A separate aggregate or write store. |
-| **Focus Packet** | Bounded context assembled from the Candidate Dossier, current question, active Referential Revision, and relevant admitted knowledge for a Maestro or child trajectory. | All Workspace data or the child's complete lifetime history. |
+| **Focus Packet** | Bounded context assembled from the Candidate Dossier, current question, pertinent Referential Revision, and relevant admitted knowledge for focused consumers, including child context when supplied by the runtime. Root-turn prompt assembly follows the [ADR-011 snapshot contract](../adr/ADR-011-directory-focus-packet-context-assembly.md). | All Workspace data or the child's complete lifetime history. |
 
 An Investigation may concern one candidate, several candidates, one document, or a
 cross-candidate question. Candidate focus is an important link, not the identity of

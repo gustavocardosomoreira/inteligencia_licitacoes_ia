@@ -474,7 +474,9 @@ history directly.
 
 ## 7. Focus Packet and child context
 
-A new/follow-up child trajectory receives a bounded `TrajectoryPlan` composed from:
+The [ADR-011 refinement](../adr/ADR-011-directory-focus-packet-context-assembly.md) governs root-turn context and the native AGY child integration. Children receive their own instructions, scoped tools and a delegated question/focus. The bounded focused context and checkpoint below describe the canonical trajectory inputs when supplied by the runtime; delegation may also arrive as a message without an additional Focus Packet.
+
+The bounded `TrajectoryPlan`, when supplied to a new/follow-up child, is composed from:
 
 - the Investigation question and explicit candidate/document scope;
 - the current canonical Candidate Dossier / Focus Packet;

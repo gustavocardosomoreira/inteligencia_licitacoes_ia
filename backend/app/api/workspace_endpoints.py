@@ -1947,64 +1947,42 @@ def _workspace_turn_context(
     revision_id = getattr(ws, "active_referential_revision", None)
     if revision_id:
         metadata["active_referential_revision"] = revision_id
-    if db is not None:
-        from app.workspace_core.referential_sources import ReferentialSourceCases, ReferentialSourceError
-
-        try:
-            source_index = ReferentialSourceCases(authorization_policy or get_authorization_policy()).list_sources(
-                db, execution_context or ExecutionContext.http(ws.id), ws.id, revision_id,
-            )
-            metadata["referential_sources"] = {
-                "referential_revision": source_index["referential_revision"],
-                "sources": [{key: source.get(key) for key in ("source_id", "name", "type", "size_bytes", "warning")}
-                            for source in source_index["sources"]],
-            }
-        except (LookupError, ReferentialSourceError) as exc:
-            metadata["referential_sources"] = {"status": "erro", "code": getattr(exc, "code", "source_not_found")}
-    if candidate_id is not None:
-        metadata["focused_candidate_id"] = int(candidate_id)
     if investigation_id:
         metadata["investigation_id"] = investigation_id
     if db is not None and context_service is not None:
-        canonical_reference_ids = context_service.resolve_candidate_ids(
-            db,
-            ws.id,
-            referenced_candidate_ids or (),
-        )
-        if canonical_reference_ids:
-            metadata["referenced_candidate_ids"] = list(canonical_reference_ids)
-        at_reference = _candidate_reference_from_message(message)
-        workspace_context = context_service.build_workspace_turn_context(
-            db,
-            ws.id,
-            context=execution_context,
-            at_reference=at_reference,
-            selected_candidate_id=(
-                candidate_id
-                if candidate_id is not None
-                else canonical_reference_ids[0] if canonical_reference_ids else None
-            ),
+        snapshot = context_service.build_maestro_turn_snapshot(
+            db, ws.id, message=message, context=execution_context or ExecutionContext.http(ws.id),
+            authorization_policy=authorization_policy,
+            selected_candidate_id=candidate_id,
             autonomous_candidate_id=autonomous_candidate_id,
+            referenced_candidate_ids=(
+                *(referenced_candidate_ids or ()),
+                *_candidate_reference_ids_from_message(message),
+            ),
+            investigation_id=investigation_id,
+            price_collection_goals=price_collection_goals,
         )
-        metadata["workspace_context"] = workspace_context
-        focus_packet = normalize_focus_packet(workspace_context)
-        if focus_packet is not None:
-            packet_candidate_id = focus_packet_candidate_id(focus_packet)
-            if packet_candidate_id is not None:
-                metadata.setdefault("focused_candidate_id", packet_candidate_id)
-            packet_revision = focus_packet.get("active_referential_revision")
-            if packet_revision:
-                metadata["active_referential_revision"] = str(packet_revision)
+        metadata["maestro_turn_snapshot"] = snapshot
+        canonical_refs = snapshot["turn"]["explicit_candidate_refs"]
+        if canonical_refs:
+            metadata["referenced_candidate_ids"] = [
+                int(ref.removeprefix("@candidate-")) for ref in canonical_refs
+            ]
+        focus = snapshot["focus"]
+        if focus:
+            metadata["focused_candidate_id"] = int(focus["candidate_ref"].removeprefix("@candidate-"))
+        revision = snapshot["referential"]["revision"]
+        if revision:
+            metadata["active_referential_revision"] = revision
+    elif candidate_id is not None:
+        metadata["focused_candidate_id"] = int(candidate_id)
     return AgentInputContext(
         workspace_id=ws.id,
         workspace_type=ws.modo_operacao or "pesquisa_precos",
         descricao_necessidade=ws.descricao_necessidade,
         criterios=criterios,
         maestro_instructions=ws.maestro_instructions or "",
-        user_message=(
-            f"{message}\n\nFoque no candidato selecionado: {candidate_id}."
-            if candidate_id is not None else message
-        ),
+        user_message=message,
         session_id=conversation.sdk_conversation_id,
         metadata={**metadata, **({"turn_id": turn_id} if turn_id else {})},
     )
