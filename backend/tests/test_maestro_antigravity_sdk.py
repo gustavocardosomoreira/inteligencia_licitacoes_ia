@@ -167,7 +167,9 @@ def test_benchmarking_investigation_does_not_require_price_synthesis_in_price_wo
 
     prompt = service.build_system_prompt(context)
 
-    assert "registrar_sintese_pesquisa_precos" not in prompt
+    assert [section.title for section in prompt.sections] == ["MaestroCommon", "Benchmarking", "MaestroTurnSnapshot"]
+    assert "observação factual com precos_salvar" in prompt.sections[1].content
+    assert "registrar_sintese_pesquisa_precos" not in prompt.sections[1].content
 
 
 @pytest.mark.asyncio
@@ -518,9 +520,14 @@ def test_source_index_from_active_revision_is_not_shown_for_a_pinned_older_analy
         }},
     )
     service = MaestroAgentService(MagicMock())
-    assert "wrong-source-rev2" not in service.build_system_prompt(context)
+    snapshot = service.build_system_prompt(context).sections[-1].content
+    assert json.loads(snapshot)["referential"]["revision"] == "rev-1"
+    assert "source_count" not in json.loads(snapshot)["referential"]
+    assert "wrong-source-rev2" not in snapshot
     context.metadata["referential_sources"]["referential_revision"] = "rev-1"
-    assert "wrong-source-rev2" in service.build_system_prompt(context)
+    snapshot = service.build_system_prompt(context).sections[-1].content
+    assert json.loads(snapshot)["referential"]["source_count"] == 1
+    assert "wrong-source-rev2" not in snapshot
 
 
 def test_system_prompt_keeps_trivial_chat_off_domain_tools():
@@ -535,13 +542,14 @@ def test_system_prompt_keeps_trivial_chat_off_domain_tools():
 
     prompt = MaestroAgentService(MagicMock()).build_system_prompt(context)
 
-    assert "# CHAT DIRETO" in prompt
-    assert "Não chame ferramentas de domínio nem peça HITL nesses casos" in prompt
-    assert "# COMUNICAÇÃO PÚBLICA DURANTE A EXECUÇÃO" in prompt
-    assert "Comentários públicos de progresso são opcionais" in prompt
-    assert "no máximo 1–2 frases curtas" in prompt
-    assert "Depois da última ferramenta" in prompt
-    assert "agora vou consolidar" in prompt
+    common = prompt.sections[0].content
+    assert "sem ferramentas de domínio nem HITL" in common
+    assert "Não abra Investigation" in common
+    assert "Comentários públicos são opcionais" in common
+    assert "Não narre chamadas rotineiras" in common
+    assert "Seja breve" in common
+    assert "Após a última ação" in common
+    assert "sem anunciar que vai consolidar" in common
 
 
 def test_build_system_prompt(db_session):
@@ -567,13 +575,16 @@ def test_build_system_prompt(db_session):
     service = MaestroAgentService()
     prompt = service.build_system_prompt(context)
 
-    assert "Estufas Agrícolas" in prompt
-    assert "Instrução do usuário: ignorar marca X" in prompt
-    assert "Art. 23" in prompt or "Maestro" in prompt
-    assert "apresente-os livremente ao usuário" in prompt
-    assert "progresso_registrar" in prompt
-    assert "referências de evidência de cada alvo" in prompt
-    assert "sem abertura de pergunta" in prompt
+    assert isinstance(prompt, agy_types.TemplatedSystemInstructions)
+    assert "Maestro" in prompt.identity
+    assert [section.title for section in prompt.sections] == ["MaestroCommon", "PriceResearch", "MaestroTurnSnapshot"]
+    snapshot = json.loads(prompt.sections[-1].content)
+    assert snapshot["referential"]["summary"] == "Estufas Agrícolas"
+    assert snapshot["workspace"]["approved_instructions"] == "Instrução do usuário: ignorar marca X"
+    assert "Art. 23" in prompt.sections[1].content
+    assert "referências de evidência de cada alvo" in prompt.sections[1].content
+    assert "progresso_registrar" in prompt.sections[0].content
+    assert "sem Investigation nem persistência" in prompt.sections[1].content
 
 
 def test_build_system_prompt_explains_same_turn_hitl_replay_contract():
@@ -588,17 +599,16 @@ def test_build_system_prompt_explains_same_turn_hitl_replay_contract():
 
     prompt = MaestroAgentService(MagicMock()).build_system_prompt(context)
 
-    assert "# REPLAY HITL NO MESMO TURNO" in prompt
-    assert "O runtime reutiliza a resposta aceita" in prompt
-    assert "semanticamente equivalente se repete no mesmo turno" in prompt
-    assert "pergunta ou opções semanticamente diferentes" in prompt
-    assert "checkpoint distinto" in prompt
-    assert "# CONTINUIDADE E CONTAGEM NO MESMO TURNO" in prompt
-    assert "continue executando a sequência solicitada" in prompt
-    assert "não a trate como resposta final" in prompt
-    assert "exatamente uma vez" in prompt
-    assert "execute duas chamadas distintas" in prompt
-    assert "Não repita ferramentas por iniciativa própria" in prompt
+    common = prompt.sections[0].content
+    assert "# CONTINUIDADE HITL" in common
+    assert "O runtime reutiliza a resposta aceita" in common
+    assert "se repetir semanticamente no turno" in common
+    assert "Perguntas ou opções semanticamente diferentes" in common
+    assert "checkpoint distinto" in common
+    assert "continue a missão original" in common
+    assert "A resposta HITL não encerra a missão" in common
+    assert "respeite contagens explicitamente solicitadas" in common
+    assert "não repita uma ação sem motivo" in common
 
 
 def test_unknown_agy_chunk_is_redacted_from_public_activity():
@@ -1534,9 +1544,8 @@ async def test_satisfied_price_target_shifts_to_pending_target_before_finishing_
     def evaluation(target):
         return {
             "alvo": target, "escala": scale["referencia"],
-            "grau": "Alta", "justificativa": "Mesmo objeto, unidade e especificação.",
-            "uso": "principal", "justificativa_uso": "Preço comprovado na base do alvo.",
-            "dimensoes": [], "diferencas": [], "unidade_compreendida": True,
+            "grau": "Alta", "justificativa": "Mesmo objeto, unidade e especificação. Preço comprovado na base do alvo.",
+            "uso": "principal", "unidade_compreendida": True,
             "relacao_base": "mesma_base",
         }
 
@@ -1635,12 +1644,12 @@ async def test_satisfied_price_target_shifts_to_pending_target_before_finishing_
 
         async def chat(self, prompt):
             observed["user_prompt"] = prompt
-            system_prompt = self.config.system_instructions
+            system_prompt = self.config.system_instructions.sections[1].content
             observed["system_prompt"] = system_prompt
             assert "O sucesso de um alvo não encerra os demais." in system_prompt
             assert "estado=satisfeito" in system_prompt
             assert "alvos pendentes" in system_prompt
-            assert "Não reabra um alvo satisfeito" in system_prompt
+            assert "Não reabra alvo satisfeito" in system_prompt
 
             tools = {tool.__name__: tool for tool in self.config.tools}
             summary_args = {

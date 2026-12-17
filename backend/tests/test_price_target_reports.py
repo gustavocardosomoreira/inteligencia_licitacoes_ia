@@ -170,7 +170,7 @@ def test_deterministic_narrative_preserves_sample_and_collection_outcome(report_
         case.evidence.assess_qualitative(
             case.db, case.workspace.id, case.first[0].id,
             referential_revision="rev-1", reference_target_key="rev-1:item:1",
-            evaluation={**evaluation, "uso": "fora", "justificativa_uso": "Fora da seleção."},
+            evaluation={**evaluation, "uso": "fora", "justificativa": "Fora da seleção."},
             supersedes=case.first[1].id,
         )
     for index in range(1, count):

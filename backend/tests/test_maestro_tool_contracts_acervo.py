@@ -198,29 +198,54 @@ def test_details_and_document_index_share_references_and_paginate_beyond_dossier
     from app.procurement import HydrationResult, ResourceKind, ResourceRef, ResourceResult, ResourceState
 
     class Acquisition:
+        result_reads = []
+
         def hydrate(self, db, ncp, resources, **kwargs):
             assert not db.in_transaction()
             results = {}
             for resource in resources:
                 ref = resource if isinstance(resource, ResourceRef) else ResourceRef(resource)
+                state = None
                 if ref.kind == ResourceKind.METADATA:
                     data = {"numeroControlePNCP": ncp, "valorTotalHomologado": 900}
                 elif ref.kind == ResourceKind.ITEMS:
                     data = [
-                        {"numeroItem": i, "descricao": f"Item {i}", "unidadeMedida": "UN", "quantidade": i}
+                        {
+                            "numeroItem": i, "descricao": f"Item {i}", "unidadeMedida": "UN", "quantidade": i,
+                            "valorUnitarioEstimado": 520 if i == 1 else None,
+                            "valorTotal": 6240 if i == 1 else None,
+                        }
                         for i in range(1, 531)
                     ]
+                elif ref.kind == ResourceKind.ITEM_RESULTS:
+                    self.result_reads.append((ncp, ref.entity_id))
+                    if ref.entity_id == "1":
+                        data = [{
+                            "situacaoCompraItemResultadoNome": "Informado", "dataResultado": "2025-06-25",
+                            "quantidadeHomologada": 12, "valorUnitarioHomologado": 438.91,
+                            "valorTotalHomologado": 5266.92, "niFornecedor": "not exposed",
+                        }, {
+                            "situacaoCompraItemResultadoNome": "Cancelado", "dataResultado": "2025-07-01",
+                            "valorUnitarioHomologado": 410,
+                        }]
+                    else:
+                        data = []
+                        if ref.entity_id == "51":
+                            state = ResourceState.FAILED
                 elif ref.kind == ResourceKind.CONTRATACAO_FILES:
                     data = [{"sequencialDocumento": i, "titulo": f"Documento {i:03}.pdf"} for i in range(1, 66)]
                 else:
                     data = []
                 results[ref.key] = ResourceResult(
-                    ref=ref, state=ResourceState.FRESH if data else ResourceState.EMPTY, data=data,
+                    ref=ref, state=state or (ResourceState.FRESH if data else ResourceState.EMPTY), data=data,
                 )
             return HydrationResult(numero_controle_pncp=ncp, resources=results)
 
     acquisition = Acquisition()
-    for module in ("app.candidate_dossier.cases", "app.procurement.files", "app.procurement.acquisition"):
+    for module in (
+        "app.candidate_dossier.cases", "app.procurement.files", "app.procurement.acquisition",
+        "app.domain.maestro_documents",
+    ):
         monkeypatch.setattr(f"{module}.get_procurement_acquisition", lambda: acquisition)
     factory = sessionmaker(bind=create_engine("sqlite:///:memory:"), expire_on_commit=False)
     Base.metadata.create_all(factory.kw["bind"])
@@ -250,6 +275,42 @@ def test_details_and_document_index_share_references_and_paginate_beyond_dossier
     assert data["cobertura_itens"]["total"] == 530
     assert data["cobertura_documentos"]["total"] == 65
     assert data["itens"][0]["descricao"] == "Item 1"
+    assert data["itens"][0]["numero_item"] == 1
+    assert data["itens"][0]["valor_unitario_estimado"] == 520
+    assert data["itens"][0]["valor_total_estimado"] == 6240
+    assert "resultado_pncp" not in data["itens"][0]
+    assert acquisition.result_reads == []
+
+    focused = public["contratacao_detalhes"](reference, numero_item=1)
+    assert focused["estado"] == "sucesso"
+    assert len(focused["dados"]["itens"]) == 1
+    item = focused["dados"]["itens"][0]
+    assert item["valor_unitario_estimado"] == 520
+    assert item["resultado_pncp"]["estado"] == "sucesso"
+    assert item["resultado_pncp"]["pagina_pncp"] == "https://pncp.gov.br/app/editais/00394411000109/2026/1"
+    assert item["resultado_pncp"]["resultados"] == [{
+        "situacao": "Informado", "data_resultado": "2025-06-25",
+        "quantidade_homologada": 12, "valor_unitario_homologado": 438.91,
+        "valor_total_homologado": 5266.92,
+    }, {
+        "situacao": "Cancelado", "data_resultado": "2025-07-01",
+        "quantidade_homologada": None, "valor_unitario_homologado": 410,
+        "valor_total_homologado": None,
+    }]
+    failed = public["contratacao_detalhes"](reference, numero_item=51)
+    assert failed["estado"] == "parcial"
+    assert failed["dados"]["itens"][0]["resultado_pncp"]["estado"] == "indisponivel"
+    empty = public["contratacao_detalhes"](reference, numero_item=530)
+    assert empty["dados"]["itens"][0]["resultado_pncp"]["estado"] == "vazio"
+    assert empty["dados"]["itens"][0]["resultado_pncp"]["resultados"] == []
+    assert public["contratacao_detalhes"](reference, numero_item=999)["estado"] == "rejeitado"
+    assert public["contratacao_detalhes"](reference, "cursor", numero_item=1)["estado"] == "rejeitado"
+    assert tools("ws-foreign")["contratacao_detalhes"](reference, numero_item=1)["estado"] == "rejeitado"
+    assert acquisition.result_reads == [
+        ("00394411000109-1-000001/2026", "1"),
+        ("00394411000109-1-000001/2026", "51"),
+        ("00394411000109-1-000001/2026", "530"),
+    ]
     assert "histórico" in data["analises_historicas"][0]["texto"]
     assert "privado" not in data["analises_historicas"][0]["texto"]
     origin = {"tipo": "contratacao", "contratacao": reference}

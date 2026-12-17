@@ -120,7 +120,11 @@ def test_workspace_service_builds_directory_and_only_focuses_requested_candidate
         db=db,
         context_service=WorkspaceContextService(procurement_acquisition=_NoopProcurement()),
     )
-    assert agent_context.metadata["workspace_context"].focus_packet.candidate["candidate_id"] == "1"
+    snapshot = agent_context.metadata["maestro_turn_snapshot"]
+    assert snapshot["focus"] == {"candidate_ref": "@candidate-1", "origin": "explicit_reference"}
+    assert snapshot["candidates"][0]["ref"] == "@candidate-1"
+    assert "workspace_context" not in agent_context.metadata
+    assert "raw" not in json.dumps(snapshot)
 
     ordinary = _workspace_turn_context(
         workspace,
@@ -129,8 +133,8 @@ def test_workspace_service_builds_directory_and_only_focuses_requested_candidate
         db=db,
         context_service=WorkspaceContextService(procurement_acquisition=_NoopProcurement()),
     )
-    ordinary_packet = ordinary.metadata["workspace_context"].focus_packet
-    assert ordinary_packet is None
+    assert ordinary.metadata["maestro_turn_snapshot"]["focus"] is None
+    assert ordinary.metadata["maestro_turn_snapshot"]["candidates"] == []
 
     autonomous = _workspace_turn_context(
         workspace,
@@ -140,9 +144,9 @@ def test_workspace_service_builds_directory_and_only_focuses_requested_candidate
         context_service=WorkspaceContextService(procurement_acquisition=_NoopProcurement()),
         autonomous_candidate_id=2,
     )
-    autonomous_packet = autonomous.metadata["workspace_context"].focus_packet
-    assert autonomous_packet is not None
-    assert autonomous_packet.candidate["candidate_id"] == "2"
+    assert autonomous.metadata["maestro_turn_snapshot"]["focus"] == {
+        "candidate_ref": "@candidate-2", "origin": "autonomous",
+    }
 
 
 def test_workspace_context_hides_alias_and_resolves_explicit_alias_to_canonical_candidate():
@@ -186,7 +190,7 @@ def test_workspace_context_hides_alias_and_resolves_explicit_alias_to_canonical_
     assert focused.focus_packet.candidate["candidate_id"] == "101"
 
 
-def test_chat_reference_ids_are_scoped_deduplicated_and_use_one_canonical_focus_packet():
+def test_chat_reference_ids_are_scoped_deduplicated_and_use_one_canonical_focus_card():
     db = _database()
     workspace = Workspace(
         id="workspace-ata-reference",
@@ -230,11 +234,11 @@ def test_chat_reference_ids_are_scoped_deduplicated_and_use_one_canonical_focus_
         context_service=service,
         referenced_candidate_ids=request.candidate_ids,
     )
-    turn_context = agent_context.metadata["workspace_context"]
+    snapshot = agent_context.metadata["maestro_turn_snapshot"]
     assert agent_context.metadata["referenced_candidate_ids"] == [parent.id]
-    assert turn_context.focus_packet is not None
-    assert turn_context.focus_packet.candidate["candidate_id"] == str(parent.id)
-    assert turn_context.focus_packet.items == [{"descricao": "Edital/TR do pai"}]
+    assert snapshot["turn"]["explicit_candidate_refs"] == ["@candidate-111"]
+    assert snapshot["candidates"][0]["ref"] == "@candidate-111"
+    assert "Edital/TR do pai" not in json.dumps(snapshot)
 
 
 def test_workspace_directory_defaults_to_neutral_without_decision_state():
@@ -940,7 +944,7 @@ def test_focus_packet_marks_failed_remote_archive_explicitly():
     assert packet.archive_manifest["source_url"] == "https://example.test/anexos.7z"
 
 
-def test_workspace_turn_context_hydrates_only_explicit_autonomous_candidate():
+def test_workspace_turn_snapshot_projects_only_explicit_autonomous_candidate():
     db = _database()
     workspace = Workspace(
         id="workspace-explicit-autonomous",
@@ -967,7 +971,7 @@ def test_workspace_turn_context_hydrates_only_explicit_autonomous_candidate():
         db=db,
         context_service=service,
     )
-    assert ordinary.metadata["workspace_context"].focus_packet is None
+    assert ordinary.metadata["maestro_turn_snapshot"]["focus"] is None
 
     autonomous = _workspace_turn_context(
         workspace,
@@ -977,14 +981,19 @@ def test_workspace_turn_context_hydrates_only_explicit_autonomous_candidate():
         context_service=service,
         autonomous_candidate_id=1,
     )
-    assert autonomous.metadata["workspace_context"].focus_packet is not None
-    assert (
-        autonomous.metadata["workspace_context"].focus_packet.candidate["candidate_id"]
-        == "1"
-    )
+    assert autonomous.metadata["maestro_turn_snapshot"]["focus"] == {
+        "candidate_ref": "@candidate-1", "origin": "autonomous",
+    }
 
 
 def test_maestro_prompt_receives_one_safe_workspace_context_projection():
+    snapshot = {
+        "schema": "maestro_context_snapshot.v1",
+        "workspace": {"id": "workspace-1"},
+        "turn": {"focused_candidate": "@candidate-1"},
+        "candidates": [{"ref": "@candidate-1", "title": "Computadores"}],
+        "focus": {"candidate_ref": "@candidate-1", "origin": "ui"},
+    }
     context = AgentInputContext(
         workspace_id="workspace-1",
         workspace_type="pesquisa_precos",
@@ -993,8 +1002,9 @@ def test_maestro_prompt_receives_one_safe_workspace_context_projection():
         maestro_instructions="",
         user_message="liste candidatos",
         metadata={
+            "maestro_turn_snapshot": snapshot,
             "workspace_context": {
-                "directory": {"candidates": [{"candidate_id": "1"}]},
+                "directory": {"candidates": [{"metadata_json": "private dossier"}]},
                 "focus_packet": None,
             }
         },
@@ -1002,6 +1012,243 @@ def test_maestro_prompt_receives_one_safe_workspace_context_projection():
 
     prompt = MaestroAgentService(llm=object()).build_system_prompt(context)
 
-    assert "DIRETÓRIO E FOCO DO WORKSPACE" in prompt
-    assert '"candidate_id":"1"' in prompt
-    assert "metadata_json" not in prompt
+    assert [section.title for section in prompt.sections] == [
+        "MaestroCommon", "PriceResearch", "MaestroTurnSnapshot",
+    ]
+    assert json.loads(prompt.sections[-1].content) == snapshot
+    assert prompt.sections[-1].content == json.dumps(
+        snapshot, ensure_ascii=False, separators=(",", ":")
+    )
+    assert all("private dossier" not in section.content for section in prompt.sections)
+    assert all("metadata_json" not in section.content for section in prompt.sections)
+
+
+
+def test_maestro_snapshot_caps_refs_and_isolates_confirmed_revision():
+    from app.db.workspace_models import ResearchReferentialRevision
+    from app.db.candidate_decision_models import CandidateDecisionState
+    import pytest
+    from app.domain.maestro_acervo import reference_item_id
+    from app.investigation.persistence import WorkspaceInvestigation
+
+    db = _database()
+    workspace = Workspace(
+        id="snapshot-caps", descricao_necessidade="unconfirmed proposal",
+        criterios_json=json.dumps({"entry_reference": {
+            "objeto": "unconfirmed proposal", "intencao_inicial": "unconfirmed intent",
+        }}),
+        active_referential_revision="rev-current", modo_operacao="benchmarking",
+    )
+    foreign = Workspace(id="foreign", descricao_necessidade="foreign", criterios_json="{}")
+    db.add_all([workspace, foreign])
+    criteria = {"entry_reference": {
+        "intencao_inicial": "Compare confirmed contract terms",
+        "itens": [
+            {"descricao": f"Confirmed {i}", "unidade": "un", "quantidade": i,
+             "periodo": "mensal", "incluir_na_pesquisa": True}
+            for i in range(1, 8)
+        ],
+        "condicoes_confirmadas": ["confirmed condition"],
+    }, "lacunas": ["unconfirmed gap"]}
+    db.add_all([
+        ResearchReferentialRevision(workspace_id=workspace.id, revision_id=rev,
+            sequence=sequence, descricao_necessidade=label,
+            criterios_json=json.dumps(criteria if sequence == 2 else {
+                "entry_reference": {"intencao_inicial": "Historical confirmed intent"},
+            }),
+            confirmed_by="test")
+        for rev, sequence, label in [
+            ("rev-old", 1, "historical object"), ("rev-current", 2, "confirmed object"),
+        ]
+    ])
+    db.add_all([
+        WorkspaceCandidate(id=i, workspace_id=workspace.id, numero_controle_pncp=f"ncp-{i}",
+                           title=f"Candidate {i}", metadata_json='{"private": "dossier detail"}')
+        for i in range(1, 7)
+    ])
+    db.add(CandidateDecisionState(
+        workspace_id=workspace.id, candidate_id=6, semantic_triage="irrelevant",
+        semantic_triage_referential_revision="rev-old",
+    ))
+    db.add_all([
+        WorkspaceInvestigation(id=f"question-{i}", workspace_id=workspace.id,
+            referential_revision="rev-current", primary_capability="benchmarking",
+            mission=f"Mission {i}", summary_line=f"Current question {i}", origin="user_chat",
+            status="open", updated_at=datetime(2026, 1, i, tzinfo=timezone.utc))
+        for i in range(1, 8)
+    ])
+    db.add_all([
+        WorkspaceInvestigation(id="historical-question", workspace_id=workspace.id,
+            referential_revision="rev-old", primary_capability="benchmarking",
+            mission="historical", summary_line="historical question", origin="user_chat", status="open"),
+        WorkspaceInvestigation(id="foreign-question", workspace_id=foreign.id,
+            referential_revision="rev-current", primary_capability="benchmarking",
+            mission="foreign", summary_line="foreign question", origin="user_chat", status="open"),
+    ])
+    db.commit()
+    service = WorkspaceContextService(procurement_acquisition=_NoopProcurement())
+    def no_hydration(*args, **kwargs):
+        raise AssertionError("Normal turn must not build the full Directory or Focus Packet")
+    service.build_workspace_turn_context = no_hydration
+    service._dossier_cases.focus_packet = no_hydration
+    targets = [reference_item_id(workspace.id, f"rev-current:item:{i}") for i in range(1, 8)]
+    historical = reference_item_id(workspace.id, "rev-old:scope")
+    questions = [f"question-{i}" for i in range(1, 8)]
+    message = " ".join([*(f"@candidate-{i}" for i in range(1, 6)),
+                        *questions, "foreign-question", *reversed(targets), historical])
+    conversation = WorkspaceCoreService().list_conversations(db, workspace.id)[0]
+    context = _workspace_turn_context(
+        workspace, message, candidate_id=6, conversation=conversation, db=db,
+        context_service=service, investigation_id="question-1",
+    )
+    snapshot = context.metadata["maestro_turn_snapshot"]
+    assert context.user_message == message
+    assert context.metadata["focused_candidate_id"] == 6
+    assert context.metadata["active_referential_revision"] == "rev-current"
+    assert snapshot["focus"] == {"candidate_ref": "@candidate-6", "origin": "ui"}
+    assert snapshot["counts"] == {
+        "candidates_total": 6, "other_open_questions": 6, "referential_targets": 7,
+    }
+    assert snapshot["turn"]["explicit_candidate_refs"] == [f"@candidate-{i}" for i in range(1, 6)]
+    assert snapshot["candidate_coverage"] == {"included": 3, "total": 6, "truncated": True}
+    assert [c["ref"] for c in snapshot["candidates"]] == ["@candidate-6", "@candidate-1", "@candidate-2"]
+    assert snapshot["candidates"][0]["triage"] == "unknown"
+    assert snapshot["referential"]["source_count"] == 0
+    assert snapshot["referential"]["source_status"] == "sucesso"
+    assert snapshot["progress"]["active_question"]["id"] == "question-1"
+    assert [q["id"] for q in snapshot["progress"]["other_open_questions"]] == questions[1:6]
+    assert snapshot["turn"]["explicit_question_refs"] == questions
+    assert snapshot["turn"]["explicit_target_refs"] == list(reversed(targets))
+    assert [t["id"] for t in snapshot["referential"]["targets"]] == list(reversed(targets))[:5]
+    assert snapshot["referential"]["targets"][0]["period"] == "mensal"
+    assert snapshot["referential"]["summary"] == "confirmed object"
+    assert snapshot["referential"]["initial_intent"] == "Compare confirmed contract terms"
+    assert snapshot["referential"]["confirmed_conditions"] == ["confirmed condition"]
+    assert snapshot["progress"]["active_capability"] == "BENCHMARKING"
+    assert "active_price_research" not in snapshot["progress"]
+    serialized = json.dumps(snapshot)
+    for excluded in ("unconfirmed proposal", "unconfirmed intent", "unconfirmed gap",
+                     "Historical confirmed intent", "historical question",
+                     "foreign question", "dossier detail", historical):
+        assert excluded not in serialized
+
+    with pytest.raises(ValueError, match="Investigation não encontrada"):
+        _workspace_turn_context(
+            workspace, "continue", conversation=conversation, db=db,
+            context_service=service, investigation_id="foreign-question",
+        )
+
+    workspace.active_referential_revision = "rev-old"
+    db.commit()
+    next_context = _workspace_turn_context(
+        workspace, "continue", conversation=conversation, db=db, context_service=service,
+    )
+    next_snapshot = next_context.metadata["maestro_turn_snapshot"]
+    assert next_snapshot["focus"] is None
+    assert next_snapshot["candidates"] == []
+    assert next_snapshot["referential"]["revision"] == "rev-old"
+    assert next_snapshot["referential"]["summary"] == "historical object"
+    assert next_snapshot["referential"]["initial_intent"] == "Historical confirmed intent"
+    assert [q["id"] for q in next_snapshot["progress"]["other_open_questions"]] == ["historical-question"]
+    assert "focused_candidate_id" not in next_context.metadata
+
+
+def test_maestro_snapshot_price_progress_is_conditional_and_uses_canonical_goal():
+    from app.db.workspace_models import ResearchReferentialRevision
+    from app.domain.maestro_acervo import reference_item_id
+
+    db = _database()
+    workspace = Workspace(id="snapshot-price", descricao_necessidade="Elevadores",
+        criterios_json="{}", active_referential_revision="rev", modo_operacao="pesquisa_precos")
+    db.add(workspace)
+    db.add(ResearchReferentialRevision(
+        workspace_id=workspace.id, revision_id="rev", sequence=1,
+        descricao_necessidade="Elevadores", criterios_json="{}", confirmed_by="test",
+    ))
+    db.commit()
+    service = WorkspaceContextService(procurement_acquisition=_NoopProcurement())
+    ordinary = service.build_maestro_turn_snapshot(db, workspace.id, message="Olá")
+    assert "active_price_research" not in ordinary["progress"]
+    ref = reference_item_id(workspace.id, "rev:scope")
+    active = service.build_maestro_turn_snapshot(
+        db, workspace.id, message="Pesquise cinco fontes", price_collection_goals={ref: 5},
+    )
+    assert active["progress"]["active_price_research"]["targets"] == [{
+        "id": ref, "status": "open", "valid_sources": 0, "goal": 5,
+        "blockers": ["below_minimum"],
+    }]
+
+
+def test_maestro_snapshot_reports_canonical_primary_blockers(qualitative_assessment):
+    from app.db.workspace_models import ResearchReferentialRevision
+    from app.domain.maestro_acervo import reference_item_id
+    from app.domain.maestro_progress import progress_scope_key
+    from app.investigation.persistence import WorkspaceInvestigation
+    from app.investigation.progress_persistence import append_progress_revision
+
+    db = _database()
+    workspace = Workspace(
+        id="snapshot-blockers", descricao_necessidade="Elevadores",
+        criterios_json="{}", active_referential_revision="rev-current",
+        modo_operacao="pesquisa_precos",
+    )
+    db.add(workspace)
+    db.add(ResearchReferentialRevision(
+        workspace_id=workspace.id, revision_id="rev-current", sequence=1,
+        descricao_necessidade="Elevadores", criterios_json="{}", confirmed_by="test",
+    ))
+    candidate = WorkspaceCandidate(
+        workspace_id=workspace.id, numero_controle_pncp="blocked-source",
+    )
+    db.add(candidate)
+    db.add(WorkspaceInvestigation(
+        id="bound-price-question", workspace_id=workspace.id,
+        referential_revision="rev-current", primary_capability="pesquisa_precos",
+        mission="Compare price", summary_line="Compare price",
+        origin="user_chat", status="open",
+    ))
+    db.commit()
+    key = "rev-current:scope"
+    ref = reference_item_id(workspace.id, key)
+    evidence = PriceEvidenceService()
+    observation = evidence.create_observation(
+        db, workspace.id, candidate.id, source_identity="global-source",
+        source_kind="pncp", source_reference="global-source/item",
+        source_document_name="contrato.pdf", item_key="item-1",
+        description="Elevadores", unit="GLOBAL", total_price=12000,
+        price_basis="homologated", evidence_quote="Valor global: R$ 12.000,00.",
+        evidence_page=4, evidence_pdf_path="contrato.pdf", verification_state="verified",
+    )
+    qualitative_assessment(
+        evidence, db, workspace.id, observation.id, "rev-current", key,
+        relation="derivada_global",
+    )
+    scope = {"tipo": "pergunta", "pergunta": "bound-price-question"}
+    scope_key = progress_scope_key(workspace.id, scope, "rev-current")
+    append_progress_revision(
+        db, workspace.id, scope_key, "rev-current", 0,
+        {"alvos": [ref], "pendencias": ["superseded pending"]}, actor="test",
+    )
+    append_progress_revision(
+        db, workspace.id, scope_key, "rev-current", 1,
+        {"alvos": [ref], "pendencias": ["current pending"]}, actor="test",
+    )
+    append_progress_revision(
+        db, workspace.id, progress_scope_key(workspace.id, scope, "rev-old"), "rev-old", 0,
+        {"alvos": [ref], "pendencias": ["historical pending"]}, actor="test",
+    )
+    db.commit()
+    service = WorkspaceContextService(procurement_acquisition=_NoopProcurement())
+    snapshot = service.build_maestro_turn_snapshot(
+        db, workspace.id, message="Continue", investigation_id="bound-price-question",
+    )
+    assert snapshot["progress"]["active_capability"] == "PRICE_RESEARCH"
+    [target] = snapshot["progress"]["active_price_research"]["targets"]
+    assert target["id"] == ref
+    assert target["status"] == "blocked"
+    assert target["valid_sources"] == 0
+    assert target["blockers"] == [
+        "no_target_basis_unit_value", "below_minimum", "current pending",
+    ]
+    assert "historical pending" not in json.dumps(snapshot)
+    assert "superseded pending" not in json.dumps(snapshot)

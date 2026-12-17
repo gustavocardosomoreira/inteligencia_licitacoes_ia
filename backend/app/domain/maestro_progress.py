@@ -59,6 +59,20 @@ def _empty_state():
     }
 
 
+def progress_scope_key(workspace_id, scope, revision):
+    return _reference("scp_", workspace_id, scope, revision)
+
+
+def read_progress_state(db, workspace_id, key, revision):
+    """Read the latest state of an already authorized, revision-bound scope."""
+    row = db.query(WorkspaceProgressRevision).filter_by(
+        workspace_id=workspace_id, scope_key=key, referential_revision=revision,
+    ).order_by(WorkspaceProgressRevision.sequence.desc()).first()
+    if row is None:
+        return _reference("bas_", key, 0), 0, _empty_state()
+    return row.id, row.sequence, json.loads(row.state_json)
+
+
 class ProgressCases:
     """Workspace-owned snapshots; conversations do not own question history."""
 
@@ -110,16 +124,11 @@ class ProgressCases:
             question = None
             revision = self._active_revision()
             capability = "pesquisa_precos"
-        key = _reference("scp_", self.workspace_id, scope, revision)
+        key = progress_scope_key(self.workspace_id, scope, revision)
         return key, revision, capability, question
 
-    def _read_state(self, key):
-        row = self.db.query(WorkspaceProgressRevision).filter_by(
-            workspace_id=self.workspace_id, scope_key=key,
-        ).order_by(WorkspaceProgressRevision.sequence.desc()).first()
-        if row is None:
-            return _reference("bas_", key, 0), 0, _empty_state()
-        return row.id, row.sequence, json.loads(row.state_json)
+    def _read_state(self, key, revision):
+        return read_progress_state(self.db, self.workspace_id, key, revision)
 
     def _save_state(self, key, revision, sequence, state):
         return append_progress_revision(
@@ -300,8 +309,8 @@ class ProgressCases:
                 if previous is not None:
                     return previous
                 if name == "progresso_registrar":
-                    key, _, _, _ = self._scope(payload["escopo"])
-                    if self._read_state(key)[0] != payload["base_progresso"]:
+                    key, revision, _, _ = self._scope(payload["escopo"])
+                    if self._read_state(key, revision)[0] != payload["base_progresso"]:
                         return _conflict().result
             except SQLAlchemyError:
                 self.db.rollback()
@@ -339,7 +348,7 @@ class ProgressCases:
             )
             scope = {"tipo": "pergunta", "pergunta": question.id}
             key, revision, _, _ = self._scope(scope)
-            _, sequence, state = self._read_state(key)
+            _, sequence, state = self._read_state(key, revision)
             state["alvos"] = list(dict.fromkeys(alvos))
             base = self._save_state(key, revision, sequence, state)
             return _success(
@@ -351,8 +360,8 @@ class ProgressCases:
 
     def consultar(self, escopo, contratacoes, pagina, populacao, visao):
         try:
-            key, _, _, question = self._scope(escopo)
-            base, _, state = self._read_state(key)
+            key, revision, _, question = self._scope(escopo)
+            base, _, state = self._read_state(key, revision)
             population = self._population(key, question, state, contratacoes, populacao)
             return _success(self._projection(escopo, base, state, population, question, pagina, visao))
         except ProgressError as exc:
@@ -437,7 +446,7 @@ class ProgressCases:
             key, revision, capability, question = self._scope(escopo)
             self._authorize("investigation.checkpoint.create" if question else "price_research.finding.admit",
                             "investigation" if question else None, question.id if question else None)
-            base, sequence, state = self._read_state(key)
+            base, sequence, state = self._read_state(key, revision)
             if base != base_progresso:
                 raise _conflict()
             if question and question.status != InvestigationLifecycleStatus.OPEN:
@@ -489,7 +498,7 @@ class ProgressCases:
         def effect(operation):
             scope = {"tipo": "pergunta", "pergunta": pergunta}
             key, revision, _, question = self._scope(scope)
-            _, sequence, state = self._read_state(key)
+            _, sequence, state = self._read_state(key, revision)
             if question.status != InvestigationLifecycleStatus.OPEN:
                 raise ProgressError("pergunta_encerrada", "A pergunta já foi encerrada.", ["pergunta"])
             if not set(achados).issubset(row["referencia"] for row in state["achados"]):

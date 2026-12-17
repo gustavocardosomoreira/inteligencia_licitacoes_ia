@@ -279,7 +279,10 @@ def test_expansion_uses_user_decision_before_ingestion(product, monkeypatch, exp
     async def expand_then_reply(messages, **kwargs):
         router.calls.append(messages)
         if len(router.calls) == 1:
-            assert "propor uma ampliação exige decisão prévia" in str(messages)
+            system = next(message.content for message in messages if message.type == "system")
+            assert "Um pedido explícito de expansão PNCP autoriza pncp_expandir" in system
+            assert "perguntar se vale a pena ampliar exige avaliação e resposta antes da expansão" in system
+            assert "aguarde a resposta e então retome o objetivo original" in system
             expansion = next(tool["function"] for tool in kwargs["tools"]
                              if tool["function"]["name"] == "pncp_expandir")
             assert "propor uma ampliação não autoriza" in expansion["description"]
@@ -415,9 +418,8 @@ def test_price_correction_and_conversion_through_public_agui(product, monkeypatc
             "preco_unitario": 100, "preco_total": 100, "data_preco": "2026-10-01",
             "observacoes": "Unidade de fornecimento inferida do preço por caixa."}
     evaluation = {"alvo": target, "escala": scale, "grau": "Alta",
-                  "justificativa": "Mesma água em embalagem identificada.",
-                  "uso": "principal", "justificativa_uso": "Base ajustada para unidade.",
-                  "dimensoes": [], "diferencas": [], "unidade_compreendida": True,
+                  "justificativa": "Mesma água em embalagem identificada. Base ajustada para unidade.",
+                  "uso": "principal", "unidade_compreendida": True,
                   "relacao_base": "convertida"}
     references = {}
     async def research(messages, **kwargs):

@@ -38,13 +38,14 @@ class WorkspaceContextService:
         authorization_policy: Optional[AuthorizationPolicy] = None,
         focus_download_limit_bytes: int = DEFAULT_FOCUS_DOWNLOAD_LIMIT_BYTES,
     ):
+        self._policy = authorization_policy or PermitAllAuthorizationPolicy()
         self._decision_service = decision_service or CandidateDecisionService()
         if focus_download_limit_bytes < 1:
             raise ValueError("focus_download_limit_bytes must be positive")
         self._context_assembler = context_assembler or WorkspaceContextAssembler()
         acquisition = procurement_acquisition or get_procurement_acquisition()
         self._dossier_cases = dossier_cases or CandidateDossierCases(
-            policy=authorization_policy or PermitAllAuthorizationPolicy(),
+            policy=self._policy,
             procurement_acquisition=acquisition,
             procurement_files=procurement_files,
             procurement_documents=procurement_documents,
@@ -82,7 +83,7 @@ class WorkspaceContextService:
             return ()
 
         rows = (
-            db.query(WorkspaceCandidate)
+            db.query(WorkspaceCandidate.id, WorkspaceCandidate.merged_into_candidate_id)
             .filter(
                 WorkspaceCandidate.workspace_id == workspace_id,
                 WorkspaceCandidate.id.in_(ordered_ids),
@@ -121,6 +122,36 @@ class WorkspaceContextService:
             seen_canonical.add(canonical_id)
             resolved.append(canonical_id)
         return tuple(resolved)
+
+    def build_maestro_turn_snapshot(
+        self,
+        db: Session,
+        workspace_id: str,
+        *,
+        message: str,
+        context: Optional[ExecutionContext] = None,
+        authorization_policy: Optional[AuthorizationPolicy] = None,
+        selected_candidate_id: Optional[int] = None,
+        autonomous_candidate_id: Optional[int] = None,
+        referenced_candidate_ids: Sequence[int] = (),
+        investigation_id: Optional[str] = None,
+        price_collection_goals: Optional[Mapping[str, int]] = None,
+    ) -> dict[str, Any]:
+        """Read the current domain projection once, with no dossier hydration."""
+        from app.services.workspace_context import MaestroSnapshotAssembler
+
+        return MaestroSnapshotAssembler(
+            self._decision_service, authorization_policy or self._policy,
+        ).build(
+            db, workspace_id, message=message,
+            context=context or ExecutionContext.system(workspace_id, subject="workspace-context"),
+            selected_candidate_id=selected_candidate_id,
+            autonomous_candidate_id=autonomous_candidate_id,
+            referenced_candidate_ids=referenced_candidate_ids,
+            investigation_id=investigation_id,
+            price_collection_goals=price_collection_goals or {},
+            resolve_candidates=self.resolve_candidate_ids,
+        )
 
     def build_workspace_turn_context(
         self,

@@ -44,6 +44,10 @@ class PNCPMetadataTransport:
             return self._client.buscar_metadados_contratacao_strict(numero_controle_pncp)
         if ref.kind == ResourceKind.ITEMS:
             return self._client.list_licitacao_itens_strict(numero_controle_pncp)
+        if ref.kind == ResourceKind.ITEM_RESULTS:
+            if not ref.entity_id or not ref.entity_id.isdecimal() or int(ref.entity_id) < 1:
+                raise ValueError("Resultados de item requerem o número positivo do item.")
+            return self._client.list_licitacao_resultados(numero_controle_pncp, int(ref.entity_id))
         if ref.kind == ResourceKind.CONTRATACAO_FILES:
             return self._client.listar_arquivos_strict(numero_controle_pncp, source_type="contratacao")
         if ref.kind in {ResourceKind.ATA_ENTITIES, ResourceKind.CONTRATO_ENTITIES}:

@@ -154,8 +154,9 @@ doc = TipoDocumentoId(11)  # Ata de Registro de Preço
 > these boundary types. See [ADR-001](file:///e:/gusta/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/adr/ADR-001-agent-platform-boundary.md).
 
 > **`domain:maestroOrchestrator`** — The single main agent for every workspace
-> turn. It owns the conversation, tool loop, checkpoints, and subagent lifecycle;
-> deep document analysis is a subagent trajectory rather than a separate top-level mode.
+> turn. It decides the research strategy, tool use, material decisions, delegation and
+> synthesis. AGY owns conversation execution, tool loop, HITL continuation, compaction
+> and native subagent lifecycle. Deep document analysis is a subagent trajectory.
 > The Maestro uses the configured primary orchestration model. Subagents default to the
 > lightest model that satisfies their capability needs and escalate only when
 > task requirements or a failed attempt justify it.
@@ -196,10 +197,22 @@ doc = TipoDocumentoId(11)  # Ata de Registro de Preço
 > preserving order and already-useful work.
 > _Avoid_: disabled composer, direct writable child channel, silent cancellation.
 
-> **`domain:workspaceDirectory`** — Compact, decision-useful representation of every
-> candidate and workspace-level statistics supplied to Maestro on each turn. It is rich
-> enough to support autonomous selection but excludes eager raw files and full item payloads.
-> _Avoid_: empty candidate index, full workspace dump.
+> **`domain:workspaceDirectory`** — Complete compact representation of the deduplicated
+> Workspace candidate population and statistics, available for browsing and canonical
+> tool queries. The Maestro Turn Snapshot includes counts and selected cards; the
+> complete directory remains available for autonomous selection and coverage.
+> _Avoid_: empty candidate index, automatic full-directory prompt injection.
+
+> **`domain:maestroTurnSnapshot`** — Bounded projection of authorized Workspace state
+> in the final native AGY system section, refreshed and replaced at each root user turn.
+> It shares the Workspace and active Referential Revision binding of the scoped tools.
+> It remains fixed through the tool loop and HITL continuation; receipts and canonical
+> reads convey newer facts. It contains active capability, confirmed object, conditions,
+> source availability, research progress, the linked question plus up to five other
+> open relevant questions, up to five confirmed target cards and up to three referenced
+> or focused candidate cards. It preserves all resolved explicit candidate, question and
+> target IDs separately, totals, and current focus identity/origin. Focus is turn-local.
+> _Avoid_: transcript copy, accumulating snapshots, synthetic user message, evidence store.
 
 > **`domain:workspaceCandidateBrowser`** — Default PNCP-familiar browsing surface opened
 > with a Workspace, presenting its complete candidate set for card, item, detail, source,
@@ -221,8 +234,10 @@ doc = TipoDocumentoId(11)  # Ata de Registro de Preço
 > dossier aggregate, unconfirmed learning proposal.
 
 > **`domain:focusPacket`** — Bounded, decision-useful projection of a Candidate Dossier
-> supplied to Maestro for a referenced, prioritized, or autonomously selected candidate.
-> _Avoid_: permanent prompt expansion, raw-document replay.
+> for a focused consumer, including delegated context when supplied by the runtime.
+> The root-turn snapshot carries the focus reference and compact card; details are
+> retrieved through canonical tools as needed.
+> _Avoid_: automatic root-prompt hydration, permanent prompt expansion, raw-document replay.
 
 > **`domain:candidateDetailProjection`** — Bounded tool/UI-oriented projection of the same
 > Candidate Dossier used by focused candidate-detail callers. Its shape may differ from a
@@ -239,17 +254,19 @@ doc = TipoDocumentoId(11)  # Ata de Registro de Preço
 > or pure Benchmarking, or switch between them while preserving shared referential,
 > candidates, documents, provenance, and user decisions. Capability-specific findings,
 > evidence, samples, and reports remain separate. Stored as `modo_operacao` for compatibility
-> and mapped to `AgentInputContext.workspace_type` at the API boundary.
-> Values: `"pesquisa_precos"` (default), `"benchmarking"` (future).
+> and mapped to `AgentInputContext.workspace_type` at the API boundary. The next root
+> turn selects the corresponding native AGY skill.
+> Values: `"pesquisa_precos"` (default), `"benchmarking"`.
 > _Avoid_: immutable workspace type, converting benchmark findings into price observations.
 
-> **`domain:buscarPncp`** — Domain tool that performs expanded PNCP search when
-> the workspace's initial candidates are exhausted without reaching the Art. 23
-> quorum. The agent crafts the query from its context (original search terms +
+> **`domain:buscarPncp`** — Domain operation (`pncp_expandir`) for expanding PNCP
+> discovery when the user directs it or the Maestro judges it appropriate. The agent
+> crafts the query from its context (original search terms +
 > evaluation learnings). The tool searches PNCP, deduplicates against existing
 > candidates by `numero_controle_pncp`, and ingests new results into the workspace.
-> Explicit current user direction/UI expansion is already authorization; Maestro-originated
-> material expansion requires a Research Decision Request before the call.
+> Explicit current user direction/UI expansion is already authorization; a request for
+> assessment calls for an answer before expansion. A Maestro-originated material change
+> that depends on user direction uses the native Research Decision Request.
 > See [ADR-004](file:///e:/gusta/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/adr/ADR-004-buscar-pncp-side-effects.md).
 
 > **`domain:researchReferential`** — Workspace-owned, user-confirmed understanding of
@@ -281,7 +298,9 @@ doc = TipoDocumentoId(11)  # Ata de Registro de Preço
 
 > **`domain:referentialRevision`** — Immutable confirmed version of the Research
 > Referential. Research outputs cite the revision that produced them; a material successor
-> makes affected outputs stale rather than erasing them.
+> makes affected outputs stale rather than erasing them. New root turns bind both
+> the Maestro Turn Snapshot and revision-sensitive tools to the current revision;
+> historical references retain their original revision.
 
 > **`domain:investigationConcern`** — Question or aspect that deserves extra benchmark
 > attention, such as whether technical qualification is overly restrictive. It affects
@@ -473,7 +492,12 @@ doc = TipoDocumentoId(11)  # Ata de Registro de Preço
 
 > **`domain:benchmarkReferential`** — The Research Referential as applied to benchmarking.
 > Conversational planning may produce comprehensive coverage or emphasize selected
-> Investigation Concerns without creating separate UI modes.
+> Investigation Concerns without creating separate UI modes. Simple questions may be
+> answered directly; durable questions and progress use the common Investigation
+> contracts when needed. Benchmarking may record a pertinent, documented Price
+> Observation using the existing evidence contract, and apply target-specific Price
+> Research rules when requested. Specialized Benchmarking finding admission remains
+> deferred to #100.
 
 > **`domain:benchmarkEvidenceState`** — Per-dimension finding state: supported,
 > contradicted, insufficient evidence, or not applicable. Evidence strength remains

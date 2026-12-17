@@ -1,12 +1,12 @@
 # Maestro Workspace Intelligence and Research Flow
 
 `date`: `2026-08-26`
-`updated`: `2026-09-12`
+`updated`: `2026-12-13`
 `status`: `ACTIVE CANONICAL REFERENCE`
 
 This document defines how Maestro understands a workspace, collaborates with the user, selects candidate contratações, delegates document work, and produces auditable research. It complements the AGY runtime architecture: AGY owns the conversation and agent lifecycle, while application-owned research state remains durable outside chat history.
 
-**2026-12-07 — contratos de ferramentas:** a [spec #193](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/193) rege a interface ativa onde houver divergência com este documento. Em particular, a metodologia de score e os limiares percentuais da seção 7.1 permanecem como referência histórica. O método vigente registra grau qualitativo e uso explícito principal/complementar/fora, com validação objetiva e relatório da população canônica. A pergunta durável é aberta, atualizada e encerrada explicitamente. As consultas e a aquisição não abrem perguntas por efeito colateral. O redesenho geral de prompts e composição de contexto continua na #192.
+**2026-12-07 — contratos de ferramentas:** a [spec #193](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/193) rege a interface ativa onde houver divergência com este documento. Em particular, a metodologia de score e os limiares percentuais da seção 7.1 permanecem como referência histórica. O método vigente registra grau qualitativo e uso explícito principal/complementar/fora, com validação objetiva e relatório da população canônica. A pergunta durável é aberta, atualizada e encerrada explicitamente. As consultas e a aquisição não abrem perguntas por efeito colateral. A composição de contexto e a política de comportamento aprovadas na #192 são regidas pela [ADR-011](../adr/ADR-011-directory-focus-packet-context-assembly.md) e pela seção 2 abaixo.
 
 ## 1. Core model
 
@@ -14,7 +14,7 @@ Maestro is the conversational orchestrator for one workspace. The application mu
 
 The workspace has six distinct kinds of durable knowledge and research state:
 
-1. **Workspace directory and statistics** — compact awareness of all discovered candidates.
+1. **Workspace directory and statistics** — complete queryable population and compact counts.
 2. **Research referential** — the confirmed, revisioned shared understanding of the research need and intent.
 3. **Investigations and checkpoints** — durable lines of inquiry and compact continuation state, without owning evidence semantics.
 4. **Candidate evidence and research ledger** — structured findings, citations, decisions, freshness, and cross-candidate progress.
@@ -41,39 +41,31 @@ A **Research Decision Request** is different. It represents a material choice re
 
 Model prompts and a future **Learning Curation Policy** may use explicit user guidance and recorded accept/edit/reject feedback to influence what Maestro considers useful enough to propose and how proposals are ranked. They do not establish evidence, silently promote memory, or revive the retired pre-triage pipeline. The exact prompting strategy and checkpoint timing are replaceable policy; the capture, provenance, scope, and promotion lifecycle are application-owned invariants. See ADR-007 and ADR-015.
 
-## 2. Context assembly: directory plus detail on demand
+## 2. Context assembly: turn snapshot and canonical reads
 
-Every Maestro turn receives a compact **Workspace Directory** containing the same decision-useful card-level information the user can see: candidate identifier, PNCP identity, object summary, organization, modality, dates, estimated and homologated values when present, triage signals, user disposition, analysis lifecycle, evidence counts, file counts and sizes, and freshness markers. Candidates have stable identifiers that can be referenced with `@`.
+[ADR-011](../adr/ADR-011-directory-focus-packet-context-assembly.md) defines the approved #192 contract. AGY builds one system message using the native Maestro identity, common instructions, the active capability skill and a final Maestro Turn Snapshot. Every new root user turn replaces the snapshot with a fresh projection of authorized Workspace state. The snapshot and revision-sensitive domain tools bind to the same current Referential Revision. Workspace-scoped candidate and document references remain accessible under their own authorization, and historical questions and evidence retain their original revision. Tool results and HITL responses continue the originating turn with its initial snapshot. The actual user messages, results and compaction remain in the AGY Conversation; receipts and canonical reads convey changes made during the turn.
 
-The directory is not an empty index. It gives Maestro broad situational awareness and enough information to choose where to look next. Full item lists, file contents, raw extraction payloads, and document text are not included for all candidates.
+The projection includes the Workspace ID, capability, active revision, confirmed object/basis, scope-defining conditions, source availability, and relevant active research progress. It includes the linked question separately from up to five other relevant open questions, up to five confirmed target cards, and up to three compact candidate cards only when the turn has authorized candidate references or focus. It retains all resolved explicit IDs separately from the bounded cards, totals and candidate truncation, and the focus ID and origin. Omitting focus on the next root turn ends the prior focus. UI selection metadata belongs in the snapshot; the user's literal message and explicit references remain in native history.
 
-The directory is the current deduplicated population, not the historical scope of
-every answer. Cross-candidate syntheses reference an immutable Candidate Population
-Snapshot so later query/pagination growth cannot silently enlarge their claimed
-coverage. Expanding discovery for the same confirmed need preserves the Research
-Referential, evaluates new candidates incrementally, and changes only an explicitly
-attributed Investigation; unrelated historical Investigations keep their prior scope.
+The **Workspace Directory** remains the complete deduplicated population of stable candidate references and decision-useful card metadata. Maestro navigates it using `contratacoes_listar` and its continuation, establishing actual coverage before making population-wide claims. Cross-candidate syntheses reference an immutable Candidate Population Snapshot when establishing historical coverage. Expanding discovery for the same confirmed need preserves the Research Referential and evaluates new candidates incrementally; unrelated historical Investigations retain their scope.
 
-A **Candidate Dossier** is the canonical focused record for one candidate. It assembles useful PNCP facts, complete item data, unified contratação/ata/contrato file awareness, archive manifests, cached extractions, research state, freshness, and relevant workspace knowledge behind one interface. Every caller that needs focused candidate detail, including `obter_detalhes_candidato` and context assembly, consumes this dossier rather than fetching and merging a parallel representation.
+A **Candidate Dossier** is the canonical focused read model for one candidate, composing PNCP facts, items, unified contratação/ata/contrato file awareness, archive manifests, cached extractions, research state, freshness and relevant confirmed Workspace knowledge. The detailed **Focus Packet** and candidate detail projections share its identity, facts, freshness, file identities, archive state and partial-failure semantics. A root snapshot card does not require detailed Dossier hydration. Retrieve detail through `contratacao_detalhes`, `documentos_listar` and `documento_ler`; preserve coverage and continuation. Retrieve confirmed target details through `itens_referencia_listar`, referential documents through `documentos_listar` with origin `referencia`, and research state through `precos_consultar` or `progresso_consultar`. Pending Learning Proposals remain outside trusted Dossier memory.
 
-A **Focus Packet** is a bounded, decision-useful projection of the Candidate Dossier assembled when the user references a candidate, the UI selects or prioritizes one, or Maestro autonomously chooses one. It contains:
+The ordinary items page of contratacao_detalhes includes the PNCP item number and its
+registered estimated unit and total amounts when available. Passing numero_item
+focuses the same tool on one item and also returns its published outcomes, including
+status, date, quantity and homologated unit and total amounts. This uses the parent
+purchase identifier and one result read per focused call. A missing, unavailable
+or stale result is reported separately from an item with a known estimated amount.
+The cadastral description and unit can be wrong or generic. Use the underlying
+documents for the same item or lot to verify the technical scope, commercial unit,
+and comparability before applying the price.
 
-- complete useful candidate metadata;
-- item lists and cached structured extractions;
-- file manifest and archive-member manifest;
-- prior analyses, evidence, user decisions, and freshness;
-- the active research-referential revision;
-- relevant confirmed Workspace memory and supported cross-candidate findings.
-
-Pending Learning Proposals are supplied through a separate Workspace curation projection rather than being silently injected as trusted Focus Packet memory.
-
-The `obter_detalhes_candidato` tool is another projection of the same Candidate Dossier. Its tool-oriented shape may differ from the Focus Packet, but its facts, freshness, file identities, archive state, and partial-failure semantics must agree.
-
-Document work is routed adaptively. A bounded question may use focused retrieval; broad, multi-file, or context-risking work uses a child trajectory or another compatible bounded strategy. The parent Maestro receives compact proposed findings and source locators, not an eager replay of raw document text.
+A child receives its own instructions, delegated question and focus, scoped tools and bounded focused context/checkpoint when supplied by the runtime. Document work is routed adaptively. The parent receives compact findings, source locators and limitations and retains the orchestration decisions.
 
 ### Capacity evidence
 
-A simulation over the local 200-candidate workspace measured approximately:
+A historical simulation over the local 200-candidate workspace measured approximately:
 
 | Representation | Approximate tokens |
 | --- | ---: |
@@ -83,7 +75,7 @@ A simulation over the local 200-candidate workspace measured approximately:
 | Raw full ORM-shaped candidate JSON | 1,150,598 |
 | Sequential full cached items across all candidates | 890,645 |
 
-Even with a one-million-token model, raw eager hydration consumes most of the window before conversation, tool results, research synthesis, or compaction overhead. The directory-plus-focus strategy therefore remains the default for Flash-class and larger models.
+Even with a one-million-token model, raw eager hydration consumes most of the window before conversation, tool results, research synthesis, or compaction overhead. The measurements motivate bounded snapshots and on-demand canonical reads; they are historical, not #192 acceptance results.
 
 ## 3. Research referential lifecycle
 
@@ -185,9 +177,9 @@ The Candidate Dossier file manifest includes, when available:
 - archive members with their paths, sizes, detected types, page counts, and hashes;
 - nested-archive and extraction status.
 
-Archive inspection is lazy on candidate focus, not eager across the directory. Focusing a candidate automatically downloads its remote ZIP, RAR, and 7z files into the bounded cache and indexes their directory metadata; it does not read or extract ordinary document contents. The initial operational safeguards are configurable limits of 200 MiB compressed per archive and 500 MiB downloaded across one candidate focus. Downloads stream to disk and stop when a limit is crossed.
+Archive inspection is lazy on a focused Dossier read that needs archive awareness. A compact snapshot card alone does not download archives. The focused read downloads remote ZIP, RAR, and 7z files into the bounded cache and indexes their directory metadata without reading ordinary document contents. The initial operational safeguards are configurable limits of 200 MiB compressed per archive and 500 MiB downloaded across one candidate focus. Downloads stream to disk and stop when a limit is crossed.
 
-The complete persisted archive manifest is distinct from the bounded projection supplied to the model. Manifest indexing initially records at most 10,000 members or 5 MiB of manifest metadata, whichever is reached first, while retaining total counts and truncation state. The Focus Packet and `obter_detalhes_candidato` expose at most 100 archive-member records across the candidate, subject to an additional serialized-context budget. They also expose total, included, and omitted counts; directory and type summaries; archive status; and the most decision-relevant members. A focused manifest query can page and filter the persisted index without requiring `ler_documento`.
+The complete persisted archive manifest is distinct from the bounded projection supplied to the model. Manifest indexing initially records at most 10,000 members or 5 MiB of manifest metadata, whichever is reached first, while retaining total counts and truncation state. The Focus Packet and `contratacao_detalhes` projections expose at most 100 archive-member records across the candidate, subject to an additional serialized-context budget. They also expose total, included, and omitted counts; directory and type summaries; archive status; and the most decision-relevant members. A focused manifest query can page and filter the persisted index without requiring `documento_ler`.
 
 Manifest indexing reads archive directory metadata. Hashes, page counts, and document content are added only when already cached or when a selected member is explicitly read. Member extraction and document reading remain separate focused operations. Archive handling enforces bounded nesting, member-count and byte quotas, temporary-directory containment, and rejection of traversal paths, symlinks, device files, and encrypted archives unless a later policy explicitly supports them.
 
@@ -267,15 +259,17 @@ The normative transformation contract is ADR-012 and [`price_basis_transformatio
 
 Benchmarking is one conversational workflow, not separate UI modes. Through planning, Maestro determines whether the referential calls for comprehensive coverage or greater depth on selected concerns. The user may begin with a concern such as whether technical-qualification requirements are unusually strict; this is stored as an investigation concern or hypothesis, not as a conclusion.
 
+Simple Benchmarking questions can be answered directly. For durable work, Maestro uses `pergunta_iniciar`, `progresso_consultar`, `progresso_registrar` and `pergunta_concluir` as needed. A pertinent, verifiable documented price may be recorded using `precos_salvar` under the existing observation contract, preserving the original basis, document and passage references. If the request includes Price Research, apply its target-specific assessment, conversion and sample rules; continue answering the Benchmarking question. Specialized Benchmarking finding admission remains pending #100.
+
 Benchmark evidence is evaluated per relevant dimension as supported, contradicted, insufficient, or not applicable. Evidence strength is separate from concern importance. Benchmark completion depends on adequate multidimensional coverage of the confirmed referential and must not inherit the price-research sample rule merely because price is one possible dimension.
 
 ## 9. Completion and invariants
 
-An analysis is complete only when its structured findings, citations, referential revision, source hashes, and outcome are durably persisted. A final text message alone is not completion.
+Completion depends on the user's objective and evidence. When durable analysis is requested, persist supported findings, citations, referential revision, source hashes and outcome through the available domain contracts. A simple conversational answer needs no durable Investigation; an Investigation's completed status alone does not establish that the user's intent was satisfied.
 
 The following invariants apply:
 
-- Maestro can see the compact full workspace and can autonomously focus candidates.
+- Maestro can autonomously navigate the authorized Workspace through canonical queries and focus candidates; the root snapshot is bounded.
 - Raw files and large item payloads remain external until needed.
 - Conversation deletion never deletes workspace research state.
 - Activity is observable but never becomes model replay context.

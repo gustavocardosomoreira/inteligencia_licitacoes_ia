@@ -33,7 +33,15 @@ The productive bridge is tested at these seams:
 - explicit user cancel stops AGY, resets the stream, waits for idle, and leaves the same conversation reusable;
 - assistant-ui native queue preserves queued B when A is cancelled and later runs B before C;
 - native AGY subagents execute; flat child presentation after reload is acceptable;
-- queued sends capture their reference/context envelope at admission rather than rereading current UI selection later.
+- queued sends capture their reference/context envelope at admission rather than rereading current UI selection later;
+- each root turn replaces the prior Maestro Turn Snapshot with the current authorized
+  Workspace state and active Referential Revision, aligned with its scoped tools.
+  Native AGY system instructions carry identity, common rules, the active skill and
+  the snapshot as the final section. Frontend tool returns and HITL responses
+  continue the originating root turn with its fixed snapshot. Preserve explicit user
+  references in native history and keep UI selection metadata turn-local. Canonical
+  reads and tool receipts convey new facts. The bounded projection and coverage
+  contract is defined by [ADR-011](../adr/ADR-011-directory-focus-packet-context-assembly.md).
 
 ## Explicit non-requirements
 

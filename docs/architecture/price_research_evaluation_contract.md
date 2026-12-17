@@ -120,6 +120,17 @@ The judge evaluates only what the preserved packet can support and answers each 
 12. When a same-case baseline exists, did the new execution gain or lose concrete valid
     sources/decisions, and why?
 
+For an approved or contracted price, verify the amount and basis against the
+corresponding item result in the procurement's PNCP details page, a price
+registration record, or a contract. An item marked homologated can still display
+a separate estimated amount. A tender or terms of reference usually supports an
+estimate. A direct award can support the effective price when the evidence shows
+approval or the contract. The price record supports the amount and fields it
+actually publishes. The PNCP item description and unit can be generic or
+incorrect. Verify technical scope and the commercial unit in the tender, terms
+of reference, price registration record, or contract for the same item or lot. The judge checks whether the
+preserved evidence connects the price to that item or lot.
+
 No question may require proving the unknown universe of all sources that could have been
 found. Global recall is therefore not scored. `not_evaluable` is preferred to invention.
 

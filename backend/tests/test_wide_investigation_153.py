@@ -372,12 +372,12 @@ def test_maestro_prompt_exposes_wide_coverage_without_ordering_the_research_stra
         metadata={"investigation_id": "investigation-153"},
     )
 
-    prompt = service.build_system_prompt(context)
+    prompt = service.build_system_prompt(context).sections[0].content
 
     assert "progresso_consultar" in prompt
     assert "progresso_registrar" in prompt
-    assert "não são pré-condição" in prompt.lower()
-    assert "o maestro escolhe" in prompt.lower()
+    assert "não exija essa formalidade" in prompt.lower()
+    assert "você decide como pesquisar" in prompt.lower()
     assert "não resolvidos" in prompt.lower()
     assert "excluídos" in prompt.lower()
     assert "contraditórios" in prompt.lower()

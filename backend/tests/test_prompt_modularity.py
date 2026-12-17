@@ -32,17 +32,17 @@ class TestLoadSkillPrompt:
     def test_load_pesquisa_precos_skill_has_goal_and_canonical_state(self):
         """Price research is driven by the research goal and canonical state."""
         content = _load_skill_prompt("pesquisa_precos_skill")
-        assert "Research Goal" in content
+        assert "# ALVOS, ESTADO E META" in content
         assert "precos_consultar" in content
         assert "estado=satisfeito" in content
         assert "alvos pendentes" in content
-        assert "ordem mecânica obrigatória" in content
+        assert "A escolha e a ordem são suas" in content
 
     def test_load_pesquisa_precos_skill_has_non_hallucination(self):
         """Skill file contains non-hallucination rule."""
         content = _load_skill_prompt("pesquisa_precos_skill")
         assert "nunca invente valor estimado" in content
-        assert "permanecem desconhecidos" in content
+        assert "desconhecidos como desconhecidos" in content
 
     def test_load_pesquisa_precos_skill_has_sample_goal_and_minimum(self):
         """Skill file states the collection target and minimum usable sample."""
@@ -54,16 +54,21 @@ class TestLoadSkillPrompt:
         """Issue #185 keeps strategy adaptive instead of duplicating a tool manual."""
         content = _load_skill_prompt("pesquisa_precos_skill")
         assert "sem cutoff fixo" in content
-        assert "algoritmo de chamadas" in content
+        assert "Não converta este skill em uma sequência de chamadas" in content
         assert "listar_candidatos" not in content
         assert "buscar_pncp" not in content
         assert "ask_question" not in content
 
-    def test_load_benchmarking_skill_stub(self):
-        """benchmarking_skill.md exists with NOT IMPLEMENTED warning."""
+    def test_load_benchmarking_skill_supports_current_tools(self):
+        """Benchmarking supports conversational analysis and optional durable work."""
         content = _load_skill_prompt("benchmarking_skill")
         assert content is not None
-        assert "NOT IMPLEMENTED" in content or "NÃO IMPLEMENTADO" in content
+        assert "NOT IMPLEMENTED" not in content and "NÃO IMPLEMENTADO" not in content
+        assert "sem abrir Investigation ou registrar progresso" in content
+        assert "pergunta_iniciar" in content and "progresso_registrar" in content
+        assert "observação factual com precos_salvar" in content
+        assert "quando o pedido também incluir Pesquisa de Preços" in content
+        assert "não alegue persistência de achados" in content
 
     def test_load_nonexistent_skill_returns_none(self):
         """Loading a skill that doesn't exist returns None or empty string."""

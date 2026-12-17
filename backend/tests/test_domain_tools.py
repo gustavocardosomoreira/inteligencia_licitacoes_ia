@@ -67,13 +67,13 @@ def test_only_current_contracts_reach_parent_and_child_runtime(db_session):
     for tool in tools:
         assert tool.fn.input_schema["properties"].keys() == tool_schema(tool.__name__)["properties"].keys()
 
-    parent_prompt = service.build_system_prompt(context)
+    parent_prompt = service.build_system_prompt(context).sections[1].content
     for capability in ("pesquisa_precos", "benchmarking"):
         child = WorkspaceAgentRuntime._deep_analysis_subagent(tools, capability=capability)
         assert {tool.__name__ for tool in child.tools} == expected_child
         assert all(any(tool is parent for parent in tools) for tool in child.tools)
-        assert "registro.avaliacoes[].conversao" in child.system_instructions
-        assert "precos_base_transformar" not in child.system_instructions
+        assert "registro.avaliacoes[].conversao" in child.system_instructions.sections[0].content
+        assert "precos_base_transformar" not in child.system_instructions.sections[0].content
     assert "registro.avaliacoes[].conversao" in parent_prompt
     assert "precos_base_transformar" not in parent_prompt
 

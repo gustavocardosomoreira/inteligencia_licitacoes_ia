@@ -1,23 +1,23 @@
 # Domain Tools Catalog, Art. 23 & HITL Protocol
 
 `date`: `2026-08-26`
-`updated`: `2026-12-09`
+`updated`: `2026-12-13`
 `status`: `ACTIVE CANONICAL REFERENCE`
 
 > **Canonical Technical Reference** detailing the Domain Tool Catalog (`tools.py`), dual-payload JSON schemas, Art. 23 market research protocol, and the Stateless Suspension HITL Protocol for **Inteligência de Licitações IA**.
 
-> **2026-12-07 — catálogo e evidência vigentes:** a [spec #193](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/193) substitui os nomes e contratos das seções 1–3 onde divergirem, inclusive a escala percentual e a antiga meta informada como argumento mutável de consulta. O catálogo executável está em `backend/app/domain/maestro_tool_contracts.schemas.json`. A pesquisa vigente usa avaliação qualitativa, seleção explícita da amostra e consulta de `precos_consultar` sem alteração da meta. Metas estruturadas do usuário são recebidas no contexto confiável do turno. As descrições anteriores permanecem como referência histórica. `pncp_expandir` não possui trava própria de autorização; Maestro interpreta intenção e decide quando o HITL nativo é apropriado, política comportamental tratada na #192.
+> **2026-12-07 — catálogo e evidência vigentes:** a [spec #193](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/193) substitui os nomes e contratos das seções 1–3 onde divergirem, inclusive a escala percentual e a antiga meta informada como argumento mutável de consulta. O catálogo executável está em `backend/app/domain/maestro_tool_contracts.schemas.json`. A pesquisa vigente usa avaliação qualitativa, seleção explícita da amostra e consulta de `precos_consultar` sem alteração da meta. Metas estruturadas do usuário são recebidas no contexto confiável do turno. As descrições anteriores permanecem como referência histórica. `pncp_expandir` não possui trava própria de autorização; Maestro interpreta intenção e decide quando o HITL nativo é apropriado, política comportamental aprovada na #192 e descrita na [ADR-011](../adr/ADR-011-directory-focus-packet-context-assembly.md) e na [spec do Maestro](maestro_workspace_intelligence.md).
 
 > **Decisões pós-revisão da #193 (2026-12-09).** O contrato atualizado de expansão está na [ADR-004](../adr/ADR-004-buscar-pncp-side-effects.md). As regras vigentes de gravação de preços, conversão sem aceite específico e relatório estão na [ADR-012](../adr/ADR-012-auditable-price-evidence-and-directional-objectives.md) e na [spec de transformação](price_basis_transformation_spec.md). Esses documentos prevalecem sobre as descrições históricas nas seções 1–3 e sobre requisitos anteriores da #193 que conflitem com essas decisões.
 
 ### Contratos vigentes de Pesquisa de Preços
 
-- `precos_observacao_salvar` cria ou substitui integralmente uma observação, com referência existente explícita e ID preservado na correção. O documento versionado deve estar vinculado a uma contratação; referenciais da Início continuam legíveis, sem constituir fonte elegível por si sós. Nulos excepcionais permanecem representáveis e impedem o cálculo quando faltar dado indispensável.
-- `precos_comparabilidade_registrar` registra ou substitui explicitamente a avaliação por observação/alvo na revisão vigente: grau qualitativo na escala ativa, justificativa, diferenças, relação de base e uso principal, complementar ou fora. Correções factuais não reaproveitam silenciosamente avaliações ou transformações incompatíveis. O referencial continua versionado. O julgamento semântico pertence ao Maestro.
+- `precos_salvar` registra, avalia ou corrige uma observação em transação única. O documento versionado deve estar vinculado a uma contratação; referenciais da Início continuam legíveis como insumos da necessidade. A correção substitui o fato integralmente com ID preservado e avaliações afetadas na revisão vigente. Nulos excepcionais permanecem representáveis e impedem o cálculo quando faltar dado indispensável.
+- A avaliação por observação/alvo registra grau qualitativo na escala ativa, uso principal, complementar ou fora e uma justificativa que relaciona o grau ao uso, incluindo diferenças materiais e inferências relevantes. Registra também a relação de base e, quando aplicável, os operandos da transformação. Uma avaliação isolada usa a referência da observação existente e preserva os alvos omitidos. O julgamento semântico pertence ao Maestro.
 - `precos_observacao_excluir_registro_indevido` exclui uma única observação errada ou duplicada, com referência exata e justificativa, tratando os vínculos de avaliação, transformação e achados vigentes. Evidência válida permanece registrada qualquer que seja a comparabilidade.
-- `precos_base_transformar` preserva original, convertido, fórmula, operandos e justificativa. A seleção qualitativa e a elegibilidade objetiva governam a entrada nas estatísticas, sem aceite/HITL específico de conversão.
+- A transformação em `precos_salvar` preserva original, convertido, fórmula, operandos e justificativa. A seleção qualitativa e a elegibilidade objetiva governam a entrada nas estatísticas, sem aceite/HITL específico de conversão.
 - `precos_consultar`, prévia e relatório de trabalho usam o estado atual. O histórico de PDFs guarda os arquivos efetivamente emitidos por ID, data e Workspace, com consulta e download dos bytes originais. Os mecanismos anteriores de congelamento por avaliação e por candidato são supersedidos; snapshots documentais e de cobertura e pacotes imutáveis de avaliação continuam independentes.
-- Maestro decide quando executar `pncp_expandir` ou usar o HITL nativo geral; a ferramenta não possui trava adicional de autorização. A #192 trata a política e as instruções de comportamento, salvo ajustes mecânicos dos contratos. A admissão de achados de Benchmarking (#100), `aprendizado_propor` (#126) e ferramentas web futuras seguem indisponíveis.
+- Maestro decide quando executar `pncp_expandir` ou usar o HITL nativo geral; a ferramenta não possui trava adicional de autorização. A #192 distingue pedido explícito de expansão, pedido de avaliação e mudança material proposta pelo Maestro. Em Benchmarking, perguntas simples podem ser respondidas diretamente e o trabalho durável usa os contratos atuais de perguntas e progresso. `precos_salvar` pode registrar preço documentado pertinente sob o contrato existente; se o pedido incluir Pesquisa de Preços, aplicam-se as regras por alvo de avaliação, conversão e amostra. A admissão específica de achados de Benchmarking (#100), `aprendizado_propor` (#126) e ferramentas web futuras seguem indisponíveis.
 
 ---
 
@@ -124,16 +124,16 @@ sequenceDiagram
     participant DB as Durable Application State
 
     UI->>API: Visible chat or structured UI intent
-    API->>Agent: stream_run(context + directory + optional focus packet)
+    API->>Agent: Native AGY system instructions + root-turn snapshot
     Agent->>Agent: Execute tools and child trajectories
 
-    opt Supported reusable finding
-        Agent->>DB: Persist Research Finding and Learning Proposal
-        API-->>UI: Update non-blocking Workspace learning projection
+    opt Durable work supported by the active contracts
+        Agent->>DB: Persist question, progress or supported price evidence
+        DB-->>Agent: Return canonical tool receipt
     end
     
     opt Material uncertainty or Maestro judges reasonable routes exhausted
-        Agent->>Agent: Chama solicitar_decisao_usuario(pergunta, opcoes)
+        Agent->>Agent: Native ask_question
         Agent-->>API: Emits supported generic checkpoint
         API->>DB: Persists safe awaiting-input state
         API-->>UI: Streams AgentEvent(CHECKPOINT)
@@ -142,7 +142,7 @@ sequenceDiagram
     Note over UI, DB: Usuário escolhe opção ou digita instrução no chat
     UI->>API: User answer in the same conversation
     API->>DB: Loads conversation and supported interaction state
-    API->>Agent: Resumes the supported live interaction
+    API->>Agent: Resumes the originating turn with its fixed snapshot
     Agent->>Agent: Maestro continues autonomously
     Agent-->>UI: Transmite AgentEvent(MESSAGE / ARTIFACT / CONCLUIDO)
 ```
@@ -157,7 +157,7 @@ sequenceDiagram
    - A dismissible proposal shown in chat does not suspend the run and is not a HITL checkpoint.
 3. **Research control uses HITL**:
    - A Research Decision Request is tied to the current run and evidence state because its answer changes how research proceeds.
-   - Expanding candidates, changing search terms, stopping below the usable sample, changing approach, and confirming a material Referential revision are representative decisions.
+   - Material proposed changes that depend on user direction may include expansion, stopping below the usable sample, changing approach, or confirming a Referential revision. Explicit expansion instructions authorize the operation; requests for assessment are answered before expansion.
    - Resolved or expired requests leave audit history but do not remain as knowledge cards.
 4. **Supported lifecycle only**:
    - Application callers see generic checkpoint and outcome types, never AGY-specific interaction payloads.
