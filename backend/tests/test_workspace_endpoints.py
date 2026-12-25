@@ -252,7 +252,7 @@ def test_legacy_workspace_triage_controls_are_retired(client):
     assert rerank_response.json()["detail"] == "Reranking legado aposentado"
 
 
-def test_update_criteria_endpoint(client):
+def test_update_criteria_endpoint_requires_formal_draft_after_confirmation(client):
     payload = {
         "descricao_necessidade": "Água mineral",
         "criterios": {"objeto": "água mineral"},
@@ -264,8 +264,8 @@ def test_update_criteria_endpoint(client):
     patch_res = client.patch(f"/api/workspace/{ws_id}/criteria", json={
         "criterios": {"objeto": "água potável"}
     })
-    assert patch_res.status_code == 200
-    assert "água potável" in patch_res.json()["criterios_json"]
+    assert patch_res.status_code == 409
+    assert patch_res.json() == {"detail": {"code": "formal_draft_required"}}
 
 
 def test_create_selected_document_export_is_durable_and_deduplicates_ids(client):

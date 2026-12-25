@@ -31,7 +31,7 @@ from app.procurement import (
 from app.procurement.discovery import ProcurementDiscovery
 from app.services.candidate_decision_service import CandidateDecisionService
 
-from .errors import CandidateNavigationNotFound
+from .errors import CandidateNavigationNotFound, ReferentialDraftConflict
 from .execution import AuthorizationPolicy, ExecutionContext
 from .referential import ReferentialRevisionService
 from .referential_drafts import ReferentialDraftService
@@ -378,8 +378,12 @@ class WorkspaceLifecycleCases(_ScopedCases):
         criterios: dict[str, Any],
     ) -> Optional[Workspace]:
         self._authorize(context, action="workspace.criteria.update", workspace_id=workspace_id)
-        workspace = self._service.update_criteria(db, workspace_id, criterios)
-        return workspace
+        workspace = self._referentials.lock_workspace(db, workspace_id)
+        if workspace is None:
+            return None
+        if self._referentials.active_revision_id(db, workspace_id) is not None:
+            raise ReferentialDraftConflict("formal_draft_required")
+        return self._service.update_criteria(db, workspace_id, criterios)
 
     def get_referential_draft(
         self, db: Session, context: ExecutionContext, workspace_id: str
@@ -430,6 +434,27 @@ class WorkspaceLifecycleCases(_ScopedCases):
             expected_draft_version=expected_draft_version,
         )
 
+    def confirm_referential_draft(
+        self,
+        db: Session,
+        context: ExecutionContext,
+        workspace_id: str,
+        *,
+        command_id: str,
+        expected_base_revision: str,
+        expected_draft_id: str,
+        expected_draft_version: int,
+    ) -> Optional[dict[str, Any]]:
+        self._authorize(context, action="workspace.referential.confirm", workspace_id=workspace_id)
+        return self._referential_drafts.confirm(
+            db, workspace_id,
+            command_id=command_id,
+            expected_base_revision=expected_base_revision,
+            expected_draft_id=expected_draft_id,
+            expected_draft_version=expected_draft_version,
+            actor=context.audit_actor(),
+        )
+
     def confirm_referential_successor(
         self,
         db: Session,
@@ -446,11 +471,7 @@ class WorkspaceLifecycleCases(_ScopedCases):
             return None
         if self._referentials.active_revision_id(db, workspace_id) is None:
             raise ValueError("Referencial ainda não possui revisão ativa")
-        return self._referentials.confirm_successor(
-            db,
-            workspace_id,
-            actor=context.audit_actor(),
-        )
+        raise ReferentialDraftConflict("formal_draft_required")
 
     def switch_capability(
         self,
@@ -1856,6 +1877,12 @@ class CandidateDecisionCases(_ScopedCases):
         revision_id: str,
     ) -> list[dict[str, Any]]:
         self._authorize(context, action="workspace.referential.confirm", workspace_id=workspace_id)
+        if self._referentials.lock_workspace(db, workspace_id) is None:
+            raise ValueError(f"Workspace {workspace_id} não encontrado")
+        active = self._referentials.active_revision_id(db, workspace_id)
+        requested = " ".join(str(revision_id or "").split())
+        if active is not None and requested != active:
+            raise ReferentialDraftConflict("formal_draft_required")
         self._referentials.confirm_revision(
             db,
             workspace_id,

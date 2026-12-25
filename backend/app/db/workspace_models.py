@@ -99,6 +99,10 @@ class Workspace(Base):
         cascade="all, delete-orphan",
         uselist=False,
     )
+    referential_confirmation_receipts = relationship(
+        "ReferentialConfirmationReceipt", back_populates="workspace",
+        cascade="all, delete-orphan",
+    )
     entry_confirmation = relationship(
         "EntryConfirmationReceipt",
         back_populates="workspace",
@@ -210,6 +214,26 @@ class ResearchReferentialDraft(Base):
     updated_at = Column(DateTime(timezone=True), nullable=False, default=_utcnow, onupdate=_utcnow)
 
     workspace = relationship("Workspace", back_populates="referential_draft")
+
+
+class ReferentialConfirmationReceipt(Base):
+    """Immutable result of a Workspace-scoped explicit confirmation command."""
+
+    __tablename__ = "referential_confirmation_receipts"
+
+    workspace_id = Column(
+        String, ForeignKey("workspaces.id", ondelete="CASCADE"), primary_key=True
+    )
+    command_id = Column(String(128), primary_key=True)
+    draft_id = Column(String, nullable=False)
+    base_revision_id = Column(String, nullable=False)
+    draft_version = Column(Integer, nullable=False)
+    revision_id = Column(String, nullable=False)
+    changed = Column(Boolean, nullable=False)
+    confirmed_by = Column(String, nullable=False)
+    confirmed_at = Column(DateTime(timezone=True), nullable=False, default=_utcnow)
+
+    workspace = relationship("Workspace", back_populates="referential_confirmation_receipts")
 
 
 class EntryConfirmationReceipt(Base):

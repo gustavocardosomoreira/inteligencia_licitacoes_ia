@@ -186,6 +186,10 @@ class ReferentialDraftIdentityRequest(BaseModel):
     draft_version: int = Field(ge=1, strict=True)
 
 
+class ReferentialDraftConfirmationRequest(ReferentialDraftIdentityRequest):
+    command_id: str = Field(min_length=1, max_length=128, pattern=r"^\S+$")
+
+
 class SaveAnalysisCriteriaRequest(BaseModel):
     text: str
     expected_version: int = Field(ge=0, strict=True)
@@ -733,6 +737,8 @@ def get_research_cohort_cases(
 def _raise_case_error(exc: Exception, *, not_found: bool = False) -> None:
     if isinstance(exc, AuthorizationDenied):
         raise HTTPException(status_code=403, detail=str(exc) or "Acesso negado") from exc
+    if isinstance(exc, ReferentialDraftConflict):
+        raise HTTPException(status_code=409, detail={"code": exc.code}) from exc
     if isinstance(exc, ValueError):
         raise HTTPException(status_code=404 if not_found else 422, detail=str(exc)) from exc
     raise exc
@@ -1330,10 +1336,8 @@ def get_candidate_decisions(
 def _decision_state_response(call):
     try:
         return call()
-    except AuthorizationDenied as exc:
-        raise HTTPException(status_code=403, detail=str(exc) or "Acesso negado") from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except (AuthorizationDenied, ValueError) as exc:
+        _raise_case_error(exc)
 
 
 @router.post(
@@ -1692,6 +1696,31 @@ def discard_referential_draft(
             db,
             context,
             workspace_id,
+            expected_base_revision=req.base_revision,
+            expected_draft_id=req.draft_id,
+            expected_draft_version=req.draft_version,
+        )
+    except ReferentialDraftConflict as exc:
+        raise HTTPException(status_code=409, detail={"code": exc.code}) from exc
+    except (AuthorizationDenied, ValueError) as exc:
+        _raise_case_error(exc)
+    if result is None:
+        raise HTTPException(status_code=404, detail="Workspace não encontrado")
+    return result
+
+
+@router.post("/{workspace_id}/referential-draft/confirm", summary="Confirmar rascunho do referencial")
+def confirm_referential_draft(
+    workspace_id: str,
+    req: ReferentialDraftConfirmationRequest,
+    db: Session = Depends(get_db),
+    context: ExecutionContext = Depends(get_execution_context),
+    cases: WorkspaceLifecycleCases = Depends(get_workspace_cases),
+):
+    try:
+        result = cases.confirm_referential_draft(
+            db, context, workspace_id,
+            command_id=req.command_id,
             expected_base_revision=req.base_revision,
             expected_draft_id=req.draft_id,
             expected_draft_version=req.draft_version,

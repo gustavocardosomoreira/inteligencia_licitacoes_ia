@@ -37,6 +37,14 @@ class ReferentialRevisionService:
             raise ValueError(f"Workspace {workspace_id} não encontrado")
         return workspace
 
+    @staticmethod
+    def lock_workspace(db: Session, workspace_id: str) -> Optional[Workspace]:
+        """Serialize legacy mutations with explicit referential confirmation."""
+        return (
+            db.query(Workspace).filter_by(id=workspace_id)
+            .with_for_update().populate_existing().one_or_none()
+        )
+
     def active_revision_id(self, db: Session, workspace_id: str) -> Optional[str]:
         workspace = self._workspace(db, workspace_id)
         if workspace.active_referential_revision:
@@ -271,6 +279,8 @@ class ReferentialRevisionService:
         actor: str,
         commit: bool = True,
     ) -> ResearchReferentialRevision:
+        if self.lock_workspace(db, workspace_id) is None:
+            raise ValueError(f"Workspace {workspace_id} não encontrado")
         active = self.active_revision_id(db, workspace_id)
         if active:
             return (
@@ -292,6 +302,7 @@ class ReferentialRevisionService:
         workspace_id: str,
         *,
         actor: str,
+        commit: bool = True,
     ) -> ResearchReferentialRevision:
         sequence = self._next_sequence(db, workspace_id)
         return self.confirm_revision(
@@ -299,6 +310,7 @@ class ReferentialRevisionService:
             workspace_id,
             f"rev-{sequence}",
             actor=actor,
+            commit=commit,
         )
 
     def require_active(
@@ -314,8 +326,12 @@ class ReferentialRevisionService:
             raise ValueError("referential revision é obrigatória")
         active = self.active_revision_id(db, workspace_id)
         if active is None:
-            self.confirm_revision(db, workspace_id, requested, actor=actor)
-            return requested
+            if self.lock_workspace(db, workspace_id) is None:
+                raise ValueError(f"Workspace {workspace_id} não encontrado")
+            active = self.active_revision_id(db, workspace_id)
+            if active is None:
+                self.confirm_revision(db, workspace_id, requested, actor=actor)
+                return requested
         if active != requested:
             raise ValueError(
                 f"Referential revision {requested} não é a revisão ativa {active}"

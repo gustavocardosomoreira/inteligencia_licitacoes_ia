@@ -155,19 +155,25 @@ def test_material_criteria_change_requires_confirmation_before_successor_and_sta
     )
     old_report = _issue_pdf(reports, db_session, http, workspace)
 
-    workspaces.update_criteria(
-        db_session,
-        http,
-        workspace.id,
-        {"objeto": "servidores com GPU"},
-    )
+    draft = workspaces.stage_referential_draft(
+        db_session, http, workspace.id,
+        expected_base_revision="rev-1", expected_draft_id=None,
+        expected_draft_version=None, descricao_necessidade="servidores com GPU",
+        criterios={"objeto": "servidores com GPU"},
+    )["draft"]
 
     revisions = referentials.list_revisions(db_session, workspace.id)
     assert [item.revision_id for item in revisions] == ["rev-1"]
     assert db_session.get(Workspace, workspace.id).active_referential_revision == "rev-1"
     assert decisions.get(db_session, http, workspace.id, 201)["state"]["analysis_lifecycle"] == "completed"
 
-    workspaces.confirm_referential_successor(db_session, http, workspace.id)
+    assert json.loads(workspace.criterios_json) == {"objeto": "servidores"}
+    result = workspaces.confirm_referential_draft(
+        db_session, http, workspace.id, command_id="confirm-gpu",
+        expected_base_revision=draft["base_revision"], expected_draft_id=draft["draft_id"],
+        expected_draft_version=draft["version"],
+    )
+    assert result == {"revision_id": "rev-2", "changed": True, "draft": None}
 
     revisions = referentials.list_revisions(db_session, workspace.id)
     assert [item.revision_id for item in revisions] == ["rev-1", "rev-2"]
@@ -178,7 +184,7 @@ def test_material_criteria_change_requires_confirmation_before_successor_and_sta
     assert reports.list_history(db_session, http, workspace.id) == [old_report]
 
 
-def test_successor_confirmation_requires_a_changed_referential_snapshot(db_session):
+def test_legacy_successor_confirmation_requires_a_formal_draft(db_session):
     _, workspaces, _, _, _, _, referentials = _cases()
     workspace = _workspace(db_session, "ws-no-material-change")
     context = ExecutionContext.http(workspace.id)
@@ -186,7 +192,7 @@ def test_successor_confirmation_requires_a_changed_referential_snapshot(db_sessi
         db_session, workspace.id, "rev-1", actor=context.audit_actor()
     )
 
-    with pytest.raises(ValueError, match="Nenhuma mudança material"):
+    with pytest.raises(ValueError, match="formal_draft_required"):
         workspaces.confirm_referential_successor(
             db_session,
             context,

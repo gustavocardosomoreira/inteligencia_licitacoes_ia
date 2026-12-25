@@ -27,6 +27,7 @@ from tests.test_referential_drafts_203 import _make_app, _seed_confirmed_workspa
 
 URL_ENV = "REFERENTIAL_DRAFT_POSTGRES_TEST_URL"
 DRAFT_HEAD = "f188a3b7c8d9"
+CONFIRMATION_HEAD = "f189a4b8c9d0"
 
 
 @pytest.fixture(scope="module")
@@ -70,8 +71,9 @@ def pg_sessions():
             patch.setattr(settings, "DATABASE_URL", raw_url)
             command.upgrade(config, "f187f2a6b7c8")
             command.upgrade(config, DRAFT_HEAD)
+            command.upgrade(config, CONFIRMATION_HEAD)
         with engine.connect() as connection:
-            assert connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == DRAFT_HEAD
+            assert connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == CONFIRMATION_HEAD
         yield sessionmaker(bind=engine)
     finally:
         engine.dispose()
@@ -113,7 +115,7 @@ def _history(client, root):
     return response.json()
 
 
-def _race(sessions, operations):
+def _concurrent_requests(sessions, operations):
     """Start two actual DB transactions before releasing either HTTP operation."""
     app = _make_app(sessions)
     barrier = Barrier(2, timeout=15)
@@ -139,6 +141,11 @@ def _race(sessions, operations):
         futures = [executor.submit(request, operation) for operation in operations]
         responses = [future.result(timeout=45) for future in futures]
     assert len(pids) == 2 and len(set(pids)) == 2
+    return responses
+
+
+def _race(sessions, operations):
+    responses = _concurrent_requests(sessions, operations)
     assert sorted(response.status_code for response in responses) == [200, 409], [
         (response.status_code, response.text) for response in responses
     ]
@@ -231,3 +238,71 @@ def test_postgres_workspace_deletion_cascades_only_owned_draft(pg_sessions):
         assert client.get(removed + "/referential-draft").status_code == 404
         assert _get(client, retained) == {"draft": retained_draft}
         assert _history(client, retained) == retained_history
+
+
+def _confirmation(draft, command_id):
+    return {"base_revision": draft["base_revision"], "draft_id": draft["draft_id"],
+            "draft_version": draft["version"], "command_id": command_id}
+
+
+def test_postgres_concurrent_confirmation_replays_same_command(pg_sessions):
+    root = _workspace(pg_sessions, "pg-confirm-replay")
+    with TestClient(_make_app(pg_sessions)) as client:
+        before = _history(client, root)
+        draft = _stage(client, root, "Água sem gás")
+        operation = ("POST", root + "/referential-draft/confirm", _confirmation(draft, "same"))
+        responses = _concurrent_requests(pg_sessions, [operation, operation])
+        for response in responses:
+            assert response.status_code == 200, response.text
+            assert response.json() == {"revision_id": "rev-2", "changed": True, "draft": None}
+        history = _history(client, root)
+        assert history[:1] == before and len(history) == 2
+        assert history[1]["descricao_necessidade"] == "Água sem gás"
+        assert _get(client, root) == {"draft": None}
+        assert client.post(operation[1], json=operation[2]).json() == responses[0].json()
+
+
+def test_postgres_distinct_confirmation_commands_cannot_create_two_revisions(pg_sessions):
+    root = _workspace(pg_sessions, "pg-confirm-distinct")
+    with TestClient(_make_app(pg_sessions)) as client:
+        before = _history(client, root)
+        draft = _stage(client, root, "Água com gás")
+        path = root + "/referential-draft/confirm"
+        commands = [_confirmation(draft, command) for command in ("first", "second")]
+        winner, saved, rejected = _race(pg_sessions, [("POST", path, body) for body in commands])
+        assert saved == {"revision_id": "rev-2", "changed": True, "draft": None}
+        assert rejected == {"detail": {"code": "base_revision_changed"}}
+        history = _history(client, root)
+        assert history[:1] == before and len(history) == 2
+        assert _get(client, root) == {"draft": None}
+        replay = client.post(path, json=commands[winner])
+        assert replay.status_code == 200 and replay.json() == saved
+        losing_retry = client.post(path, json=commands[1 - winner])
+        assert losing_retry.status_code == 409 and losing_retry.json() == rejected
+
+
+def test_postgres_confirmation_and_draft_update_are_exclusive(pg_sessions):
+    root = _workspace(pg_sessions, "pg-confirm-update")
+    with TestClient(_make_app(pg_sessions)) as client:
+        before = _history(client, root)
+        draft = _stage(client, root, "Água sem gás")
+        path = root + "/referential-draft"
+        updated_description = "Água em galões"
+        command = _confirmation(draft, "confirm-versus-update")
+        winner, saved, rejected = _race(pg_sessions, [
+            ("POST", path + "/confirm", command),
+            ("PUT", path, _proposal(updated_description, draft)),
+        ])
+        if winner == 0:
+            assert saved == {"revision_id": "rev-2", "changed": True, "draft": None}
+            assert rejected == {"detail": {"code": "base_revision_changed"}}
+            history = _history(client, root)
+            assert history[:1] == before and len(history) == 2
+            assert history[1]["descricao_necessidade"] == "Água sem gás"
+            assert _get(client, root) == {"draft": None}
+        else:
+            assert rejected == {"detail": {"code": "draft_changed"}}
+            assert saved["draft"]["version"] == 2
+            assert saved["draft"]["descricao_necessidade"] == updated_description
+            assert _get(client, root) == saved
+            assert _history(client, root) == before
