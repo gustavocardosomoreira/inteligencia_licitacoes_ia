@@ -14,7 +14,7 @@ from app.procurement.discovery import ProcurementDiscovery
 from app.investigation.progress_persistence import lock_progress_workspace
 from app.services.price_evidence_service import PriceEvidenceService
 from app.price_research.source_observations import PriceObservationProposal
-from app.workspace_core.execution import AuthorizationPolicy, ExecutionContext
+from app.workspace_core.execution import AuthorizationDenied, AuthorizationPolicy, ExecutionContext
 from app.workspace_core.referential import ReferentialRevisionService
 from app.workspace_core.service import WorkspaceCoreService
 
@@ -1777,6 +1777,20 @@ class PriceResearchCases:
             self.require_active_revision(
                 db, context, workspace_id, requested_revision
             )
+        from app.price_research.report_criteria import sample_analysis_criteria
+        from app.workspace_core.analysis_criteria import AnalysisCriteriaCases
+
+        current = None
+        try:
+            criteria = AnalysisCriteriaCases(self._policy, self._referentials).get(db, context, workspace_id)
+            if criteria.referential_revision in (None, requested_revision):
+                current = criteria
+        except AuthorizationDenied:
+            # Report access can stand on the applied assessments without reading current Workspace criteria.
+            pass
+        result["analysis_criteria"] = sample_analysis_criteria(
+            (result.get("price_evidence") or {}).get("observations", []), current,
+        )
         return result
 
     def render_report_export(

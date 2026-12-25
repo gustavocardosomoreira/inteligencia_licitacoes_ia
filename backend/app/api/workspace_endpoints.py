@@ -48,7 +48,7 @@ from app.services.workspace_trajectory import (
     event_sdk_trajectory_id,
     event_trajectory_relation,
 )
-from app.workspace_core.errors import CandidateNavigationNotFound
+from app.workspace_core.errors import AnalysisCriteriaConflict, AnalysisCriteriaNotFound, CandidateNavigationNotFound
 from app.workspace_core.execution import (
     AuthorizationDenied,
     AuthorizationPolicy,
@@ -165,6 +165,11 @@ class CreateWorkspaceRequest(BaseModel):
 
 class UpdateCriteriaRequest(BaseModel):
     criterios: Dict[str, Any]
+
+
+class SaveAnalysisCriteriaRequest(BaseModel):
+    text: str
+    expected_version: int = Field(ge=0, strict=True)
 
 
 class ResearchCapabilityRequest(BaseModel):
@@ -523,6 +528,15 @@ def get_referential_service(
     decisions: CandidateDecisionService = Depends(get_candidate_decision_service),
 ) -> ReferentialRevisionService:
     return ReferentialRevisionService(decisions)
+
+
+def get_analysis_criteria_cases(
+    policy: AuthorizationPolicy = Depends(get_authorization_policy),
+    referentials: ReferentialRevisionService = Depends(get_referential_service),
+):
+    from app.workspace_core.analysis_criteria import AnalysisCriteriaCases
+
+    return AnalysisCriteriaCases(policy, referentials)
 
 
 def get_initial_discovery_service() -> InitialDiscoveryService:
@@ -1549,6 +1563,40 @@ def download_research_cohort_files(
 
 
 
+
+
+@router.get("/{workspace_id}/analysis-criteria")
+@router.get("/{workspace_id}/analysis-criteria/{version}")
+def get_analysis_criteria(
+    workspace_id: str,
+    version: int | None = None,
+    db: Session = Depends(get_db),
+    context: ExecutionContext = Depends(get_execution_context),
+    cases=Depends(get_analysis_criteria_cases),
+):
+    try:
+        return cases.get(db, context, workspace_id, version=version)
+    except (AuthorizationDenied, ValueError) as exc:
+        _raise_case_error(exc, not_found=isinstance(exc, AnalysisCriteriaNotFound))
+
+
+@router.put("/{workspace_id}/analysis-criteria")
+def save_analysis_criteria(
+    workspace_id: str,
+    req: SaveAnalysisCriteriaRequest,
+    db: Session = Depends(get_db),
+    context: ExecutionContext = Depends(get_execution_context),
+    cases=Depends(get_analysis_criteria_cases),
+):
+    try:
+        current, _ = cases.save(db, context, workspace_id, text=req.text, expected_version=req.expected_version)
+        return current
+    except AnalysisCriteriaConflict as exc:
+        raise HTTPException(
+            status_code=409, detail={"code": exc.code, "current": jsonable_encoder(exc.current)},
+        ) from exc
+    except (AuthorizationDenied, ValueError) as exc:
+        _raise_case_error(exc, not_found=isinstance(exc, AnalysisCriteriaNotFound))
 
 
 @router.patch("/{workspace_id}/criteria", summary="Editar critérios de busca do Workspace")
@@ -2856,6 +2904,7 @@ async def report_export(
                     "objective": data.get("objective"),
                     "objective_threshold": data.get("objective_threshold"),
                     "estimator": data.get("estimator"),
+                    "analysis_criteria": data.get("analysis_criteria"),
                     "primary_observation_ids": [row["observation_id"] for row in data.get("itens_tabela", []) if row.get("primary_sample")],
                 },
             )

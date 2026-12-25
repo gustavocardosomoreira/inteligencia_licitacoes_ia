@@ -227,6 +227,29 @@ describe('ReportModal confirmed research targets', () => {
     expect(view.queryByText(/Total estimado:/)).toBeNull();
   });
 
+  it('shows applied criteria and flags a changed phrase without removing the observation from the sample', async () => {
+    respondPreview = async () => jsonResponse({
+      ...preview(targets[0], null),
+      analysis_criteria: {
+        applied: [{ version: 1, phrases: ['Elevadores com até cinco paradas.'], assessment_ids: ['a1'] }],
+        review_observation_ids: ['o1'],
+        unknown_assessment_ids: ['a2'],
+      },
+      price_evidence: {
+        qualitative: true,
+        observations: [{ id: 'o1', description: 'Referência 1', primary_sample: true }],
+        primary_blockers: [],
+      },
+    });
+    const view = render(<ReportModal />);
+    expect(await view.findByText(/Elevadores com até cinco paradas/)).toBeTruthy();
+    expect(view.getByText(/versão de critérios é desconhecida/)).toBeTruthy();
+    expect(view.getByText(/Confira o efeito da mudança de critérios/)).toBeTruthy();
+    const pending = view.getByText('Critérios a conferir nesta avaliação.');
+    expect(pending.parentElement.textContent).toContain('Incluída no cálculo');
+    expect(view.queryByText(/Cálculo bloqueado/)).toBeNull();
+  });
+
   it('renders canonical qualitative empty evidence without legacy samples or fabricated prices', async () => {
     respondPreview = async () => jsonResponse({
       ...preview(targets[0], null),

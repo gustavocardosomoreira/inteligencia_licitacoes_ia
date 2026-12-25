@@ -2053,6 +2053,7 @@ class MaestroAgentService:
             workspace_id=context.workspace_id,
         )
 
+        criteria = (context.metadata.get("maestro_turn_snapshot") or {}).get("analysis_criteria")
         tools = create_scoped_domain_tools(
             session_factory,
             context.workspace_id,
@@ -2061,6 +2062,7 @@ class MaestroAgentService:
             execution_context=tool_context,
             authorization_policy=self._authorization_policy,
             price_collection_goals=context.metadata.get("price_collection_goals"),
+            turn_criteria={criteria["version"]: criteria["text"]} if criteria is not None else {},
             investigation_context=InvestigationToolContext(
                 trigger_ref=(
                     str(context.metadata.get("turn_id") or "").strip() or None

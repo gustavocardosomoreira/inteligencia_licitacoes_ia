@@ -149,6 +149,9 @@ export function ReportModal() {
   const previewEligible = Array.isArray(evidence?.preview_eligible)
     ? new Set(evidence.preview_eligible.map(String)) : null;
   const primaryBlockers = evidence?.primary_blockers || [];
+  const analysisCriteria = previewData?.analysis_criteria;
+  const appliedCriteria = (analysisCriteria?.applied ?? []).filter(group => group.phrases.length > 0);
+  const criteriaReviewIds = new Set(analysisCriteria?.review_observation_ids ?? []);
   const blockersByObservation = new Map(primaryBlockers.map(row => [String(row.observation_id), row.reason]));
   const money = value => value == null ? "—" : value.toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
   const targetsLoading = isFetchingReportTargets || (!targetsReady && !reportTargetsError);
@@ -358,6 +361,24 @@ export function ReportModal() {
                   Cálculo bloqueado: {Array.from(new Set(primaryBlockers.map(row => primaryReasonLabel(row.reason)))).join(' ')}
                 </div>
               )}
+              {(appliedCriteria.length > 0 || analysisCriteria?.unknown_assessment_ids?.length > 0) && (
+                <section aria-label="Critérios de análise aplicados à amostra" className="space-y-1 text-xs text-slate-700">
+                  <h4 className="font-semibold">Critérios de análise aplicados à amostra</h4>
+                  {appliedCriteria.map(group => (
+                    <p key={group.version} className="whitespace-pre-line break-words">
+                      <strong>Versão {group.version}</strong>{'\n'}{group.phrases.join('\n')}
+                    </p>
+                  ))}
+                  {analysisCriteria?.unknown_assessment_ids?.length > 0 && (
+                    <p>Há avaliações na amostra cuja versão de critérios é desconhecida.</p>
+                  )}
+                </section>
+              )}
+              {criteriaReviewIds.size > 0 && (
+                <div role="alert" className="p-3 rounded-xl bg-amber-50 text-sm">
+                  Confira o efeito da mudança de critérios nas referências sinalizadas.
+                </div>
+              )}
               {!evidence.observations?.length && (
                 <p role="status" className="text-sm text-slate-600">Nenhuma observação de preço registrada para este alvo.</p>
               )}
@@ -393,6 +414,7 @@ export function ReportModal() {
                       </p>
                     )}
                     <p>{row.primary_sample ? "Incluída no cálculo" : "Fora do cálculo atual"}</p>
+                    {criteriaReviewIds.has(row.id) && <p className="text-amber-800">Critérios a conferir nesta avaliação.</p>}
                   </div>
                 );
               })}

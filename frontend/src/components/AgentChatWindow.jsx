@@ -17,6 +17,7 @@ import {
   HelpCircle, Search, FileText
 } from 'lucide-react';
 import styles from './AgentChatWindow.module.css';
+import { MaestroContextChanges } from './MaestroContextChanges';
 
 const MaestroDefaultThread = lazy(() => import('./MaestroDefaultThread'));
 
@@ -29,16 +30,22 @@ const MaestroDefaultThread = lazy(() => import('./MaestroDefaultThread'));
  * @param {boolean} isOpen - Whether the chat window is visible
  * @param {Function} onClose - Callback when window is closed
  */
-export function AgentChatWindow({ displayMode, isOpen = true, onClose, onOpenReferential, referentialOpen = false }) {
+export function AgentChatWindow({
+  displayMode, isOpen = true, onClose, onOpenReferential, referentialOpen = false, criteriaRecord, onCriteriaRefresh,
+}) {
   const workspaceId = useWorkspaceStore((state) => state.currentWorkspace?.id);
   return (
     <MaestroWorkspaceRuntimes workspaceId={workspaceId}>
-      {adapter => <AgentChatWindowBody adapter={adapter} displayMode={displayMode} isOpen={isOpen} onClose={onClose} onOpenReferential={onOpenReferential} referentialOpen={referentialOpen} />}
+      {adapter => <AgentChatWindowBody adapter={adapter} displayMode={displayMode} isOpen={isOpen} onClose={onClose}
+        onOpenReferential={onOpenReferential} referentialOpen={referentialOpen}
+        criteriaRecord={criteriaRecord} onCriteriaRefresh={onCriteriaRefresh} />}
     </MaestroWorkspaceRuntimes>
   );
 }
 
-function AgentChatWindowBody({ adapter, displayMode, isOpen, onClose, onOpenReferential, referentialOpen = false }) {
+function AgentChatWindowBody({
+  adapter, displayMode, isOpen, onClose, onOpenReferential, referentialOpen = false, criteriaRecord, onCriteriaRefresh,
+}) {
   const currentWorkspace = useWorkspaceStore((state) => state.currentWorkspace);
   const pendingMaestroIntent = useWorkspaceStore((state) => state.pendingMaestroIntent);
   const consumeMaestroIntent = useWorkspaceStore((state) => state.consumeMaestroIntent);
@@ -60,6 +67,11 @@ function AgentChatWindowBody({ adapter, displayMode, isOpen, onClose, onOpenRefe
 
   const emptyConversation = useAuiState(state => state.thread.isEmpty);
   const hasActiveRun = isRunning;
+  const wasRunning = useRef(false);
+  useEffect(() => {
+    if (wasRunning.current && !isRunning) onCriteriaRefresh?.();
+    wasRunning.current = isRunning;
+  }, [isRunning, onCriteriaRefresh]);
   const presentationState = analysisStatus === 'checkpoint'
     ? 'needs-input'
     : isRunning
@@ -95,6 +107,10 @@ function AgentChatWindowBody({ adapter, displayMode, isOpen, onClose, onOpenRefe
   const { bounds: desktopPanelBounds, resizePanel } = useDesktopPanelBounds(layoutMode);
   const closeQuestionModal = useCallback(() => setIsQuestionModalOpen(false), []);
   const panelVisible = isOpen && !isMinimized && Boolean(currentWorkspace);
+  const contextChanges = panelVisible && onOpenReferential && (
+    <MaestroContextChanges workspaceId={currentWorkspace.id} activeRevision={currentWorkspace.active_referential_revision}
+      threadId={activeThreadId} isRunning={isRunning} criteria={criteriaRecord} onOpen={onOpenReferential} />
+  );
   const maestroUiVariant = useMaestroUiVariant();
   const useDefaultThread = maestroUiVariant === 'assistant';
   const showInvestigation = Boolean(artifactInvestigationId || isInvestigationIndexOpen);
@@ -535,6 +551,7 @@ function AgentChatWindowBody({ adapter, displayMode, isOpen, onClose, onOpenRefe
             <MaestroDefaultThread
               autoFocus={panelVisible && !isQuestionModalOpen && !referentialOpen}
               canFocusComposer={canFocusComposer}
+              contextChanges={contextChanges}
               isRunning={isRunning}
               awaitingInput={analysisStatus === 'checkpoint'}
               onSend={handleSendMessage}
@@ -569,6 +586,7 @@ function AgentChatWindowBody({ adapter, displayMode, isOpen, onClose, onOpenRefe
             analysisStatus={analysisStatus}
             onOpenCheckpoint={checkpointData ? () => setIsQuestionModalOpen(true) : undefined}
           />
+          {contextChanges}
           <ChatComposer
             handleSendMessage={handleSendMessage}
             isRunning={isRunning}

@@ -43,6 +43,9 @@
 .workspace-analysis-criteria ul { list-style: none; padding: 0; margin: 0; display: grid; gap: 8px; }
 .workspace-analysis-criteria li { position: relative; padding-left: 14px; font: 400 12.5px/1.5 var(--font-sans); color: var(--color-text-secondary); white-space: pre-wrap; overflow-wrap: anywhere; }
 .workspace-analysis-criteria li::before { content: ''; position: absolute; left: 1px; top: 7.5px; width: 4px; height: 4px; border-radius: 50%; background: #94a3b8; }
+.workspace-analysis-criteria-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.workspace-analysis-criteria-form { display: grid; gap: 8px; margin-top: 8px; }
+.workspace-analysis-criteria-input { display: block; width: 100%; margin-top: 5px; padding: 8px; border: 1px solid #cbd5e1; border-radius: 6px; resize: vertical; font: inherit; }
 @media (max-width: 560px) {
   /* Match CandidateCard.module.css mobile type scale, not a compressed desktop table. */
   .workspace-reference-section summary { padding: 10px 12px; }

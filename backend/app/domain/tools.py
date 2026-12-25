@@ -43,6 +43,7 @@ def create_domain_tools(
     investigation_context: Optional[InvestigationToolContext] = None,
     document_source_store: Optional[Any] = None,
     price_collection_goals: Optional[dict[str, int]] = None,
+    turn_criteria: Optional[dict[int, str]] = None,
 ) -> List[Any]:
     """
     Factory that returns domain tools bound to a specific database session and workspace_id.
@@ -101,6 +102,7 @@ def create_domain_tools(
         price_research_cases=price_research_cases,
     )
     from app.domain.maestro_acervo import create_acervo_tools
+    from app.domain.maestro_analysis_criteria import create_analysis_criteria_tools
     from app.domain.maestro_prices import create_price_contract_tools
     from app.domain.maestro_expansion import create_expansion_tool
     from app.domain.maestro_progress import create_progress_tools
@@ -109,6 +111,7 @@ def create_domain_tools(
 
     from app.domain.maestro_documents import create_document_index_tools
     from app.procurement.document_sources import DocumentSourceStore
+    from app.workspace_core.analysis_criteria import AnalysisCriteriaCases
 
     browser = WorkspaceBrowserCases(workspace_core_svc, policy, get_procurement_acquisition())
     price_research_cases = PriceResearchCases(
@@ -133,6 +136,10 @@ def create_domain_tools(
     )] + create_price_contract_tools(
         db, workspace_id, tool_context, price_research_cases, referentials, referential_revision,
         price_collection_goals=price_collection_goals,
+        turn_criteria=turn_criteria,
+    ) + create_analysis_criteria_tools(
+        db, workspace_id, tool_context, AnalysisCriteriaCases(policy, referentials), referential_revision,
+        turn_criteria=turn_criteria,
     )
 
 def create_scoped_domain_tools(
@@ -146,6 +153,7 @@ def create_scoped_domain_tools(
     investigation_context: Optional[InvestigationToolContext] = None,
     document_source_store: Optional[Any] = None,
     price_collection_goals: Optional[dict[str, int]] = None,
+    turn_criteria: Optional[dict[int, str]] = None,
 ) -> List[Any]:
     """Return domain callables whose every invocation owns one short ORM session.
 
@@ -166,6 +174,9 @@ def create_scoped_domain_tools(
         investigation_context = replace(investigation_context, trigger_ref=uuid4().hex)
     from app.domain.maestro_tool_schema import prepare_tool
 
+    # Each short-lived tool session sees the same versions admitted to this AGY turn.
+    criteria_options = {"turn_criteria": turn_criteria} if turn_criteria is not None else {}
+
     prototype_session = session_factory()
     try:
         prototypes = create_domain_tools(
@@ -178,6 +189,7 @@ def create_scoped_domain_tools(
             investigation_context=investigation_context,
             document_source_store=document_source_store,
             price_collection_goals=price_collection_goals,
+            **criteria_options,
         )
         tool_names = [
             name
@@ -214,6 +226,7 @@ def create_scoped_domain_tools(
                     investigation_context=investigation_context,
                     document_source_store=document_source_store,
                     price_collection_goals=price_collection_goals,
+                    **criteria_options,
                 )
                 target = next(
                     (

@@ -189,8 +189,8 @@ function BeforeComposer() {
 }
 
 function ReplaceTranscript({ children }) {
-  const { view } = useContext(Presentation);
-  return view ?? children;
+  const { view, contextChanges } = useContext(Presentation);
+  return view ?? <>{children}{contextChanges}</>;
 }
 
 function Composer({ autoFocus }) {
@@ -285,7 +285,7 @@ const MAESTRO_COMPONENTS = {
 
 export default function MaestroDefaultThread({
   isRunning, awaitingInput = false, onSend, onCancel, status, view,
-  searchReferences, autoFocus = false, canFocusComposer,
+  searchReferences, autoFocus = false, canFocusComposer, contextChanges,
 }) {
   const storeSearch = useWorkspaceStore(s => s.searchBrowserReferences);
   const workspaceId = useWorkspaceStore(s => s.currentWorkspace?.id);
@@ -295,7 +295,7 @@ export default function MaestroDefaultThread({
   return (
     <div className="maestro-kit maestro-kit-thread">
       <TooltipProvider delayDuration={250} container={tooltipContainer}>
-        <Presentation.Provider value={{ isRunning, awaitingInput, onSend, onCancel, status, view, canFocusComposer,
+        <Presentation.Provider value={{ isRunning, awaitingInput, onSend, onCancel, status, view, canFocusComposer, contextChanges,
           workspaceId, conversationId, activityOpen, setActivityOpen, searchReferences: searchReferences ?? storeSearch }}>
           <MaestroActivityPresentation.Provider value={{ compact: true, TaskCard }}>
             <Thread autoFocus={autoFocus} components={MAESTRO_COMPONENTS} />

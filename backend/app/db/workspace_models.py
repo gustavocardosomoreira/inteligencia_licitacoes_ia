@@ -11,7 +11,7 @@ from sqlalchemy import (
     UniqueConstraint,
     text,
 )
-from sqlalchemy.orm import relationship
+from sqlalchemy.orm import deferred, relationship
 import uuid
 
 from app.db.base import _utcnow
@@ -40,6 +40,7 @@ class Workspace(Base):
     sdk_storage_path = Column(String, nullable=True)  # Diretório persistente exato usado pelo armazenamento do SDK
     modo_operacao = Column(String, default="pesquisa_precos")  # "pesquisa_precos", "benchmarking"
     active_referential_revision = Column(String, nullable=True)
+    analysis_criteria_version = deferred(Column(Integer, nullable=False, server_default=text("0")))
     hitl_state_json = Column(Text, nullable=True)       # Serialized HitlState JSON for stateless suspension
     created_at = Column(DateTime(timezone=True), default=_utcnow)
     updated_at = Column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
@@ -103,6 +104,18 @@ class Workspace(Base):
         back_populates="workspace",
         cascade="all, delete-orphan",
     )
+
+
+class WorkspaceAnalysisCriteriaVersion(Base):
+    """Immutable analysis criteria saved against a confirmed Referential."""
+
+    __tablename__ = "workspace_analysis_criteria_versions"
+
+    workspace_id = Column(String, ForeignKey("workspaces.id", ondelete="CASCADE"), primary_key=True)
+    version = Column(Integer, primary_key=True)
+    referential_revision = Column(String, nullable=False)
+    text = Column(Text, nullable=False)
+    updated_at = Column(DateTime(timezone=True), nullable=False)
 
 
 class WorkspaceToolPopulation(Base):

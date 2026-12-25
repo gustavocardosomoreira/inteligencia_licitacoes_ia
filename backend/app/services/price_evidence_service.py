@@ -1795,13 +1795,16 @@ class PriceEvidenceService:
 
     @staticmethod
     def assessment_payload(assessment: PriceComparabilityAssessment) -> dict[str, Any]:
+        qualitative = _loads(assessment.qualitative_json, {}) if assessment.qualitative_json else None
+        analysis_criteria = qualitative.pop("analysis_criteria", None) if qualitative is not None else None
         return {
             "id": assessment.id,
             "workspace_id": assessment.workspace_id,
             "observation_id": assessment.observation_id,
             "referential_revision": assessment.referential_revision,
             "reference_target_key": assessment.reference_target_key,
-            **({"qualitative": _loads(assessment.qualitative_json, {})} if assessment.qualitative_json else {}),
+            **({"qualitative": qualitative} if qualitative is not None else {}),
+            **({"analysis_criteria": analysis_criteria} if analysis_criteria is not None else {}),
             "comparability_status": assessment.comparability_status,
             "report_visibility": assessment.report_visibility,
             "eligible_for_statistics": assessment.eligible_for_statistics,

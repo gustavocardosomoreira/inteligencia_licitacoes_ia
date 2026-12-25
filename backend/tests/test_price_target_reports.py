@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
 from app.api import price_evidence_endpoints, workspace_endpoints
+from app.db.model_registry import register_all_models
 from app.db.models import Base
 from app.db.session import get_db
 from app.db.workspace_models import Workspace, WorkspaceCandidate
@@ -30,6 +31,7 @@ def report_case(qualitative_assessment):
     engine = create_engine(
         "sqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool,
     )
+    register_all_models()
     Base.metadata.create_all(engine)
     with Session(engine, expire_on_commit=False) as db:
         workspace = Workspace(
@@ -134,6 +136,72 @@ def test_report_http_carries_target_and_confirmed_quantity_to_json(report_case, 
         assert report["research_result"] == "insufficient_sample"
         assert {row["source_identity"] for row in report["itens_tabela"]} == {source}
         assert {row["source_identity"] for row in report["evidencias_citacoes"]} == {source}
+
+
+def test_report_preserves_sample_criteria_and_warns_only_when_an_applied_phrase_changed(
+    report_case, monkeypatch, tmp_path,
+):
+    case = report_case
+    monkeypatch.setattr("app.services.issued_report_service.default_issued_report_storage_dir", lambda _: str(tmp_path))
+    root = f"/api/workspace/{case.workspace.id}"
+    target = "rev-1:item:1"
+    request = {"reference_target_key": target}
+    observation, assessment = case.first
+    applied = "Elevadores com até cinco paradas."
+    unused = "Limpeza com materiais fornecidos."
+
+    def save_criteria(text, expected):
+        response = case.client.put(root + "/analysis-criteria", json={"text": text, "expected_version": expected})
+        assert response.status_code == 200, response.text
+
+    def preview(**options):
+        response = case.client.post(root + "/relatorio/preview", json={**request, **options})
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    save_criteria(f"{applied}\n{unused}", 0)
+    legacy = preview()["analysis_criteria"]
+    assert legacy["applied"] == []
+    assert legacy["unknown_assessment_ids"] == [assessment.id]
+
+    evaluation = case.evidence.assessment_payload(assessment)["qualitative"]
+    case.evidence.assess_qualitative(
+        case.db, case.workspace.id, observation.id,
+        referential_revision="rev-1", reference_target_key=target, supersedes=assessment.id,
+        evaluation={**evaluation, "analysis_criteria": {"version": 1, "phrases": [applied]}},
+    )
+    initial = preview()["analysis_criteria"]
+    assert initial["applied"] == [{"version": 1, "phrases": [applied], "assessment_ids": [assessment.id]}]
+    assert initial["unknown_assessment_ids"] == []
+    assert initial["review_observation_ids"] == []
+    assert preview(report_observation_ids=[])["analysis_criteria"]["applied"] == []
+
+    save_criteria(f"{applied}\nLimpeza sem materiais.", 1)
+    unaffected = preview()
+    assert unaffected["analysis_criteria"] == initial
+    assert unaffected["estatisticas"]["referencia_recomendada"] == 3200
+
+    save_criteria("Elevadores com até quatro paradas.", 2)
+    changed = preview()
+    assert changed["analysis_criteria"]["applied"] == initial["applied"]
+    assert changed["analysis_criteria"]["review_observation_ids"] == [observation.id]
+    assert changed["estatisticas"]["referencia_recomendada"] == 3200
+    assert preview(reference_target_key="rev-1:item:2")["analysis_criteria"]["review_observation_ids"] == []
+
+    pdf = case.client.post(root + "/relatorio/export", json={**request, "format": "pdf"})
+    assert pdf.status_code == 200, pdf.text
+    with pdfplumber.open(io.BytesIO(pdf.content)) as document:
+        text = "\n".join(page.extract_text() or "" for page in document.pages)
+    assert applied in text
+    assert "até quatro paradas" not in text
+    assert unused not in text
+    assert "Confira o efeito da mudança" in text
+    report_id = pdf.headers["X-Issued-Report-Id"]
+    save_criteria("", 3)
+    history = case.client.get(root + "/relatorio/pdfs-emitidos").json()
+    assert history[0]["context"]["analysis_criteria"] == changed["analysis_criteria"]
+    download = case.client.get(root + f"/relatorio/pdfs-emitidos/{report_id}/download")
+    assert download.content == pdf.content
 
 
 def test_research_read_http_exposes_confirmed_targets_and_scoped_collection(report_case):

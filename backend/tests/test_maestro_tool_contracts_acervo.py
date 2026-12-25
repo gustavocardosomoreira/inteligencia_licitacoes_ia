@@ -749,6 +749,7 @@ async def test_acervo_contracts_are_published_and_executed_by_native_agy(tmp_pat
         "pergunta_iniciar", "progresso_consultar", "progresso_registrar", "pergunta_concluir",
         "precos_consultar", "precos_salvar",
         "precos_observacao_excluir_registro_indevido",
+        "criterios_analise_consultar", "criterios_analise_salvar",
     }
     for name in runner.tool_names:
         declaration = callable_to_function_tool_dict(runner.get_public_callable(name), runner)

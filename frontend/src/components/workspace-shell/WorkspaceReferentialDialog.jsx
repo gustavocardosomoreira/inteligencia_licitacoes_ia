@@ -4,7 +4,9 @@ import { Sparkles, X } from 'lucide-react';
 import { WorkspaceResearchPanel } from './WorkspaceResearchPanel';
 import './WorkspaceReferentialDialog.css';
 
-export function WorkspaceReferentialDialog({ workspace, browserQuery, onClose, onAskMaestro, askDisabled, analysisCriteriaText }) {
+export function WorkspaceReferentialDialog({
+  workspace, browserQuery, onClose, onAskMaestro, askDisabled, analysisCriteriaText, analysisCriteria, targetSection,
+}) {
   const mobile = useMediaQuery('(max-width: 767px)');
   return (
     <Dialog
@@ -28,6 +30,8 @@ export function WorkspaceReferentialDialog({ workspace, browserQuery, onClose, o
           workspace={workspace}
           browserQuery={browserQuery}
           analysisCriteriaText={analysisCriteriaText}
+          analysisCriteria={analysisCriteria}
+          targetSection={targetSection}
           titleAlreadyVisible
         />
         {workspace.modo_operacao === 'benchmarking' && (

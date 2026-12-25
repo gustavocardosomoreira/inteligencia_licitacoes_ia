@@ -95,7 +95,27 @@ def _evaluation(row):
     return {
         "referencia": row["id"], "revisao": row["referential_revision"],
         "avaliacao": evaluation,
+        **({"criterios_analise": row["analysis_criteria"]} if row.get("analysis_criteria") is not None else {}),
     }
+
+
+def _bind_analysis_criteria(evaluation, turn_criteria):
+    evaluation = dict(evaluation)
+    evaluation.pop("analysis_criteria", None)
+    declared = evaluation.pop("criterios_analise", None)
+    if declared is None:
+        if not turn_criteria:
+            return evaluation
+        if len(turn_criteria) == 1 and not next(iter(turn_criteria.values())):
+            declared = {"version": next(iter(turn_criteria)), "phrases": []}
+        else:
+            raise ValueError("Informe criterios_analise com a versão usada e as frases efetivamente aplicadas.")
+    text = turn_criteria.get(declared["version"])
+    if text is None:
+        raise ValueError("Use uma versão dos critérios da fotografia ou de um salvamento deste turno.")
+    if any(not phrase.strip() or phrase not in text for phrase in declared["phrases"]):
+        raise ValueError("Copie literalmente as frases aplicadas da versão de critérios informada.")
+    return {**evaluation, "analysis_criteria": declared}
 
 
 def _transformation(row, observation, assessment):
@@ -173,7 +193,8 @@ def _report(target, reference, projection, assessments):
 
 
 def create_price_contract_tools(
-    db, workspace_id, context, cases, referentials, requested_revision, *, price_collection_goals=None,
+    db, workspace_id, context, cases, referentials, requested_revision, *,
+    price_collection_goals=None, turn_criteria=None,
 ):
     goals = dict(price_collection_goals or {})
     def revision_and_targets():
@@ -214,6 +235,10 @@ def create_price_contract_tools(
         uso na amostra, considerando semelhanças, diferenças relevantes e relação
         de base. Informe conversao com operandos comprovados, ou null
         quando não se aplicar ou faltarem provas. Avaliações são independentes por alvo.
+        Quando houver critérios no turno, informe criterios_analise com version e phrases
+        em cada avaliação. Copie apenas as frases aplicadas ao julgamento e use []
+        quando nenhuma se aplicar. A versão vem da fotografia ou de um salvamento
+        que alterou os critérios neste turno.
         """
         operation = registro["operacao"]
         fact = registro.get("observacao")
@@ -228,6 +253,7 @@ def create_price_contract_tools(
                                  else (requested_revision, {}))
             entries = []
             if evaluations:
+                admitted_criteria = dict(turn_criteria or {})
                 scale = referentials.comparability_scale(db, workspace_id, revision)
                 labels = [row["rotulo"] for row in scale["categorias"]]
                 seen = set()
@@ -241,7 +267,7 @@ def create_price_contract_tools(
                                      f"Escala ativa: {scale['referencia']}. Categorias válidas: {', '.join(labels)}.",
                                      ["registro.avaliacoes.escala", "registro.avaliacoes.grau"],
                                      "Use a referência exata e a categoria adequada ou consulte precos_consultar com visao=resumo.")
-                    entries.append((target["key"], evaluation))
+                    entries.append((target["key"], _bind_analysis_criteria(evaluation, admitted_criteria)))
             if operation == "avaliar":
                 if not _proof(cases.get_observation(db, context, workspace_id, reference)):
                     raise ValueError("A referência não identifica uma observação de fonte documental.")

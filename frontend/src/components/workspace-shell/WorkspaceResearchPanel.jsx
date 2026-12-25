@@ -1,8 +1,9 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { FileText, FileSpreadsheet, ChevronLeft, ChevronRight, ChevronDown, Brain } from 'lucide-react';
 import { useMediaQuery } from '@mui/material';
 import { DataGrid, GridFooterContainer, gridPaginationModelSelector, gridPaginationRowCountSelector, useGridApiContext, useGridSelector } from '@mui/x-data-grid';
 import { API_BASE } from '../../config/api';
+import { AnalysisCriteriaList, WorkspaceAnalysisCriteria } from './WorkspaceAnalysisCriteria';
 import './WorkspaceResearchPanel.css';
 
 function legacyTerms(workspace) {
@@ -93,10 +94,14 @@ function ReferentialGrid({ items, sources, sourceHref, revision }) {
   );
 }
 
-function ReferentialSection({ title, icon, initiallyOpen = false, children }) {
+function ReferentialSection({ title, icon, initiallyOpen = false, focusOnOpen = false, criteria = false, children }) {
+  const summary = useRef(null);
+  useEffect(() => {
+    if (focusOnOpen) summary.current?.focus();
+  }, [focusOnOpen]);
   return (
     <details className="workspace-reference-section" open={initiallyOpen}>
-      <summary>
+      <summary ref={summary} data-criteria-focus={criteria ? '' : undefined}>
         <h3>{icon}{title}</h3>
         <ChevronDown className="workspace-reference-chevron" size={16} aria-hidden="true" />
       </summary>
@@ -105,9 +110,21 @@ function ReferentialSection({ title, icon, initiallyOpen = false, children }) {
   );
 }
 
-export function WorkspaceResearchPanel({ workspace, browserQuery, titleAlreadyVisible = false, analysisCriteriaText }) {
+export function WorkspaceResearchPanel({
+  workspace, browserQuery, titleAlreadyVisible = false, analysisCriteriaText, analysisCriteria, targetSection,
+}) {
   const [result, setResult] = useState({ status: 'loading' });
   const [attempt, setAttempt] = useState(0);
+  const panel = useRef(null);
+  const wasEditingCriteria = useRef(false);
+  const editingCriteria = Boolean(analysisCriteria?.draft);
+  useLayoutEffect(() => {
+    // Adding or clearing criteria switches between the accordion and the standalone action.
+    if (wasEditingCriteria.current && !editingCriteria && document.activeElement === document.body) {
+      panel.current?.querySelector('[data-criteria-focus]')?.focus();
+    }
+    wasEditingCriteria.current = editingCriteria;
+  }, [editingCriteria]);
   const workspaceId = workspace.id;
   const revision = workspace.active_referential_revision;
   const isBenchmark = workspace.modo_operacao === 'benchmarking';
@@ -147,12 +164,16 @@ export function WorkspaceResearchPanel({ workspace, browserQuery, titleAlreadyVi
   const initialQuestion = result.data?.entry_reference.intencao_inicial?.trim();
   // The caller must supply the persisted text via #189 when that contract is integrated.
   // No inference from legacy search terms or from the referential projection.
-  const criteriaLines = typeof analysisCriteriaText === 'string' ? analysisCriteriaText.split(/\r?\n/).filter(line => line.trim()) : [];
+  const criteriaText = analysisCriteria?.current?.text ?? analysisCriteriaText;
+  const hasCriteria = typeof criteriaText === 'string' && Boolean(criteriaText.trim());
+  const focusCriteria = targetSection === 'criteria';
+  const criteriaEditor = analysisCriteria && <WorkspaceAnalysisCriteria
+    criteria={analysisCriteria} activeRevision={revision} focusOnOpen={focusCriteria && !hasCriteria} />;
   const sources = result.data?.sources || [];
   const terms = result.status === 'legacy' ? legacyTerms(workspace) : result.data?.sinonimos_tecnicos || [];
   const sourceHref = (sourceId) => `${API_BASE}/workspace/${encodeURIComponent(workspaceId)}/entry-sources/${encodeURIComponent(sourceId)}`;
   return (
-    <section className="workspace-research" aria-label={isBenchmark ? 'Base do Benchmarking' : 'Itens da pesquisa'}>
+    <section ref={panel} className="workspace-research" aria-label={isBenchmark ? 'Base do Benchmarking' : 'Itens da pesquisa'}>
       {result.status === 'loading' && <p role="status">{isBenchmark ? 'Carregando base do Benchmarking…' : 'Carregando itens da pesquisa…'}</p>}
       {result.status === 'error' && <div role="alert">
         <p>{result.message}</p>
@@ -172,14 +193,16 @@ export function WorkspaceResearchPanel({ workspace, browserQuery, titleAlreadyVi
             </li>)}
           </ul>
         </section>}
-        {items.length > 0 ? <ReferentialSection title={`Itens do referencial (${items.length})`} initiallyOpen>
+        {items.length > 0 ? <ReferentialSection title={`Itens do referencial (${items.length})`} initiallyOpen focusOnOpen={targetSection === 'items'}>
           <ReferentialGrid items={items} sources={sources} sourceHref={sourceHref} revision={result.data.referential_revision} />
         </ReferentialSection> : <small className="workspace-reference-revision">Referencial {result.data.referential_revision}</small>}
-        {criteriaLines.length > 0 && <ReferentialSection title="Critérios de análise" icon={<Brain size={16} color="var(--color-secondary)" aria-hidden="true" />}>
-          <section className="workspace-analysis-criteria" aria-label="Critérios de análise">
-            <ul>{criteriaLines.map((line, index) => <li key={index}>{line}</li>)}</ul>
-          </section>
-        </ReferentialSection>}
+        {hasCriteria ? <ReferentialSection title="Critérios de análise" criteria
+          initiallyOpen={focusCriteria || Boolean(analysisCriteria?.draft)} focusOnOpen={focusCriteria}
+          icon={<Brain size={16} color="var(--color-secondary)" aria-hidden="true" />}>
+          {criteriaEditor || <section className="workspace-analysis-criteria" aria-label="Critérios de análise">
+            <AnalysisCriteriaList text={criteriaText} />
+          </section>}
+        </ReferentialSection> : criteriaEditor}
         {initialQuestion && <ReferentialSection title="Perguntas de investigação" initiallyOpen>
           <small className="workspace-research-note">Pergunta ou objetivo inicial confirmado</small>
           <ul className="workspace-research-questions"><li>{initialQuestion}</li></ul>
@@ -187,6 +210,7 @@ export function WorkspaceResearchPanel({ workspace, browserQuery, titleAlreadyVi
         {!initialQuestion && isBenchmark && <p className="workspace-research-note">Nenhuma pergunta ou objetivo foi definido na Início.</p>}
         {!items.length && !initialQuestion && !sources.length && <p className="workspace-research-note">Nenhum item estruturado neste referencial.</p>}
       </>}
+      {result.status === 'legacy' && criteriaEditor}
       {terms.length > 0 && <div className="workspace-research-terms">
         <h3>Termos de apoio</h3>
         <ul>{terms.map((term, index) => <li key={`${index}:${term}`}>{term}</li>)}</ul>

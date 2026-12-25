@@ -4,6 +4,96 @@
   "title": "Contratos planejados das ferramentas do Maestro",
   "$comment": "Schema aprovado em bf8b3edf, publicado via ToolWithSchema. A expansão permite referências locais nulas na consulta sem incorporação e conserva resultados por origem mesmo na falha total, conforme a spec.",
   "$defs": {
+    "CriteriosAnalise": {
+      "type": "object",
+      "properties": {
+        "version": {"type": "integer", "minimum": 0},
+        "text": {"type": "string", "maxLength": 1200},
+        "referential_revision": {"type": ["string", "null"]},
+        "updated_at": {"type": ["string", "null"], "format": "date-time"}
+      },
+      "required": ["version", "text", "referential_revision", "updated_at"],
+      "additionalProperties": false
+    },
+    "CriteriosUsadosNaAvaliacao": {
+      "type": "object",
+      "properties": {
+        "version": {"type": "integer", "minimum": 0, "description": "Versão da fotografia ou gravada durante o próprio turno."},
+        "phrases": {
+          "type": "array",
+          "items": {"type": "string", "minLength": 1, "maxLength": 1200},
+          "uniqueItems": true,
+          "description": "Frases literais dessa versão aplicadas a este julgamento. Use [] se nenhuma se aplicar."
+        }
+      },
+      "required": ["version", "phrases"],
+      "additionalProperties": false
+    },
+    "criterios_analise_consultar_input": {
+      "type": "object",
+      "properties": {
+        "versao": {"type": "integer", "minimum": 0, "description": "Versão conhecida dos critérios no Workspace."}
+      },
+      "required": ["versao"],
+      "additionalProperties": false
+    },
+    "criterios_analise_salvar_input": {
+      "type": "object",
+      "properties": {
+        "texto": {"type": "string", "maxLength": 1200, "description": "Texto vigente completo. Vazio limpa o registro mediante instrução explícita."},
+        "versao_esperada": {"type": "integer", "minimum": 0, "description": "Versão da fotografia do turno ou do último salvamento deste turno."}
+      },
+      "required": ["texto", "versao_esperada"],
+      "additionalProperties": false
+    },
+    "criterios_analise_consultar_output": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "estado": {"const": "sucesso"},
+            "dados": {"$ref": "#/$defs/CriteriosAnalise"},
+            "recibo": {"type": "null"},
+            "impedimentos": {"const": []}
+          },
+          "required": ["estado", "dados", "recibo", "impedimentos"],
+          "additionalProperties": false
+        },
+        {"$ref": "#/$defs/FalhaFerramenta"}
+      ]
+    },
+    "criterios_analise_salvar_output": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "estado": {"const": "sucesso"},
+            "dados": {"$ref": "#/$defs/CriteriosAnalise"},
+            "recibo": {
+              "type": "object",
+              "properties": {"alterado": {"type": "boolean"}},
+              "required": ["alterado"],
+              "additionalProperties": false
+            },
+            "impedimentos": {"const": []}
+          },
+          "required": ["estado", "dados", "recibo", "impedimentos"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "estado": {"const": "rejeitado"},
+            "dados": {"$ref": "#/$defs/CriteriosAnalise"},
+            "recibo": {"type": "null"},
+            "impedimentos": {"type": "array", "items": {"$ref": "#/$defs/Impedimento"}, "minItems": 1}
+          },
+          "required": ["estado", "dados", "recibo", "impedimentos"],
+          "additionalProperties": false
+        },
+        {"$ref": "#/$defs/FalhaFerramenta"}
+      ]
+    },
     "Paginacao": {
       "type": "object",
       "properties": {
@@ -3851,6 +3941,9 @@
                       "avaliacao": {
                         "$ref": "#/$defs/Comparabilidade"
                       },
+                      "criterios_analise": {
+                        "$ref": "#/$defs/CriteriosUsadosNaAvaliacao"
+                      },
                       "revisao": {
                         "type": "string",
                         "minLength": 1
@@ -4150,6 +4243,24 @@
         {
           "type": "object",
           "properties": {
+            "ferramenta": {"const": "criterios_analise_consultar"},
+            "argumentos": {"$ref": "#/$defs/criterios_analise_consultar_input"}
+          },
+          "required": ["ferramenta", "argumentos"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "ferramenta": {"const": "criterios_analise_salvar"},
+            "argumentos": {"$ref": "#/$defs/criterios_analise_salvar_input"}
+          },
+          "required": ["ferramenta", "argumentos"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
             "ferramenta": {
               "const": "precos_salvar"
             },
@@ -4389,6 +4500,24 @@
             "ferramenta",
             "resultado"
           ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "ferramenta": {"const": "criterios_analise_consultar"},
+            "resultado": {"$ref": "#/$defs/criterios_analise_consultar_output"}
+          },
+          "required": ["ferramenta", "resultado"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "ferramenta": {"const": "criterios_analise_salvar"},
+            "resultado": {"$ref": "#/$defs/criterios_analise_salvar_output"}
+          },
+          "required": ["ferramenta", "resultado"],
           "additionalProperties": false
         },
         {
@@ -4730,6 +4859,9 @@
     "AvaliacaoPrecoEntrada": {
       "type": "object",
       "properties": {
+        "criterios_analise": {
+          "$ref": "#/$defs/CriteriosUsadosNaAvaliacao"
+        },
         "alvo": {
           "$ref": "#/$defs/Comparabilidade/properties/alvo"
         },
@@ -4771,6 +4903,9 @@
     "ReavaliacaoPrecoEntrada": {
       "type": "object",
       "properties": {
+        "criterios_analise": {
+          "$ref": "#/$defs/CriteriosUsadosNaAvaliacao"
+        },
         "alvo": {
           "$ref": "#/$defs/Comparabilidade/properties/alvo"
         },
@@ -4958,6 +5093,9 @@
             "avaliacao": {
               "$ref": "#/$defs/Comparabilidade"
             },
+            "criterios_analise": {
+              "$ref": "#/$defs/CriteriosUsadosNaAvaliacao"
+            },
             "revisao": {
               "type": "string",
               "minLength": 1
@@ -5065,6 +5203,8 @@
   },
   "$ref": "#/$defs/ToolRequest",
   "x-tool-descriptions": {
+    "criterios_analise_consultar": "Recupera uma fotografia conhecida dos critérios de análise deste Workspace.",
+    "criterios_analise_salvar": "Salva os critérios duráveis autorizados para a versão esperada e retorna o texto e a versão gravados.",
     "contratacoes_listar": "Lista, filtra, conta e pagina o acervo incorporado. A visão atas retorna atas e a referência de sua contratação-pai.",
     "contratacao_detalhes": "Consulta dados, itens, documentos, análises históricas e disponibilidade de uma contratação autorizada.",
     "itens_referencia_listar": "Consulta itens confirmados da necessidade, inclusive os fora da pesquisa. Disponível em ambos os modos.",

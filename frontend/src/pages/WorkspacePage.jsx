@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useWorkspaceStore } from '../store/workspaceStore';
 import { useCandidateHydrationFocus } from '../hooks/useCandidateHydrationFocus';
+import { useWorkspaceAnalysisCriteria } from '../hooks/useWorkspaceAnalysisCriteria';
 import { CriteriaPanel } from '../components/CriteriaPanel';
 import { BatchControls } from '../components/BatchControls';
 import { AgentChatWindow } from '../components/AgentChatWindow';
@@ -17,7 +18,7 @@ import '../styles/workspace-normal.css';
 
 
 
-export function WorkspacePage({ referentialOpen = false, onOpenReferential, onCloseReferential } = {}) {
+export function WorkspacePage({ referentialOpen = false, referentialTarget, onOpenReferential, onCloseReferential } = {}) {
   useCandidateHydrationFocus();
   const currentWorkspace = useWorkspaceStore((state) => state.currentWorkspace);
   const loadWorkspace = useWorkspaceStore((state) => state.loadWorkspace);
@@ -41,7 +42,13 @@ export function WorkspacePage({ referentialOpen = false, onOpenReferential, onCl
 
   // Deep Analysis Store State & Actions
   const analysisStatus = useWorkspaceStore((state) => state.threads.find((thread) => thread.id === state.activeThreadId)?.analysisStatus);
+  const activeThreadId = useWorkspaceStore(state => state.activeThreadId);
   const startDeepAnalysis = useWorkspaceStore((state) => state.startDeepAnalysis);
+  const criteriaWorkspace = onOpenReferential && currentWorkspace?.modo_operacao !== 'benchmarking' ? currentWorkspace?.id : null;
+  const analysisCriteria = useWorkspaceAnalysisCriteria(criteriaWorkspace, {
+    refreshKey: `${referentialOpen}:${activeThreadId}:${currentWorkspace?.active_referential_revision}`,
+    poll: true,
+  });
 
   const [isPanelsCollapsed, setIsPanelsCollapsed] = useState(true);
   const [isActionsOpen, setIsActionsOpen] = useState(false);
@@ -400,10 +407,16 @@ export function WorkspacePage({ referentialOpen = false, onOpenReferential, onCl
       </div>
 
       {/* Floating or Overlay Drawer Agent Chat Window */}
-      <AgentChatWindow onOpenReferential={onOpenReferential} referentialOpen={referentialOpen} />
+      <AgentChatWindow onOpenReferential={onOpenReferential} referentialOpen={referentialOpen}
+        criteriaRecord={criteriaWorkspace ? analysisCriteria.current : null}
+        onCriteriaRefresh={criteriaWorkspace ? analysisCriteria.reload : undefined} />
       {referentialOpen && (
         <WorkspaceReferentialDialog
-          workspace={currentWorkspace}
+          workspace={referentialTarget?.revision
+            ? { ...currentWorkspace, active_referential_revision: referentialTarget.revision }
+            : currentWorkspace}
+          analysisCriteria={criteriaWorkspace ? analysisCriteria : undefined}
+          targetSection={referentialTarget?.section}
           browserQuery={browserQuery}
           onClose={onCloseReferential}
           onAskMaestro={() => {

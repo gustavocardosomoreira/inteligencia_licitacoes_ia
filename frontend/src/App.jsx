@@ -56,15 +56,17 @@ export default function App() {
   const isWorkspace = activeTab === 'workspace';
   const workspaceTitle = currentWorkspace?.nome || currentWorkspace?.descricao_necessidade || 'Workspace';
   const [referentialWorkspaceId, setReferentialWorkspaceId] = useState(null);
+  const [referentialTarget, setReferentialTarget] = useState(null);
   const referentialOpen = isWorkspace && !isLoadingWorkspace && referentialWorkspaceId !== null && referentialWorkspaceId === currentWorkspace?.id;
   useEffect(() => {
     setReferentialWorkspaceId(null);
   }, [activeTab, currentWorkspace?.id, isLoadingWorkspace]);
   const referentialTriggerRef = useRef(null);
   const restoreReferentialFocus = useRef(false);
-  const openReferential = (event) => {
+  const openReferential = (event, section = null, revision = null) => {
     referentialTriggerRef.current = event?.currentTarget || document.activeElement;
     restoreReferentialFocus.current = false;
+    setReferentialTarget(section ? { section, revision } : null);
     setReferentialWorkspaceId(currentWorkspace?.id ?? null);
   };
   const closeReferential = () => {
@@ -154,7 +156,8 @@ export default function App() {
           {activeTab === 'home' && <HomePage />}
           {activeTab === 'workspace' && (isLoadingWorkspace
             ? <div className="workspace-loading" role="status">Carregando Workspace…</div>
-            : <WorkspacePage key={currentWorkspace?.id} referentialOpen={referentialOpen} onOpenReferential={openReferential} onCloseReferential={closeReferential} />)}
+            : <WorkspacePage key={currentWorkspace?.id} referentialOpen={referentialOpen} referentialTarget={referentialTarget}
+              onOpenReferential={openReferential} onCloseReferential={closeReferential} />)}
           {activeTab === 'config' && <ConfigPage />}
         </ErrorBoundary>
       </main>

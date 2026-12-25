@@ -348,6 +348,8 @@ class MaestroSnapshotAssembler:
               price_collection_goals, resolve_candidates):
         from app.db.workspace_models import Workspace
         from app.domain.research_capability import ResearchCapability, is_price_research
+        from app.workspace_core.analysis_criteria import AnalysisCriteriaCases
+        from app.workspace_core.execution import AuthorizationDenied
         from app.workspace_core.referential import ReferentialRevisionService
 
         self._authorize(context, workspace_id, "workspace.read")
@@ -386,7 +388,7 @@ class MaestroSnapshotAssembler:
                 db, context, workspace_id, revision, referentials, targets,
                 selected, price_collection_goals, question_progress,
             )
-        return {
+        snapshot = {
             "schema": "maestro_context_snapshot.v1",
             "workspace": {"id": workspace_id, "approved_instructions": workspace.maestro_instructions},
             "counts": {
@@ -405,3 +407,11 @@ class MaestroSnapshotAssembler:
             "candidates": cards,
             "focus": focus,
         }
+        if revision and capability is ResearchCapability.PRICE_RESEARCH:
+            try:
+                criteria = AnalysisCriteriaCases(self.policy, referentials).get(db, context, workspace_id)
+            except AuthorizationDenied:
+                return snapshot
+            if criteria.referential_revision in (None, revision):
+                snapshot["analysis_criteria"] = {"version": criteria.version, "text": criteria.text}
+        return snapshot

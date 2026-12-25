@@ -847,6 +847,23 @@ class ReportService:
             elements.append(Paragraph(
                 f"<b>Limitação da amostra:</b> {escape(relatorio_data['limitation'])}", body_style
             ))
+        criteria = relatorio_data.get("analysis_criteria") or {}
+        applied = [group for group in criteria.get("applied", []) if group["phrases"]]
+        if applied or criteria.get("unknown_assessment_ids"):
+            elements.append(Paragraph("Critérios de análise aplicados à amostra", h2_style))
+            for group in applied:
+                elements.append(Paragraph(f"<b>Versão {group['version']}</b>", body_style))
+                for phrase in group["phrases"]:
+                    elements.append(Paragraph(escape(phrase), body_style))
+            if criteria.get("unknown_assessment_ids"):
+                elements.append(Paragraph(
+                    "Há avaliações na amostra cuja versão de critérios é desconhecida.", body_style,
+                ))
+        if criteria.get("review_observation_ids"):
+            elements.append(Paragraph(
+                "Confira o efeito da mudança de critérios sobre as avaliações da amostra "
+                "que aplicaram frases alteradas.", body_style,
+            ))
         elements.append(Spacer(1, 10))
 
         # Quadro Estatístico
