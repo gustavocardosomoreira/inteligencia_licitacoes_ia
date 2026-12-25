@@ -22,6 +22,7 @@ import '../styles/workspace-normal.css';
 export function WorkspacePage({ referentialOpen = false, referentialTarget, onOpenReferential, onCloseReferential } = {}) {
   useCandidateHydrationFocus();
   const currentWorkspace = useWorkspaceStore((state) => state.currentWorkspace);
+  const refreshReferentialWorkspace = useWorkspaceStore(state => state.refreshReferentialWorkspace);
   const loadWorkspace = useWorkspaceStore((state) => state.loadWorkspace);
   const setActiveTab = useWorkspaceStore((state) => state.setActiveTab);
   const setReportModalOpen = useWorkspaceStore((state) => state.setReportModalOpen);
@@ -396,7 +397,7 @@ export function WorkspacePage({ referentialOpen = false, referentialTarget, onOp
           {!isPanelsCollapsed && (
             <section ref={filtersRef} className="workspace-filter-popover" aria-label="Filtros do Workspace">
               <button type="button" className="workspace-filter-close" aria-label="Fechar filtros" onClick={() => setIsPanelsCollapsed(true)}><X size={14} /></button>
-              <CriteriaPanel />
+              <CriteriaPanel onOpenReferential={onOpenReferential} />
             </section>
           )}
           <BatchControls />
@@ -441,6 +442,8 @@ export function WorkspacePage({ referentialOpen = false, referentialTarget, onOp
           workspace={referentialTarget?.revision
             ? { ...currentWorkspace, active_referential_revision: referentialTarget.revision }
             : currentWorkspace}
+          readOnly={Boolean(referentialTarget?.revision && referentialTarget.revision !== currentWorkspace.active_referential_revision)}
+          onConfirmed={refreshReferentialWorkspace}
           analysisCriteria={criteriaWorkspace ? analysisCriteria : undefined}
           targetSection={referentialTarget?.section}
           browserQuery={browserQuery}

@@ -663,6 +663,52 @@ describe('workspace capability shell state', () => {
     });
   });
 
+  it('does not restore an obsolete referential when a delayed capability response follows confirmation refresh', async () => {
+    const id = 'workspace-referential-race';
+    const before = { id, modo_operacao: 'pesquisa_precos', active_referential_revision: 'rev-1',
+      descricao_necessidade: 'Objeto anterior', criterios_json: '{"objeto":"Objeto anterior"}' };
+    const confirmed = { ...before, active_referential_revision: 'rev-2',
+      descricao_necessidade: 'Objeto confirmado', criterios_json: '{"objeto":"Objeto confirmado"}' };
+    useWorkspaceStore.setState({ currentWorkspace: before, activeThreadId: 'thread-1', browserQuery: 'água' });
+    let finishCapability;
+    const capabilityResponse = new Promise(resolve => { finishCapability = resolve; });
+    vi.stubGlobal('fetch', vi.fn(async url => {
+      if (url.endsWith('/capability')) return capabilityResponse;
+      if (url.endsWith('/candidate-decisions')) return { ok: true, json: async () => [] };
+      if (url.endsWith(id)) return { ok: true, json: async () => confirmed };
+      throw new Error(`Unexpected request ${url}`);
+    }));
+    const switching = useWorkspaceStore.getState().switchWorkspaceCapability('benchmarking');
+    expect(await useWorkspaceStore.getState().refreshReferentialWorkspace(id)).toBe(true);
+    finishCapability({ ok: true, json: async () => ({ ...before, modo_operacao: 'benchmarking' }) });
+    await switching;
+    expect(useWorkspaceStore.getState()).toMatchObject({
+      currentWorkspace: { ...confirmed, modo_operacao: 'benchmarking' },
+      activeThreadId: 'thread-1', browserQuery: 'água', isSwitchingWorkspaceCapability: false,
+    });
+  });
+
+  it('does not restore an obsolete referential when an earlier refresh follows the capability response', async () => {
+    const id = 'workspace-refresh-race';
+    const before = { id, modo_operacao: 'pesquisa_precos', active_referential_revision: 'rev-1',
+      descricao_necessidade: 'Objeto anterior', criterios_json: '{"objeto":"Objeto anterior"}' };
+    const confirmed = { ...before, modo_operacao: 'benchmarking', active_referential_revision: 'rev-2',
+      descricao_necessidade: 'Objeto confirmado', criterios_json: '{"objeto":"Objeto confirmado"}' };
+    useWorkspaceStore.setState({ currentWorkspace: before });
+    let finishRefresh;
+    const refreshResponse = new Promise(resolve => { finishRefresh = resolve; });
+    vi.stubGlobal('fetch', vi.fn(async url => {
+      if (url.endsWith('/capability')) return { ok: true, json: async () => confirmed };
+      if (url.endsWith(id)) return refreshResponse;
+      throw new Error(`Unexpected request ${url}`);
+    }));
+    const refreshing = useWorkspaceStore.getState().refreshReferentialWorkspace(id);
+    await useWorkspaceStore.getState().switchWorkspaceCapability('benchmarking');
+    finishRefresh({ ok: true, json: async () => before });
+    expect(await refreshing).toBe(false);
+    expect(useWorkspaceStore.getState().currentWorkspace).toEqual(confirmed);
+  });
+
   it('keeps the current capability and browser state when the capability PATCH fails', async () => {
     useWorkspaceStore.setState({
       currentWorkspace: {

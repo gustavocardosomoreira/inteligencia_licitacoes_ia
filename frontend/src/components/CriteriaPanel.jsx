@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useWorkspaceStore } from '../store/workspaceStore';
 import { Sliders, Save, Plus, X } from 'lucide-react';
 
-export function CriteriaPanel() {
+export function CriteriaPanel({ onOpenReferential } = {}) {
   const currentWorkspace = useWorkspaceStore((state) => state.currentWorkspace);
   const updateCriteria = useWorkspaceStore((state) => state.updateCriteria);
 
@@ -19,13 +19,14 @@ export function CriteriaPanel() {
           : currentWorkspace.criterios_json;
         setObjeto(crit.objeto || '');
         setSinonimos(crit.sinonimos_tecnicos || []);
-      } catch (err) {
+      } catch {
         setObjeto(currentWorkspace.descricao_necessidade || '');
       }
     }
   }, [currentWorkspace]);
 
   const handleSave = () => {
+    if (currentWorkspace?.active_referential_revision) return;
     updateCriteria({
       objeto: objeto,
       sinonimos_tecnicos: sinonimos
@@ -45,6 +46,8 @@ export function CriteriaPanel() {
   };
 
   if (!currentWorkspace) return null;
+  const confirmed = Boolean(currentWorkspace.active_referential_revision);
+  const editing = isEditing && !confirmed;
 
   return (
     <div className="codex-card criteria-panel" style={{ width: '240px', alignSelf: 'stretch', flexShrink: 0, padding: '8px 10px', overflowY: 'auto' }}>
@@ -52,7 +55,11 @@ export function CriteriaPanel() {
         <h3 style={{ fontSize: '12px', fontWeight: '700', fontFamily: 'var(--font-display)', color: 'var(--color-text)', display: 'flex', alignItems: 'center', gap: '4px' }}>
           <Sliders size={13} /> Critérios
         </h3>
-        {!isEditing ? (
+        {confirmed ? (
+          <button type="button" onClick={onOpenReferential} disabled={!onOpenReferential} className="codex-pill-btn codex-pill-btn-secondary" style={{ padding: '2px 6px', fontSize: '10px' }}>
+            Abrir referencial
+          </button>
+        ) : !editing ? (
           <button onClick={() => setIsEditing(true)} className="codex-pill-btn codex-pill-btn-secondary" style={{ padding: '2px 6px', fontSize: '10px' }}>
             Editar
           </button>
@@ -68,7 +75,7 @@ export function CriteriaPanel() {
         <label style={{ fontSize: '10px', fontWeight: '600', textTransform: 'uppercase', fontFamily: 'var(--font-mono)', color: 'var(--color-text-muted)' }}>
           Objeto Principal
         </label>
-        {!isEditing ? (
+        {!editing ? (
           <p style={{ fontSize: '12px', fontWeight: '500', color: 'var(--color-text)', marginTop: '2px', lineHeight: '1.3' }}>
             {objeto || 'Sem objeto definido'}
           </p>
@@ -91,7 +98,7 @@ export function CriteriaPanel() {
           {sinonimos.map((sin, idx) => (
             <span key={idx} className="codex-badge codex-badge-neutral" style={{ fontSize: '10px', padding: '1px 5px' }}>
               {sin}
-              {isEditing && (
+              {editing && (
                 <button
                   type="button"
                   className="criteria-chip-remove"
@@ -105,7 +112,7 @@ export function CriteriaPanel() {
           ))}
         </div>
 
-        {isEditing && (
+        {editing && (
           <div style={{ display: 'flex', gap: '4px', marginTop: '6px' }}>
             <input
               type="text"

@@ -1,5 +1,6 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useWorkspaceStore } from './store/workspaceStore';
+import { useReferentialEditStore } from './store/referentialEditStore';
 import { HomePage } from './pages/HomePage';
 import { WorkspacePage } from './pages/WorkspacePage';
 import { ConfigPage } from './pages/ConfigPage';
@@ -53,6 +54,19 @@ export default function App() {
   const currentWorkspace = useWorkspaceStore((state) => state.currentWorkspace);
   const isLoadingWorkspace = useWorkspaceStore((state) => state.isLoadingWorkspace);
   const workspaceAppearance = useWorkspaceStore((state) => state.workspaceBrowserAppearance);
+  const hasUnconfirmedReferentialEdit = useReferentialEditStore(state => Object.values(state.sessions).some(session =>
+    ['editing', 'conflict', 'saving'].includes(session.status)
+    && (session.status === 'saving' || session.description !== session.base.descricao_necessidade || Boolean(session.items) || session.selectedSources !== undefined),
+  ));
+  useEffect(() => {
+    if (!hasUnconfirmedReferentialEdit) return;
+    const warnBeforeLeaving = event => {
+      event.preventDefault();
+      event.returnValue = '';
+    };
+    window.addEventListener('beforeunload', warnBeforeLeaving);
+    return () => window.removeEventListener('beforeunload', warnBeforeLeaving);
+  }, [hasUnconfirmedReferentialEdit]);
   const isWorkspace = activeTab === 'workspace';
   const workspaceTitle = currentWorkspace?.nome || currentWorkspace?.descricao_necessidade || 'Workspace';
   const [referentialWorkspaceId, setReferentialWorkspaceId] = useState(null);

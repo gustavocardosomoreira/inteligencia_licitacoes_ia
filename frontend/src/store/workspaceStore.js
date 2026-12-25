@@ -529,12 +529,22 @@ export const useWorkspaceStore = create((set, get) => ({
       }
       const updatedWorkspace = await response.json();
       if (!isCurrentRequest()) return updatedWorkspace;
+      const current = get().currentWorkspace;
+      // Capability changes do not edit the referential. A response from a request
+      // started before a confirmation refresh must not restore its old projection.
+      const projectionAdvanced = current.active_referential_revision !== workspace.active_referential_revision;
+      const mergedWorkspace = projectionAdvanced ? {
+        ...updatedWorkspace,
+        active_referential_revision: current.active_referential_revision,
+        descricao_necessidade: current.descricao_necessidade,
+        criterios_json: current.criterios_json,
+      } : updatedWorkspace;
       set({
-        currentWorkspace: updatedWorkspace,
+        currentWorkspace: mergedWorkspace,
         isSwitchingWorkspaceCapability: false,
         workspaceCapabilityError: null,
       });
-      return updatedWorkspace;
+      return mergedWorkspace;
     } catch (error) {
       if (!isCurrentRequest()) return null;
       set({
@@ -764,6 +774,35 @@ export const useWorkspaceStore = create((set, get) => ({
 
 
 
+
+  // Refresh the confirmed projection without resetting the conversation, filters or queue.
+  refreshReferentialWorkspace: async workspaceId => {
+    const initial = get().currentWorkspace;
+    if (initial?.id !== workspaceId) return true; // A later open reads the persisted revision.
+    const loadSequence = workspaceLoadRequestSequence;
+    const isCurrent = () => workspaceLoadRequestSequence === loadSequence && get().currentWorkspace?.id === workspaceId;
+    try {
+      const response = await fetch(`${API_BASE}/workspace/${encodeURIComponent(workspaceId)}`, { cache: 'no-store' });
+      if (!response.ok) return false;
+      const fresh = await response.json();
+      if (!isCurrent()) return true;
+      if (fresh?.id !== workspaceId || typeof fresh.active_referential_revision !== 'string') return false;
+      // A concurrent refresh/capability switch may have already published another revision.
+      if (get().currentWorkspace.active_referential_revision !== initial.active_referential_revision
+          && get().currentWorkspace.active_referential_revision !== fresh.active_referential_revision) return false;
+      set(state => ({ currentWorkspace: {
+        ...state.currentWorkspace,
+        active_referential_revision: fresh.active_referential_revision,
+        descricao_necessidade: fresh.descricao_necessidade,
+        criterios_json: fresh.criterios_json,
+      } }));
+      await get().loadCandidateDecisionStates(workspaceId, { isCurrentRequest: () => isCurrent()
+        && get().currentWorkspace.active_referential_revision === fresh.active_referential_revision });
+      return true;
+    } catch {
+      return !isCurrent();
+    }
+  },
 
   silentReloadCandidates: async (workspaceId) => {
     try {

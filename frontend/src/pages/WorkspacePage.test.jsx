@@ -10,7 +10,6 @@ import { useWorkspaceStore } from '../store/workspaceStore';
 vi.mock('./HomePage', () => ({ HomePage: () => null }));
 vi.mock('./ConfigPage', () => ({ ConfigPage: () => null }));
 vi.mock('../components/LLMStatusBar', () => ({ LLMStatusBar: () => null }));
-vi.mock('../components/CriteriaPanel', () => ({ CriteriaPanel: () => null }));
 vi.mock('../components/BatchControls', () => ({ BatchControls: () => null }));
 vi.mock('../components/CandidateQueue', () => ({
   CandidateQueue: ({ toolbarActions, filtersOpen, onToggleFilters, onVisibleCandidateIdsChange }) => (
@@ -450,6 +449,106 @@ describe('Workspace capability shell', () => {
     expect(document.activeElement).toBe(maestroTrigger);
   });
 
+  it('warns about leaving the page while an unconfirmed edit remains in the open frontend', async () => {
+    const id = 'ws-edit-warning';
+    useWorkspaceStore.setState({ activeTab: 'workspace', isLoadingWorkspace: false,
+      currentWorkspace: { id, nome: 'Pesquisa', active_referential_revision: 'rev-1' },
+    });
+    vi.stubGlobal('fetch', vi.fn(async url => ({ ok: true, json: async () => {
+      if (url.endsWith('/analysis-criteria')) return { version: 0, text: '' };
+      if (url.endsWith('/referential-edit')) return {
+        base_revision: 'rev-1', descricao_necessidade: 'Aquisição de água', criterios: { objeto: 'Aquisição de água' }, legacy_pending: null,
+      };
+      return { workspace_id: id, referential_revision: 'rev-1', objeto: 'Aquisição de água', entry_reference: { itens: [] }, sources: [] };
+    } })));
+    render(<App />);
+    fireEvent.click(screen.getByRole('button', { name: 'Consultar referencial' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Editar referencial' }));
+    fireEvent.change(await screen.findByRole('textbox', { name: 'Objeto / necessidade' }), { target: { value: 'Aquisição de água sem gás' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Fechar referencial' }));
+    const leave = () => window.dispatchEvent(new Event('beforeunload', { cancelable: true }));
+    expect(leave()).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: 'Consultar referencial' }));
+    expect((await screen.findByRole('textbox', { name: 'Objeto / necessidade' })).value).toBe('Aquisição de água sem gás');
+    fireEvent.click(screen.getByRole('button', { name: 'Cancelar edição' }));
+    expect(leave()).toBe(true);
+  });
+
+  it('warns on item-only and source-only changes while the referential dialog is closed', async () => {
+    const id = 'ws-edit-structured-warning';
+    useWorkspaceStore.setState({ activeTab: 'workspace', isLoadingWorkspace: false,
+      currentWorkspace: { id, nome: 'Pesquisa', active_referential_revision: 'rev-1' },
+    });
+    const reference = { itens: [{ item_key: 'a', numero: '1', descricao: 'Água', unidade: 'UN', quantidade: 10,
+      incluir_na_pesquisa: true, source_refs: ['source-a'], base_oficial: null, confirmacao_excepcional: false }],
+      fonte_ids: ['source-a'], source_hashes: { 'source-a': 'hash-a' } };
+    vi.stubGlobal('fetch', vi.fn(async url => ({ ok: true, json: async () => {
+      if (url.endsWith('/analysis-criteria')) return { version: 0, text: '' };
+      if (url.endsWith('/referential-edit/sources')) return { referential_revision: 'rev-1', sources: [{ source_id: 'source-a', name: 'TR.pdf', selected: true }] };
+      if (url.endsWith('/referential-edit')) return {
+        base_revision: 'rev-1', descricao_necessidade: 'Aquisição de água', criterios: { objeto: 'Aquisição de água', entry_reference: reference }, legacy_pending: null,
+      };
+      return { workspace_id: id, referential_revision: 'rev-1', objeto: 'Aquisição de água', entry_reference: reference, sources: [] };
+    } })));
+    render(<App />);
+    const open = () => fireEvent.click(screen.getByRole('button', { name: 'Consultar referencial' }));
+    const close = () => fireEvent.click(screen.getByRole('button', { name: 'Fechar referencial' }));
+    const begin = () => fireEvent.click(screen.getByRole('button', { name: 'Editar referencial' }));
+    const cancel = () => fireEvent.click(screen.getByRole('button', { name: 'Cancelar edição' }));
+    const leave = () => window.dispatchEvent(new Event('beforeunload', { cancelable: true }));
+    open(); begin();
+    fireEvent.change(await screen.findByRole('textbox', { name: 'Descrição do item 1' }), { target: { value: 'Água sem gás' } });
+    close();
+    expect(leave()).toBe(false);
+    open(); cancel();
+    expect(leave()).toBe(true);
+    begin();
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'TR.pdf' }));
+    close();
+    expect(leave()).toBe(false);
+    open(); cancel();
+    expect(leave()).toBe(true);
+  });
+
+  it('refreshes the confirmed referential without reloading the Workspace or its conversation', async () => {
+    const id = 'ws-edit-refresh';
+    let revision = 'rev-1';
+    let description = 'Aquisição de água';
+    useWorkspaceStore.setState({ activeTab: 'workspace', isLoadingWorkspace: false,
+      currentWorkspace: { id, nome: 'Pesquisa', active_referential_revision: revision, descricao_necessidade: description },
+      browserView: 'atas', browserQuery: 'água', browserOffset: 50, activeThreadId: 'default',
+    });
+    const fetch = vi.fn(async (url, options = {}) => {
+      const response = body => ({ ok: true, status: 200, json: async () => body });
+      if (url.endsWith('/analysis-criteria')) return response({ version: 0, text: '' });
+      if (url.endsWith('/referential-edit')) return response({ base_revision: revision, descricao_necessidade: description,
+        criterios: { objeto: description }, legacy_pending: null });
+      if (url.endsWith('/referential-revisions/confirm') && options.method === 'POST') {
+        const command = JSON.parse(options.body);
+        description = command.descricao_necessidade;
+        revision = 'rev-2';
+        return response({ revision_id: revision, changed: true });
+      }
+      if (url.endsWith(`/workspace/${id}`)) return response({ id, active_referential_revision: revision,
+        descricao_necessidade: description, criterios_json: JSON.stringify({ objeto: description }) });
+      if (url.endsWith('/candidate-decisions')) return response([]);
+      return response({ workspace_id: id, referential_revision: revision, objeto: description, entry_reference: { itens: [] }, sources: [] });
+    });
+    vi.stubGlobal('fetch', fetch);
+    render(<App />);
+    fireEvent.click(screen.getByRole('button', { name: 'Consultar referencial' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Editar referencial' }));
+    fireEvent.change(await screen.findByRole('textbox', { name: 'Objeto / necessidade' }), { target: { value: 'Aquisição de água sem gás' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Confirmar revisão' }));
+    await waitFor(() => expect(screen.queryByRole('textbox', { name: 'Objeto / necessidade' })).toBeNull());
+    expect(await screen.findByText('Aquisição de água sem gás')).toBeDefined();
+    expect(useWorkspaceStore.getState()).toMatchObject({
+      currentWorkspace: { id, active_referential_revision: 'rev-2' },
+      browserView: 'atas', browserQuery: 'água', browserOffset: 50, activeThreadId: 'default',
+    });
+    expect(fetch.mock.calls.filter(([url]) => url.endsWith('/referential-revisions/confirm'))).toHaveLength(1);
+  });
+
   it('closes the referential when switching Workspace and ignores its pending read', async () => {
     useWorkspaceStore.setState({ activeTab: 'workspace', isLoadingWorkspace: false });
     let resolveOld;
@@ -621,5 +720,26 @@ describe('Workspace capability shell', () => {
     expect(startDeepAnalysis).toHaveBeenCalledWith(null, 'Compare as garantias contratuais.');
     expect(screen.queryByTestId('benchmark-reader')).toBeNull();
     useWorkspaceStore.setState({ startDeepAnalysis: originalStartDeepAnalysis });
+  });
+
+  it('opens the shared referential from the legacy filters instead of editing confirmed criteria directly', async () => {
+    const id = 'confirmed-legacy-filter';
+    useWorkspaceStore.setState({ activeTab: 'workspace', isLoadingWorkspace: false,
+      currentWorkspace: { id, nome: 'Pesquisa', active_referential_revision: 'rev-1', descricao_necessidade: 'Objeto confirmado',
+        criterios_json: JSON.stringify({ objeto: 'Objeto confirmado' }) },
+    });
+    const fetch = vi.fn(async url => ({ ok: true, status: 200, json: async () => {
+      if (url.endsWith('/analysis-criteria')) return { version: 0, text: '' };
+      if (url.endsWith('/referential-edit')) return { base_revision: 'rev-1', descricao_necessidade: 'Objeto confirmado', criterios: { objeto: 'Objeto confirmado' }, legacy_pending: null };
+      return { workspace_id: id, referential_revision: 'rev-1', objeto: 'Objeto confirmado', entry_reference: { itens: [] }, sources: [] };
+    } }));
+    vi.stubGlobal('fetch', fetch);
+    render(<App />);
+    fireEvent.click(screen.getByRole('button', { name: 'Abrir filtros' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Abrir referencial' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Editar referencial' }));
+    expect((await screen.findByRole('textbox', { name: 'Objeto / necessidade' })).value).toBe('Objeto confirmado');
+    expect(fetch.mock.calls.some(([url, options]) => url.endsWith('/criteria') && options?.method === 'PATCH')).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: 'Cancelar edição' }));
   });
 });
