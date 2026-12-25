@@ -401,14 +401,12 @@ class WorkspaceLifecycleCases(_ScopedCases):
         expected_base_revision: str,
         descricao_necessidade: str,
         criterios: dict[str, Any],
-        expected_legacy_fingerprint: str | None = None,
     ) -> Optional[dict[str, Any]]:
         self._authorize(context, action="workspace.referential.confirm", workspace_id=workspace_id)
         return self._referential_confirmation.confirm(
             db, workspace_id, command_id=command_id,
             expected_base_revision=expected_base_revision,
             descricao_necessidade=descricao_necessidade, criterios=criterios,
-            expected_legacy_fingerprint=expected_legacy_fingerprint,
             actor=context.audit_actor(),
         )
 

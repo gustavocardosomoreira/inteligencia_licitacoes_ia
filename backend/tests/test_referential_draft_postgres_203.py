@@ -27,7 +27,7 @@ from tests.test_referential_drafts_203 import _make_app, _seed_confirmed_workspa
 
 URL_ENV = "REFERENTIAL_DRAFT_POSTGRES_TEST_URL"
 DRAFT_HEAD = "f188a3b7c8d9"
-CONFIRMATION_HEAD = "f190b5c9d0e1"
+CONFIRMATION_HEAD = "f191c6d0e1f2"
 
 
 @pytest.fixture(scope="module")
@@ -71,6 +71,7 @@ def pg_sessions():
             patch.setattr(settings, "DATABASE_URL", raw_url)
             command.upgrade(config, "f187f2a6b7c8")
             command.upgrade(config, DRAFT_HEAD)
+            command.upgrade(config, "f190b5c9d0e1")
             command.upgrade(config, CONFIRMATION_HEAD)
         with engine.connect() as connection:
             assert connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == CONFIRMATION_HEAD

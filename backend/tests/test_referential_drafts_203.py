@@ -82,7 +82,7 @@ def test_edit_context_is_read_only_and_old_draft_routes_are_absent(tmp_path):
         with TestClient(_make_app(sessions)) as client:
             before = client.get(root + "/referential-revisions").json()
             expected = {"base_revision": "rev-1", "descricao_necessidade": original,
-                        "criterios": criteria, "legacy_pending": None}
+                        "criterios": criteria, "projection_conflict": False}
             assert client.get(root + "/referential-edit").json() == expected
             for method, suffix in [("GET", ""), ("PUT", ""), ("POST", "/discard"), ("POST", "/confirm")]:
                 assert client.request(method, root + "/referential-draft" + suffix).status_code == 404

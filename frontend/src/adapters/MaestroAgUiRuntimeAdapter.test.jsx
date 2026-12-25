@@ -350,7 +350,7 @@ describe('Maestro native AG-UI bridge', () => {
       currentWorkspace: { id: 'ws', active_referential_revision: 'rev-1' } });
     vi.stubGlobal('fetch', async (url, options) => {
       if (String(url).endsWith('/referential-edit')) return json({ base_revision: 'rev-1', descricao_necessidade: 'Objeto original',
-        criterios: { objeto: 'Objeto original', ...(structured ? { entry_reference: reference } : {}) }, legacy_pending: null });
+        criterios: { objeto: 'Objeto original', ...(structured ? { entry_reference: reference } : {}) }, projection_conflict: false });
       if (String(url).endsWith('/referential-edit/sources')) return json({ referential_revision: 'rev-1', sources: [
         { source_id: 'source-a', name: 'TR.pdf', selected: true }, { source_id: 'source-b', name: 'ETP.pdf', selected: false },
       ] });

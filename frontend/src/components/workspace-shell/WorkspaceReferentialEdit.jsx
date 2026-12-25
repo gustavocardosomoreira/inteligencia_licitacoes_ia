@@ -33,7 +33,7 @@ export function WorkspaceReferentialEdit({ workspaceId, session, onConfirmed }) 
   return <Stack component="form" spacing={2} onSubmit={event => { event.preventDefault(); void confirm(workspaceId, onConfirmed); }}>
     <p>Base de edição: {session.base.base_revision}</p>
     <small>As alterações ficam apenas nesta sessão. Fechar ou recarregar a página descarta as edições não confirmadas.</small>
-    {session.base.legacy_pending && <p role="alert">Há uma edição legada pendente. A confirmação está bloqueada até sua resolução explícita.</p>}
+    {session.base.projection_conflict && <p role="alert">O referencial confirmado e a projeção do Workspace estão divergentes. A confirmação está bloqueada. Solicite a verificação da integridade dos dados.</p>}
     <DiffToggle count={conflict ? 0 : count} shown={comparing} onToggle={() => setShowDiffs(value => !value)} />
     {comparing ? <section aria-label="Objeto / necessidade — alterações">
       <h3>Objeto / necessidade</h3><InlineDiff before={session.base.descricao_necessidade} after={session.description.trim()} words />
@@ -63,7 +63,7 @@ export function WorkspaceReferentialEdit({ workspaceId, session, onConfirmed }) 
     </section>}
     <Stack direction="row" spacing={1} justifyContent="flex-end">
       <Button disabled={saving} onClick={() => cancel(workspaceId)}>Cancelar edição</Button>
-      <Button type="submit" variant="contained" disabled={saving || conflict || session.sourceCatalog?.status === 'loading' || !session.description.trim() || Boolean(session.base.legacy_pending)}>
+      <Button type="submit" variant="contained" disabled={saving || conflict || session.sourceCatalog?.status === 'loading' || !session.description.trim() || Boolean(session.base.projection_conflict)}>
         {saving ? 'Confirmando…' : 'Confirmar revisão'}
       </Button>
     </Stack>

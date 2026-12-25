@@ -23,12 +23,8 @@ def _snapshot(row) -> dict[str, Any]:
     return {"descricao_necessidade": row.descricao_necessidade, "criterios": json.loads(row.criterios_json)}
 
 
-def _legacy_pending(workspace, base) -> dict[str, Any] | None:
-    current = _snapshot(workspace)
-    fingerprint = _fingerprint(current)
-    if fingerprint == _fingerprint(_snapshot(base)):
-        return None
-    return {**current, "fingerprint": fingerprint}
+def _projection_conflicts(workspace, base) -> bool:
+    return _fingerprint(_snapshot(workspace)) != _fingerprint(_snapshot(base))
 
 
 class ReferentialConfirmationService:
@@ -43,7 +39,7 @@ class ReferentialConfirmationService:
         base = self._referentials.get_revision(db, workspace_id, active) if active else None
         if base is None:
             raise ReferentialDraftConflict("base_revision_changed")
-        return {"base_revision": active, **_snapshot(base), "legacy_pending": _legacy_pending(workspace, base)}
+        return {"base_revision": active, **_snapshot(base), "projection_conflict": _projection_conflicts(workspace, base)}
 
     def confirm(
         self,
@@ -54,7 +50,6 @@ class ReferentialConfirmationService:
         expected_base_revision: str,
         descricao_necessidade: str,
         criterios: dict[str, Any],
-        expected_legacy_fingerprint: str | None = None,
         actor: str,
     ) -> dict[str, Any] | None:
         """Commit only the explicit proposal and its immutable command receipt."""
@@ -63,7 +58,6 @@ class ReferentialConfirmationService:
                 "base_revision": expected_base_revision,
                 "descricao_necessidade": descricao_necessidade,
                 "criterios": criterios,
-                "expected_legacy_fingerprint": expected_legacy_fingerprint,
             })
             description = descricao_necessidade.strip()
             if not description:
@@ -85,8 +79,7 @@ class ReferentialConfirmationService:
             base = self._referentials.get_revision(db, workspace_id, expected_base_revision)
             if base is None:
                 raise ReferentialDraftConflict("base_revision_changed")
-            pending = _legacy_pending(workspace, base)
-            if (pending["fingerprint"] if pending else None) != expected_legacy_fingerprint:
+            if _projection_conflicts(workspace, base):
                 raise ReferentialDraftConflict("workspace_snapshot_changed")
             base_criteria = json.loads(base.criterios_json)
             if not isinstance(base_criteria, dict) or not isinstance(proposal, dict):
@@ -144,11 +137,6 @@ class ReferentialConfirmationService:
                 revision = self._referentials.confirm_successor(
                     db, workspace_id, actor=actor, commit=False,
                 )
-            elif pending is not None:
-                # An explicit, token-bound confirmation of the unchanged base
-                # resolves legacy drift without creating a fictitious revision.
-                workspace.descricao_necessidade = base.descricao_necessidade
-                workspace.criterios_json = base.criterios_json
             result = {"revision_id": revision.revision_id, "changed": changed}
             db.add(ReferentialConfirmationReceipt(
                 workspace_id=workspace_id, command_id=command_id,

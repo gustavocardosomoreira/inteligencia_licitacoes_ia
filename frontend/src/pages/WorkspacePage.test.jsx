@@ -462,7 +462,7 @@ describe('Workspace capability shell', () => {
       const response = body => ({ ok: true, status: 200, json: async () => body });
       if (url.endsWith('/analysis-criteria')) return response({ version: 0, text: '' });
       if (url.endsWith('/referential-edit')) return response({ base_revision: revision, descricao_necessidade: description,
-        criterios: { objeto: description, sinonimos_tecnicos: ['água mineral'] }, legacy_pending: null });
+        criterios: { objeto: description, sinonimos_tecnicos: ['água mineral'] }, projection_conflict: false });
       if (url.endsWith('/referential-revisions/confirm') && options.method === 'POST') {
         commands.push(JSON.parse(options.body));
         description = commands.at(-1).descricao_necessidade;
@@ -505,7 +505,7 @@ describe('Workspace capability shell', () => {
     const fetch = vi.fn(async url => ({ ok: true, json: async () => {
       if (url.endsWith('/analysis-criteria')) return { version: 0, text: '' };
       if (url.endsWith('/referential-edit')) return { base_revision: 'rev-2', descricao_necessidade: 'Objeto vigente',
-        criterios: { objeto: 'Objeto vigente' }, legacy_pending: null };
+        criterios: { objeto: 'Objeto vigente' }, projection_conflict: false };
       return { workspace_id: id, referential_revision: 'rev-2', objeto: 'Objeto vigente', entry_reference: { itens: [] }, sources: [] };
     } }));
     vi.stubGlobal('fetch', fetch);
@@ -549,7 +549,7 @@ describe('Workspace capability shell', () => {
     const fetch = vi.fn(async (url, options = {}) => {
       const response = body => ({ ok: true, status: 200, json: async () => body });
       if (url.endsWith('/analysis-criteria')) return response({ version: 0, text: '' });
-      if (url.endsWith('/referential-edit')) return response({ base_revision: revision, descricao_necessidade: 'Água e copos', criterios: criteria, legacy_pending: null });
+      if (url.endsWith('/referential-edit')) return response({ base_revision: revision, descricao_necessidade: 'Água e copos', criterios: criteria, projection_conflict: false });
       if (url.endsWith('/referential-edit/sources')) return response({ referential_revision: revision, sources: [
         { source_id: 'source-a', name: 'TR.pdf', selected: true }, { source_id: 'source-b', name: 'ETP.pdf', selected: false },
       ] });
@@ -652,7 +652,7 @@ describe('Workspace capability shell', () => {
     vi.stubGlobal('fetch', vi.fn(async url => ({ ok: true, json: async () => {
       if (url.endsWith('/analysis-criteria')) return { version: 0, text: '' };
       if (url.endsWith('/referential-edit')) return {
-        base_revision: 'rev-1', descricao_necessidade: 'Aquisição de água', criterios: { objeto: 'Aquisição de água' }, legacy_pending: null,
+        base_revision: 'rev-1', descricao_necessidade: 'Aquisição de água', criterios: { objeto: 'Aquisição de água' }, projection_conflict: false,
       };
       return { workspace_id: id, referential_revision: 'rev-1', objeto: 'Aquisição de água', entry_reference: { itens: [] }, sources: [] };
     } })));
@@ -681,7 +681,7 @@ describe('Workspace capability shell', () => {
       if (url.endsWith('/analysis-criteria')) return { version: 0, text: '' };
       if (url.endsWith('/referential-edit/sources')) return { referential_revision: 'rev-1', sources: [{ source_id: 'source-a', name: 'TR.pdf', selected: true }] };
       if (url.endsWith('/referential-edit')) return {
-        base_revision: 'rev-1', descricao_necessidade: 'Aquisição de água', criterios: { objeto: 'Aquisição de água', entry_reference: reference }, legacy_pending: null,
+        base_revision: 'rev-1', descricao_necessidade: 'Aquisição de água', criterios: { objeto: 'Aquisição de água', entry_reference: reference }, projection_conflict: false,
       };
       return { workspace_id: id, referential_revision: 'rev-1', objeto: 'Aquisição de água', entry_reference: reference, sources: [] };
     } })));
@@ -717,7 +717,7 @@ describe('Workspace capability shell', () => {
       const response = body => ({ ok: true, status: 200, json: async () => body });
       if (url.endsWith('/analysis-criteria')) return response({ version: 0, text: '' });
       if (url.endsWith('/referential-edit')) return response({ base_revision: revision, descricao_necessidade: description,
-        criterios: { objeto: description }, legacy_pending: null });
+        criterios: { objeto: description }, projection_conflict: false });
       if (url.endsWith('/referential-revisions/confirm') && options.method === 'POST') {
         const command = JSON.parse(options.body);
         description = command.descricao_necessidade;
@@ -925,7 +925,7 @@ describe('Workspace capability shell', () => {
     });
     const fetch = vi.fn(async url => ({ ok: true, status: 200, json: async () => {
       if (url.endsWith('/analysis-criteria')) return { version: 0, text: '' };
-      if (url.endsWith('/referential-edit')) return { base_revision: 'rev-1', descricao_necessidade: 'Objeto confirmado', criterios: { objeto: 'Objeto confirmado' }, legacy_pending: null };
+      if (url.endsWith('/referential-edit')) return { base_revision: 'rev-1', descricao_necessidade: 'Objeto confirmado', criterios: { objeto: 'Objeto confirmado' }, projection_conflict: false };
       return { workspace_id: id, referential_revision: 'rev-1', objeto: 'Objeto confirmado', entry_reference: { itens: [] }, sources: [] };
     } }));
     vi.stubGlobal('fetch', fetch);

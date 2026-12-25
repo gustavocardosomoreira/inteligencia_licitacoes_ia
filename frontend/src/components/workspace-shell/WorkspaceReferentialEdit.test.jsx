@@ -7,7 +7,7 @@ import { WorkspaceReferentialDialog } from './WorkspaceReferentialDialog';
 const workspace = { id: 'edit-object', nome: 'Pesquisa', active_referential_revision: 'rev-1' };
 const base = {
   base_revision: 'rev-1', descricao_necessidade: 'Aquisição de água',
-  criterios: { objeto: 'Aquisição de água', sinonimos_tecnicos: ['água mineral'] }, legacy_pending: null,
+  criterios: { objeto: 'Aquisição de água', sinonimos_tecnicos: ['água mineral'] }, projection_conflict: false,
 };
 const response = (body, status = 200) => ({ ok: status < 400, status, json: async () => body });
 function backend(context = base, confirm = () => response({ revision_id: 'rev-2', changed: true }), sources = () => response({}, 404)) {
@@ -410,10 +410,10 @@ it('keeps unrelated item edits when resolving an overlapping source section expl
   await waitFor(() => expect(screen.queryByRole('textbox', { name: 'Objeto / necessidade' })).toBeNull());
 });
 
-it('does not overwrite a pending legacy projection through the normal editor', async () => {
-  const { requests } = backend({ ...base, legacy_pending: { descricao_necessidade: 'Objeto pendente', criterios: { objeto: 'Objeto pendente' }, fingerprint: 'a'.repeat(64) } });
+it('blocks confirmation of an inconsistent projection without exposing a recovery flow', async () => {
+  const { requests } = backend({ ...base, projection_conflict: true });
   openEditor({ ...workspace, id: 'edit-pending-maintenance' });
-  expect(await screen.findByText(/Há uma edição legada pendente/)).toBeDefined();
+  expect(await screen.findByText(/O referencial confirmado e a projeção do Workspace estão divergentes/)).toBeDefined();
   await edit('Outra proposta');
   expect(screen.getByRole('button', { name: 'Confirmar revisão' }).disabled).toBe(true);
   confirm();

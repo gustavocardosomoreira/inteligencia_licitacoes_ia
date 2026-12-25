@@ -173,11 +173,12 @@ class UpdateCriteriaRequest(BaseModel):
 
 
 class ReferentialConfirmationRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     base_revision: str = Field(min_length=1)
     command_id: str = Field(min_length=1, max_length=128, pattern=r"^\S+$")
     descricao_necessidade: str
     criterios: Dict[str, Any]
-    expected_legacy_fingerprint: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
 
 
 class SaveAnalysisCriteriaRequest(BaseModel):
@@ -1678,7 +1679,6 @@ def confirm_referential_proposal(
             db, context, workspace_id, command_id=req.command_id,
             expected_base_revision=req.base_revision,
             descricao_necessidade=req.descricao_necessidade, criterios=req.criterios,
-            expected_legacy_fingerprint=req.expected_legacy_fingerprint,
         )
     except (AuthorizationDenied, ValueError) as exc:
         _raise_case_error(exc)

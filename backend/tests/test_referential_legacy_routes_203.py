@@ -59,7 +59,7 @@ def test_legacy_criteria_update_cannot_bypass_formal_draft(client):
     assert response.status_code == 409, response.text
     assert response.json() == {"detail": {"code": "formal_draft_required"}}
     assert _read(client, ROOT, "/referential-revisions") == history
-    assert _read(client, ROOT, "/referential-edit")["legacy_pending"] is None
+    assert _read(client, ROOT, "/referential-edit")["projection_conflict"] is False
 
     # The legitimate proposal remains confirmable: the rejected PATCH did not
     # mutate the Workspace projection behind its immutable revision.
@@ -127,7 +127,7 @@ def test_analysis_criteria_remain_independent_of_formal_draft(client):
     assert saved.json()["text"] == "Conferir equivalência técnica."
     assert _read(client, ROOT, "/analysis-criteria") == saved.json()
     assert _read(client, ROOT, "/referential-revisions") == history
-    assert _read(client, ROOT, "/referential-edit")["legacy_pending"] is None
+    assert _read(client, ROOT, "/referential-edit")["projection_conflict"] is False
 
 
 def test_legacy_patch_rejects_confirmed_revision_with_missing_active_pointer(client):
@@ -138,50 +138,42 @@ def test_legacy_patch_rejects_confirmed_revision_with_missing_active_pointer(cli
     assert _read(client, DRIFT, "/referential-revisions") == history
 
 
-def test_legacy_pending_is_read_only_until_explicit_confirmation(client):
-    base = _read(client, DRIFT, "/referential-edit")
-    assert base["criterios"] == {"objeto": ORIGINAL}
-    pending = base["legacy_pending"]
-    assert pending["criterios"] == {"objeto": "Edição legada pendente"}
+def test_projection_conflict_cannot_be_resolved_by_confirmation(client):
     history = _read(client, DRIFT, "/referential-revisions")
-    command = {**_proposal(), "command_id": "resolve-legacy"}
-    rejected = client.post(DRIFT + "/referential-revisions/confirm", json=command)
-    assert rejected.status_code == 409, rejected.text
-    assert rejected.json() == {"detail": {"code": "workspace_snapshot_changed"}}
-    assert _read(client, DRIFT, "/referential-edit") == base
-    assert _read(client, DRIFT, "/referential-revisions") == history
-    command["expected_legacy_fingerprint"] = pending["fingerprint"]
-    command.update(descricao_necessidade="Edição legada pendente",
-                   criterios=pending["criterios"])
-    confirmed = client.post(DRIFT + "/referential-revisions/confirm", json=command)
-    assert confirmed.status_code == 200, confirmed.text
-    assert confirmed.json() == {"revision_id": "rev-2", "changed": True}
-    assert _read(client, DRIFT, "/referential-revisions")[:1] == history
-    current = _read(client, DRIFT, "/referential-edit")
-    assert current["criterios"] == pending["criterios"]
-    assert current["legacy_pending"] is None
+    path = DRIFT + "/referential-revisions/confirm"
+    # The formerly valid recovery command is no longer part of this API.
+    recovery = {"base_revision": "rev-1", "command_id": "obsolete-recovery",
+                "descricao_necessidade": "Edição legada pendente",
+                "criterios": {"objeto": "Edição legada pendente"},
+                "expected_legacy_fingerprint": "60d907df4b6d3340fe5ba3739bc7e1ec4d74c336af450ae45e49d7dfe1fc9ba2"}
+    obsolete = client.post(path, json=recovery)
+    assert obsolete.status_code == 422, obsolete.text
+    base = _read(client, DRIFT, "/referential-edit")
+    assert base == {"base_revision": "rev-1", "descricao_necessidade": ORIGINAL,
+                    "criterios": {"objeto": ORIGINAL}, "projection_conflict": True}
+    for proposal in ({**_proposal(), "command_id": "changed"},
+                     {"base_revision": "rev-1", "command_id": "noop",
+                      "descricao_necessidade": ORIGINAL, "criterios": {"objeto": ORIGINAL}}):
+        rejected = client.post(path, json=proposal)
+        assert rejected.status_code == 409, rejected.text
+        assert rejected.json() == {"detail": {"code": "workspace_snapshot_changed"}}
+        assert _read(client, DRIFT, "/referential-edit") == base
+        assert _read(client, DRIFT, "/referential-revisions") == history
 
 
-def test_legacy_noop_requires_current_fingerprint_to_resolve_pending_projection(client, tmp_path):
-    base = _read(client, DRIFT, "/referential-edit")
-    history = _read(client, DRIFT, "/referential-revisions")
-    command = {"base_revision": "rev-1", "command_id": "resolve-noop",
-               "descricao_necessidade": ORIGINAL, "criterios": base["criterios"],
-               "expected_legacy_fingerprint": base["legacy_pending"]["fingerprint"]}
+def test_projection_change_after_edit_context_is_not_overwritten(client, tmp_path):
+    base = _read(client, ROOT, "/referential-edit")
+    history = _read(client, ROOT, "/referential-revisions")
+    assert base["projection_conflict"] is False
     engine = create_engine(f"sqlite:///{tmp_path / 'legacy.db'}")
     try:
         with sessionmaker(bind=engine)() as db:
-            db.get(Workspace, "ws-drift").criterios_json = json.dumps({"objeto": "Edição legada mais recente"})
+            db.get(Workspace, "ws-legacy").criterios_json = json.dumps({"objeto": "Alteração concorrente"})
             db.commit()
     finally:
         engine.dispose()
-    path = DRIFT + "/referential-revisions/confirm"
-    assert client.post(path, json=command).json() == {"detail": {"code": "workspace_snapshot_changed"}}
-    current = _read(client, DRIFT, "/referential-edit")
-    assert current["legacy_pending"]["criterios"] == {"objeto": "Edição legada mais recente"}
-    command["expected_legacy_fingerprint"] = current["legacy_pending"]["fingerprint"]
-    response = client.post(path, json=command)
-    assert response.status_code == 200, response.text
-    assert response.json() == {"revision_id": "rev-1", "changed": False}
-    assert _read(client, DRIFT, "/referential-edit")["legacy_pending"] is None
-    assert _read(client, DRIFT, "/referential-revisions") == history
+    rejected = client.post(ROOT + "/referential-revisions/confirm", json={**_proposal(), "command_id": "late-drift"})
+    assert rejected.status_code == 409, rejected.text
+    assert rejected.json() == {"detail": {"code": "workspace_snapshot_changed"}}
+    assert _read(client, ROOT, "/referential-edit")["projection_conflict"] is True
+    assert _read(client, ROOT, "/referential-revisions") == history

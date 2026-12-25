@@ -64,7 +64,7 @@ export const useReferentialEditStore = create((set, get) => {
       // that edit is still loading. Do not reserve or persist a backend draft.
       if (current(id) || !isCurrent()) return false;
       const base = await readContext(id);
-      if (current(id) || !isCurrent() || base.legacy_pending || base.base_revision !== proposal.base_revision) return false;
+      if (current(id) || !isCurrent() || base.projection_conflict || base.base_revision !== proposal.base_revision) return false;
       if (proposal.descricao_necessidade === undefined && proposal.itens === undefined && proposal.selected_source_ids === undefined) return false;
       const description = proposal.descricao_necessidade?.trim() ?? base.descricao_necessidade;
       if (!description) return false;
@@ -152,7 +152,7 @@ export const useReferentialEditStore = create((set, get) => {
     },
     confirm: async (id, refresh) => {
       const session = current(id);
-      if (session?.status !== 'editing' || !session.description.trim() || session.base.legacy_pending || session.sourceCatalog?.status === 'loading') return;
+      if (session?.status !== 'editing' || !session.description.trim() || session.base.projection_conflict || session.sourceCatalog?.status === 'loading') return;
       const description = session.description.trim();
       const criteria = { ...session.base.criterios };
       if ('objeto' in criteria && description !== session.base.descricao_necessidade) criteria.objeto = description;
