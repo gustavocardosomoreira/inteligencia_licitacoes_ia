@@ -117,6 +117,7 @@ class EntryReferenceService:
 
     def revision_sources(
         self, db: Session, workspace_id: str, revision_id: str | None = None,
+        *, include_unselected: bool = False,
     ) -> tuple[str | None, list[dict[str, Any]]]:
         """Consultable sources only; item imports remain in the audit manifest."""
         workspace = db.query(Workspace).filter_by(id=workspace_id).first()
@@ -148,6 +149,8 @@ class EntryReferenceService:
             if len(ids) != len(set(ids)):
                 raise ValueError()
             if hashes is None:
+                if "selected_source_ids" in reference:
+                    raise ValueError()
                 if revision_id != receipt.referential_revision:
                     raise ReferentialSourceError("source_revision_unavailable", "Esta revisão não possui vínculo verificável às fontes de entrada.")
                 return revision_id, [entry for entry in manifest if entry.get("role") != "items"]
@@ -157,12 +160,45 @@ class EntryReferenceService:
             if any(source_id not in by_id or by_id[source_id].get("sha256") != digest
                    for source_id, digest in hashes.items()):
                 raise ValueError()
-            return revision_id, [by_id[source_id] for source_id in hashes
-                                 if by_id[source_id].get("role") != "items"]
+            available = [by_id[source_id] for source_id in hashes
+                         if by_id[source_id].get("role") != "items"]
+            if "selected_source_ids" not in reference:
+                return revision_id, available
+            selection = self._validate_selection(reference["selected_source_ids"], available)
+            return revision_id, available if include_unselected else [
+                entry for entry in available if entry["source_id"] in selection
+            ]
         except ReferentialSourceError:
             raise
         except (AttributeError, KeyError, TypeError, ValueError) as exc:
             raise ReferentialSourceError("source_manifest_invalid", "Vínculo das fontes persistidas inválido.") from exc
+
+
+    @staticmethod
+    def _validate_selection(selected: Any, available: list[dict[str, Any]]) -> list[str]:
+        if not isinstance(selected, list) or not all(isinstance(value, str) for value in selected):
+            raise ValueError("A seleção de fontes deve conter identificadores de fontes")
+        allowed = {entry["source_id"] for entry in available}
+        if len(set(selected)) != len(selected) or not set(selected) <= allowed:
+            raise ValueError("A seleção contém fontes duplicadas ou não autorizadas")
+        return [entry["source_id"] for entry in available if entry["source_id"] in selected]
+
+    def source_catalog(self, db: Session, workspace_id: str) -> dict[str, Any]:
+        revision, available = self.revision_sources(db, workspace_id, include_unselected=True)
+        _, current = self.revision_sources(db, workspace_id, revision)
+        selected = {entry["source_id"] for entry in current}
+        return {"referential_revision": revision, "sources": [
+            {**{key: entry.get(key) for key in (
+                "source_id", "name", "type", "sha256", "size_bytes", "coverage", "warning",
+            )}, "selected": entry["source_id"] in selected}
+            for entry in available
+        ]}
+
+    def validate_source_selection(
+        self, db: Session, workspace_id: str, revision_id: str, selected: Any,
+    ) -> list[str]:
+        _, available = self.revision_sources(db, workspace_id, revision_id, include_unselected=True)
+        return self._validate_selection(selected, available)
 
 
 class ReferentialSourceCases:

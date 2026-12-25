@@ -93,12 +93,6 @@ class Workspace(Base):
         cascade="all, delete-orphan",
         order_by="ResearchReferentialRevision.sequence",
     )
-    referential_draft = relationship(
-        "ResearchReferentialDraft",
-        back_populates="workspace",
-        cascade="all, delete-orphan",
-        uselist=False,
-    )
     referential_confirmation_receipts = relationship(
         "ReferentialConfirmationReceipt", back_populates="workspace",
         cascade="all, delete-orphan",
@@ -196,26 +190,6 @@ class ResearchReferentialRevision(Base):
     workspace = relationship("Workspace", back_populates="referential_revisions")
 
 
-class ResearchReferentialDraft(Base):
-    """Mutable proposal owned by a Workspace, separate from confirmed revisions."""
-
-    __tablename__ = "research_referential_drafts"
-
-    workspace_id = Column(
-        String, ForeignKey("workspaces.id", ondelete="CASCADE"), primary_key=True
-    )
-    draft_id = Column(String, nullable=False, unique=True, default=lambda: str(uuid.uuid4()))
-    base_revision_id = Column(String, nullable=False)
-    version = Column(Integer, nullable=False, default=1)
-    descricao_necessidade = Column(Text, nullable=False)
-    criterios_json = Column(Text, nullable=False)
-    updated_by = Column(String, nullable=False)
-    created_at = Column(DateTime(timezone=True), nullable=False, default=_utcnow)
-    updated_at = Column(DateTime(timezone=True), nullable=False, default=_utcnow, onupdate=_utcnow)
-
-    workspace = relationship("Workspace", back_populates="referential_draft")
-
-
 class ReferentialConfirmationReceipt(Base):
     """Immutable result of a Workspace-scoped explicit confirmation command."""
 
@@ -225,9 +199,8 @@ class ReferentialConfirmationReceipt(Base):
         String, ForeignKey("workspaces.id", ondelete="CASCADE"), primary_key=True
     )
     command_id = Column(String(128), primary_key=True)
-    draft_id = Column(String, nullable=False)
     base_revision_id = Column(String, nullable=False)
-    draft_version = Column(Integer, nullable=False)
+    request_fingerprint = Column(String(64), nullable=True)  # null only for pre-simplification receipts
     revision_id = Column(String, nullable=False)
     changed = Column(Boolean, nullable=False)
     confirmed_by = Column(String, nullable=False)

@@ -10,6 +10,7 @@ from sqlalchemy.pool import StaticPool
 from app.db.models import Base
 from app.db.workspace_models import Workspace, WorkspaceCandidate
 from app.services.candidate_decision_service import CandidateDecisionService
+from app.services.issued_report_service import IssuedReportService
 from app.services.price_evidence_service import PriceEvidenceService
 from app.workspace_core.referential import ReferentialRevisionService
 
@@ -325,3 +326,73 @@ def test_estimated_fallback_and_basis_statistics_stay_inside_target_population(r
         assert after["primary_values"] == [float(homologated), float(estimated)]
         assert after["primary_values_by_basis"] == {"homologated": [float(homologated)], "estimated": [float(estimated)]}
         assert after["collection"]["direct_observations"] == 2
+
+
+
+def test_formal_removal_preserves_price_evidence_and_issued_report_history(
+    reference_case, target_client, qualitative_assessment, monkeypatch, tmp_path,
+):
+    from app.api.workspace_endpoints import router as workspace_router
+
+    db, workspace, candidate, _, service = reference_case
+    client = target_client
+    client.app.include_router(workspace_router)
+    root = f"/api/workspace/{workspace.id}"
+    observation = observe(service, db, workspace, candidate)
+    assessment = qualitative_assessment(
+        service, db, workspace.id, observation.id, "rev-1", "rev-1:item:1",
+    )
+    params = {"referential_revision": "rev-1", "reference_target_key": "rev-1:item:1"}
+    report_path = root + "/price-evidence/report"
+    issued_path = root + "/relatorio/pdfs-emitidos"
+    observation_path = root + f"/price-observations/{observation.id}"
+    monkeypatch.setattr(
+        "app.services.issued_report_service.default_issued_report_storage_dir",
+        lambda workspace_id: tmp_path / workspace_id,
+    )
+    pdf_bytes = b"%PDF-1.7\nOriginal issued report fixture"
+    issued = IssuedReportService().record_pdf(
+        db, workspace.id, pdf_bytes, filename="pesquisa.pdf", media_type="application/pdf",
+        query=params, context=params,
+    )
+
+    def read(path, **kwargs):
+        response = client.get(path, **kwargs)
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    history = read(root + "/referential-revisions")
+    original_observation = read(observation_path)
+    historical = read(report_path, params=params)
+    original_assessments = read(observation_path + "/assessments", params=params)
+    assert historical["primary_values"] == [3200.0]
+    assert [row["id"] for row in original_assessments["assessments"]] == [assessment.id]
+    assert read(issued_path) == [issued]
+
+    # Remove the first target. The remaining item now occupies position 1, but
+    # its successor key must not acquire the predecessor's evidence or judgment.
+    proposal = json.loads(workspace.criterios_json)
+    proposal["entry_reference"]["itens"].pop(0)
+    assert read(report_path, params=params) == historical
+    confirmed = client.post(root + "/referential-revisions/confirm", json={
+        "base_revision": "rev-1", "command_id": "remove-first-target",
+        "descricao_necessidade": workspace.descricao_necessidade, "criterios": proposal,
+    })
+    assert confirmed.status_code == 200, confirmed.text
+    assert confirmed.json() == {"revision_id": "rev-2", "changed": True}
+    targets = read(root + "/price-evidence/targets")
+    assert targets["referential_revision"] == "rev-2"
+    assert targets["targets"][0]["key"] == "rev-2:item:1"
+    assert targets["targets"][0]["description"] == "Limpeza predial"
+    current_params = {"referential_revision": "rev-2", "reference_target_key": "rev-2:item:1"}
+    current = read(report_path, params=current_params)
+    assert current["primary_values"] == []
+    assert read(observation_path + "/assessments", params=current_params)["assessments"] == []
+    assert read(report_path, params=params)["primary_values"] == [3200.0]
+    assert read(observation_path + "/assessments", params=params) == original_assessments
+    assert read(observation_path) == original_observation
+    assert read(root + "/referential-revisions")[:1] == history
+    assert read(issued_path) == [issued]
+    downloaded = client.get(issued_path + f"/{issued['id']}/download")
+    assert downloaded.status_code == 200, downloaded.text
+    assert downloaded.content == pdf_bytes

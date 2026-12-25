@@ -1,4 +1,4 @@
-"""Explicit confirmation of a persisted Workspace referential draft (#203)."""
+"""Explicit confirmation of a ephemeral Workspace referential proposal (#203)."""
 import json
 
 import pytest
@@ -70,24 +70,12 @@ def _get(client, path):
     return response.json()
 
 
-def _stage(client, description, criteria):
-    response = client.put(ROOT + "/referential-draft", json={
-        "base_revision": "rev-1",
-        "draft_version": None,
-        "descricao_necessidade": description,
-        "criterios": criteria,
-    })
-    assert response.status_code == 200, response.text
-    return response.json()["draft"]
+def _local_proposal(description, criteria, base_revision="rev-1"):
+    return {"base_revision": base_revision, "descricao_necessidade": description, "criterios": criteria}
 
 
 def _confirm(client, draft, command_id="confirm-1"):
-    return client.post(ROOT + "/referential-draft/confirm", json={
-        "base_revision": draft["base_revision"],
-        "draft_id": draft["draft_id"],
-        "draft_version": draft["version"],
-        "command_id": command_id,
-    })
+    return client.post(ROOT + "/referential-revisions/confirm", json={**draft, "command_id": command_id})
 
 
 def test_confirm_formal_draft_activates_successor_and_preserves_prior_revision(client):
@@ -95,12 +83,12 @@ def test_confirm_formal_draft_activates_successor_and_preserves_prior_revision(c
     reference = _get(client, "/entry-reference")
     decisions = _get(client, "/candidate/101/decisions")
     proposal = {**CRITERIA, "objeto": PROPOSED}
-    draft = _stage(client, PROPOSED, proposal)
+    draft = _local_proposal(PROPOSED, proposal)
 
     response = _confirm(client, draft)
     assert response.status_code == 200, response.text
-    assert response.json() == {"revision_id": "rev-2", "changed": True, "draft": None}
-    assert _get(client, "/referential-draft") == {"draft": None}
+    assert response.json() == {"revision_id": "rev-2", "changed": True}
+
     after = _get(client, "/referential-revisions")
     assert len(after) == 2
     assert after[0] == history[0]
@@ -128,12 +116,12 @@ def test_confirm_unchanged_formal_draft_closes_edit_without_new_revision(client)
     history = _get(client, "/referential-revisions")
     reference = _get(client, "/entry-reference")
     decisions = _get(client, "/candidate/101/decisions")
-    draft = _stage(client, ORIGINAL, CRITERIA)
+    draft = _local_proposal(ORIGINAL, CRITERIA)
 
     response = _confirm(client, draft)
     assert response.status_code == 200, response.text
-    assert response.json() == {"revision_id": "rev-1", "changed": False, "draft": None}
-    assert _get(client, "/referential-draft") == {"draft": None}
+    assert response.json() == {"revision_id": "rev-1", "changed": False}
+
     assert _get(client, "/referential-revisions") == history
     assert _get(client, "/entry-reference") == reference
     assert _get(client, "/candidate/101/decisions") == decisions
@@ -148,11 +136,11 @@ def test_confirm_draft_cannot_replace_unvalidated_source_provenance(client):
         "objeto": PROPOSED,
         "entry_reference": {**CRITERIA["entry_reference"], "fonte_ids": ["not-authorized"]},
     }
-    draft = _stage(client, PROPOSED, proposal)
+    draft = _local_proposal(PROPOSED, proposal)
 
     response = _confirm(client, draft)
     assert response.status_code == 422, response.text
-    assert _get(client, "/referential-draft") == {"draft": draft}
+
     assert _get(client, "/referential-revisions") == history
     assert _get(client, "/entry-reference") == reference
 
@@ -173,20 +161,20 @@ LEGACY_CRITERIA = {
 def test_confirm_draft_keeps_legacy_base_when_successor_source_binding_is_unverifiable(client):
     history = _get(client, "/referential-revisions")
     reference = _get(client, "/entry-reference")
-    draft = _stage(client, PROPOSED, {**LEGACY_CRITERIA, "objeto": PROPOSED})
+    draft = _local_proposal(PROPOSED, {**LEGACY_CRITERIA, "objeto": PROPOSED})
 
     response = _confirm(client, draft)
     assert response.status_code == 422, response.text
-    assert _get(client, "/referential-draft") == {"draft": draft}
+
     assert _get(client, "/referential-revisions") == history
     assert _get(client, "/entry-reference") == reference
 
 
 def test_confirm_command_replays_original_result_without_new_revision(client):
-    draft = _stage(client, PROPOSED, {**CRITERIA, "objeto": PROPOSED})
+    draft = _local_proposal(PROPOSED, {**CRITERIA, "objeto": PROPOSED})
     first = _confirm(client, draft)
     assert first.status_code == 200, first.text
-    assert first.json() == {"revision_id": "rev-2", "changed": True, "draft": None}
+    assert first.json() == {"revision_id": "rev-2", "changed": True}
     history = _get(client, "/referential-revisions")
     decisions = _get(client, "/candidate/101/decisions")
 
@@ -196,27 +184,27 @@ def test_confirm_command_replays_original_result_without_new_revision(client):
     assert replay.json() == first.json()
     assert _get(client, "/referential-revisions") == history
     assert _get(client, "/candidate/101/decisions") == decisions
-    assert _get(client, "/referential-draft") == {"draft": None}
+
 
 
 def test_noop_confirmation_can_be_replayed_without_revision(client):
-    draft = _stage(client, ORIGINAL, CRITERIA)
+    draft = _local_proposal(ORIGINAL, CRITERIA)
     history = _get(client, "/referential-revisions")
     first = _confirm(client, draft)
     assert first.status_code == 200, first.text
-    assert first.json() == {"revision_id": "rev-1", "changed": False, "draft": None}
+    assert first.json() == {"revision_id": "rev-1", "changed": False}
     replay = _confirm(client, draft)
     assert replay.status_code == 200, replay.text
     assert replay.json() == first.json()
     assert _get(client, "/referential-revisions") == history
-    assert _get(client, "/referential-draft") == {"draft": None}
 
 
-def test_confirm_command_cannot_be_reused_for_another_draft(client):
-    first_draft = _stage(client, ORIGINAL, CRITERIA)
+
+def test_confirm_command_cannot_be_reused_for_different_content(client):
+    first_draft = _local_proposal(ORIGINAL, CRITERIA)
     first = _confirm(client, first_draft)
     assert first.status_code == 200, first.text
-    second_draft = _stage(client, PROPOSED, {**CRITERIA, "objeto": PROPOSED})
+    second_draft = _local_proposal(PROPOSED, {**CRITERIA, "objeto": PROPOSED})
     history = _get(client, "/referential-revisions")
 
     conflict = _confirm(client, second_draft)
@@ -225,15 +213,15 @@ def test_confirm_command_cannot_be_reused_for_another_draft(client):
     replay = _confirm(client, first_draft)
     assert replay.status_code == 200, replay.text
     assert replay.json() == first.json()
-    assert _get(client, "/referential-draft") == {"draft": second_draft}
+
     assert _get(client, "/referential-revisions") == history
     fresh = _confirm(client, second_draft, command_id="confirm-2")
     assert fresh.status_code == 200, fresh.text
-    assert fresh.json() == {"revision_id": "rev-2", "changed": True, "draft": None}
+    assert fresh.json() == {"revision_id": "rev-2", "changed": True}
 
 
 def test_confirmation_command_is_scoped_to_workspace(client, tmp_path):
-    draft = _stage(client, ORIGINAL, CRITERIA)
+    draft = _local_proposal(ORIGINAL, CRITERIA)
     assert _confirm(client, draft).status_code == 200
     engine = create_engine(f"sqlite:///{tmp_path / 'confirm.db'}")
     try:
@@ -242,60 +230,24 @@ def test_confirmation_command_is_scoped_to_workspace(client, tmp_path):
             db.commit()
     finally:
         engine.dispose()
-    other = "/api/workspace/ws-other/referential-draft"
-    staged = client.put(other, json={
-        "base_revision": "rev-1", "draft_version": None,
-        "descricao_necessidade": PROPOSED, "criterios": {**CRITERIA, "objeto": PROPOSED},
-    })
-    assert staged.status_code == 200, staged.text
-    saved = staged.json()["draft"]
-    foreign = client.post(other + "/confirm", json={
-        "base_revision": "rev-1", "draft_id": draft["draft_id"],
-        "draft_version": draft["version"], "command_id": "confirm-1",
-    })
-    assert foreign.status_code == 409, foreign.text
-    assert foreign.json() == {"detail": {"code": "draft_changed"}}
-    assert client.get(other).json() == {"draft": saved}
-    own = client.post(other + "/confirm", json={
-        "base_revision": "rev-1", "draft_id": saved["draft_id"],
-        "draft_version": saved["version"], "command_id": "confirm-1",
-    })
+    other = "/api/workspace/ws-other"
+    proposal = _local_proposal(PROPOSED, {**CRITERIA, "objeto": PROPOSED})
+    own = client.post(other + "/referential-revisions/confirm", json={**proposal, "command_id": "confirm-1"})
     assert own.status_code == 200, own.text
-    assert own.json() == {"revision_id": "rev-2", "changed": True, "draft": None}
-    assert _get(client, "/referential-draft") == {"draft": None}
+    assert own.json() == {"revision_id": "rev-2", "changed": True}
+    assert len(client.get(other + "/referential-revisions").json()) == 2
     assert len(_get(client, "/referential-revisions")) == 1
 
 
 def test_confirmation_requires_command_identity(client):
-    draft = _stage(client, ORIGINAL, CRITERIA)
-    response = client.post(ROOT + "/referential-draft/confirm", json={
-        "base_revision": "rev-1", "draft_id": draft["draft_id"],
-        "draft_version": draft["version"],
-    })
+    draft = _local_proposal(ORIGINAL, CRITERIA)
+    response = client.post(ROOT + "/referential-revisions/confirm", json=draft)
     assert response.status_code == 422, response.text
-    assert _get(client, "/referential-draft") == {"draft": draft}
     assert len(_get(client, "/referential-revisions")) == 1
 
 
-def test_confirm_stale_draft_version_preserves_latest_edit(client):
-    draft = _stage(client, ORIGINAL, CRITERIA)
-    response = client.put(ROOT + "/referential-draft", json={
-        "base_revision": "rev-1", "draft_id": draft["draft_id"],
-        "draft_version": draft["version"], "descricao_necessidade": PROPOSED,
-        "criterios": {**CRITERIA, "objeto": PROPOSED},
-    })
-    assert response.status_code == 200, response.text
-    latest = response.json()["draft"]
-    history = _get(client, "/referential-revisions")
-    stale = _confirm(client, draft)
-    assert stale.status_code == 409, stale.text
-    assert stale.json() == {"detail": {"code": "draft_changed"}}
-    assert _get(client, "/referential-draft") == {"draft": latest}
-    assert _get(client, "/referential-revisions") == history
-
-
-def test_confirm_superseded_base_preserves_pending_edit(client, tmp_path):
-    draft = _stage(client, PROPOSED, {**CRITERIA, "objeto": PROPOSED})
+def test_confirm_superseded_base_preserves_current_history(client, tmp_path):
+    draft = _local_proposal(PROPOSED, {**CRITERIA, "objeto": PROPOSED})
     # Arrange a revision committed elsewhere, independent of legacy mutation routes.
     engine = create_engine(f"sqlite:///{tmp_path / 'confirm.db'}")
     try:
@@ -317,15 +269,15 @@ def test_confirm_superseded_base_preserves_pending_edit(client, tmp_path):
     rejected = _confirm(client, draft)
     assert rejected.status_code == 409, rejected.text
     assert rejected.json() == {"detail": {"code": "base_revision_changed"}}
-    assert _get(client, "/referential-draft") == {"draft": draft}
+
     assert _get(client, "/referential-revisions") == history
 
 
-def test_confirmation_receipt_failure_rolls_back_revision_and_preserves_draft(client, tmp_path):
+def test_confirmation_receipt_failure_rolls_back_revision_and_allows_retry(client, tmp_path):
     history = _get(client, "/referential-revisions")
     decisions = _get(client, "/candidate/101/decisions")
     reference = _get(client, "/entry-reference")
-    draft = _stage(client, PROPOSED, {**CRITERIA, "objeto": PROPOSED})
+    draft = _local_proposal(PROPOSED, {**CRITERIA, "objeto": PROPOSED})
     engine = create_engine(f"sqlite:///{tmp_path / 'confirm.db'}")
     try:
         with engine.begin() as connection:
@@ -337,7 +289,7 @@ def test_confirmation_receipt_failure_rolls_back_revision_and_preserves_draft(cl
         # TestClient propagates the real database failure from the HTTP handler.
         with pytest.raises(IntegrityError, match="receipt storage unavailable"):
             _confirm(client, draft)
-        assert _get(client, "/referential-draft") == {"draft": draft}
+
         assert _get(client, "/referential-revisions") == history
         assert _get(client, "/entry-reference") == reference
         assert _get(client, "/candidate/101/decisions") == decisions
@@ -346,8 +298,8 @@ def test_confirmation_receipt_failure_rolls_back_revision_and_preserves_draft(cl
         # Same command can succeed after recovery; a failed transaction has no receipt.
         retry = _confirm(client, draft)
         assert retry.status_code == 200, retry.text
-        assert retry.json() == {"revision_id": "rev-2", "changed": True, "draft": None}
-        assert _get(client, "/referential-draft") == {"draft": None}
+        assert retry.json() == {"revision_id": "rev-2", "changed": True}
+
         assert len(_get(client, "/referential-revisions")) == 2
     finally:
         engine.dispose()

@@ -155,25 +155,18 @@ def test_material_criteria_change_requires_confirmation_before_successor_and_sta
     )
     old_report = _issue_pdf(reports, db_session, http, workspace)
 
-    draft = workspaces.stage_referential_draft(
-        db_session, http, workspace.id,
-        expected_base_revision="rev-1", expected_draft_id=None,
-        expected_draft_version=None, descricao_necessidade="servidores com GPU",
-        criterios={"objeto": "servidores com GPU"},
-    )["draft"]
-
     revisions = referentials.list_revisions(db_session, workspace.id)
     assert [item.revision_id for item in revisions] == ["rev-1"]
     assert db_session.get(Workspace, workspace.id).active_referential_revision == "rev-1"
     assert decisions.get(db_session, http, workspace.id, 201)["state"]["analysis_lifecycle"] == "completed"
 
     assert json.loads(workspace.criterios_json) == {"objeto": "servidores"}
-    result = workspaces.confirm_referential_draft(
+    result = workspaces.confirm_referential_proposal(
         db_session, http, workspace.id, command_id="confirm-gpu",
-        expected_base_revision=draft["base_revision"], expected_draft_id=draft["draft_id"],
-        expected_draft_version=draft["version"],
+        expected_base_revision="rev-1", descricao_necessidade="servidores com GPU",
+        criterios={"objeto": "servidores com GPU"},
     )
-    assert result == {"revision_id": "rev-2", "changed": True, "draft": None}
+    assert result == {"revision_id": "rev-2", "changed": True}
 
     revisions = referentials.list_revisions(db_session, workspace.id)
     assert [item.revision_id for item in revisions] == ["rev-1", "rev-2"]

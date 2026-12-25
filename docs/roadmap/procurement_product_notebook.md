@@ -668,6 +668,8 @@ Concluídas e mantidas aqui por rastreabilidade: [#99](https://github.com/gustav
 
 ## 8. Registro de evolução
 
+- **2026-12-25 — DECIDIDO / #203 e #204-D** — o rascunho da edição formal do referencial existe exclusivamente em memória no frontend, isolado por Workspace, enquanto a aplicação está aberta. Manual e Maestro usam o mesmo editor; cancelar descarta localmente e recarregar/fechar encerra a edição. Em falha ou conflito, conservar a proposta durante a sessão aberta. Não há CRUD, autosave remoto ou armazenamento persistente de rascunhos. A confirmação explícita envia proposta completa, revisão-base e comando idempotente; somente revisões confirmadas e seus recibos são persistidos. Preservar histórico, fontes e evidências conforme ADR-010; dados legados pendentes não são descartados silenciosamente. Esta decisão substitui a persistência de rascunhos intermediária de D1–D3, sem alterar critérios de análise (#189) ou os aceites visuais de #204.
+
 - **2026-11-10 — CONCLUÍDO / #183** — fluxo final aprovado integrado à `main` no merge `6292e07`; issue encerrada. A conclusão inclui importação determinística CSV/XLSX, limite de 15 itens para interpretação simples, tabela fora das fontes referenciais do Maestro, revisão no mesmo formulário e atualização contextual dos termos. Registros anteriores marcados como substituídos permanecem somente como histórico de decisão.
 
 - **2026-11-10 — DECIDIDO / #183** — com planilha, não solicitar `lacunas` à LLM:

@@ -3,11 +3,14 @@ from pathlib import Path
 
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import create_engine, inspect, text
+from sqlalchemy import MetaData, Table, create_engine, inspect, text
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
-from app.db.workspace_models import ReferentialConfirmationReceipt, ResearchReferentialDraft
+from app.db.workspace_models import ReferentialConfirmationReceipt
+from datetime import datetime, timezone
+
+import pytest
 
 
 OLD_HEAD = "f188a3b7c8d9"
@@ -31,12 +34,12 @@ def test_confirmation_receipt_migration_preserves_existing_drafts(tmp_path, monk
                 INSERT INTO workspaces (id, descricao_necessidade, criterios_json, active_referential_revision)
                 VALUES ('existing', 'Água', '{}', 'rev-1')
             """))
-        with Session(engine) as db:
-            db.add(ResearchReferentialDraft(
-                workspace_id="existing", draft_id="pending", base_revision_id="rev-1",
-                descricao_necessidade="Água sem gás", criterios_json='{}', updated_by="fixture",
-            ))
-            db.commit()
+        with engine.begin() as connection:
+            table = Table("research_referential_drafts", MetaData(), autoload_with=connection)
+            now = datetime.now(timezone.utc)
+            connection.execute(table.insert(), {"workspace_id": "existing", "draft_id": "pending",
+                "base_revision_id": "rev-1", "descricao_necessidade": "Água sem gás", "criterios_json": "{}",
+                "version": 1, "updated_by": "fixture", "created_at": now, "updated_at": now})
 
         def existing_rows():
             with engine.connect() as connection:
@@ -50,17 +53,14 @@ def test_confirmation_receipt_migration_preserves_existing_drafts(tmp_path, monk
         assert schema.get_pk_constraint(TABLE)["constrained_columns"] == ["workspace_id", "command_id"]
         assert any(fk["referred_table"] == "workspaces" and fk["options"].get("ondelete") == "CASCADE"
                    for fk in schema.get_foreign_keys(TABLE))
-        with Session(engine) as db:
-            db.add(ReferentialConfirmationReceipt(
-                workspace_id="existing", command_id="completed-command", draft_id="previous-draft",
-                base_revision_id="rev-1", draft_version=1, revision_id="rev-1",
-                changed=False, confirmed_by="fixture",
-            ))
-            db.commit()
-        with Session(engine) as db:
-            receipt = db.get(ReferentialConfirmationReceipt, ("existing", "completed-command"))
-            assert receipt is not None
-            assert (receipt.draft_id, receipt.revision_id, receipt.changed) == ("previous-draft", "rev-1", False)
+        with engine.begin() as connection:
+            receipts = Table(TABLE, MetaData(), autoload_with=connection)
+            connection.execute(receipts.insert(), {"workspace_id": "existing", "command_id": "completed-command",
+                "draft_id": "previous-draft", "base_revision_id": "rev-1", "draft_version": 1,
+                "revision_id": "rev-1", "changed": False, "confirmed_by": "fixture", "confirmed_at": now})
+        with engine.connect() as connection:
+            receipt = connection.execute(receipts.select()).mappings().one()
+            assert (receipt["draft_id"], receipt["revision_id"], receipt["changed"]) == ("previous-draft", "rev-1", False)
         assert existing_rows() == before
         command.downgrade(config, OLD_HEAD)
         assert set(inspect(engine).get_table_names()) == original_tables
@@ -68,7 +68,64 @@ def test_confirmation_receipt_migration_preserves_existing_drafts(tmp_path, monk
         command.upgrade(config, NEW_HEAD)
         assert existing_rows() == before
         with Session(engine) as db:
-            assert db.get(ReferentialConfirmationReceipt, ("existing", "completed-command")) is None
+            assert db.execute(text(f"SELECT COUNT(*) FROM {TABLE}")).scalar_one() == 0
             assert db.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == NEW_HEAD
+    finally:
+        engine.dispose()
+
+
+EPHEMERAL_HEAD = "f190b5c9d0e1"
+
+
+def test_ephemeral_migration_preserves_confirmed_rows_and_refuses_pending_drafts(tmp_path, monkeypatch):
+    backend = Path(__file__).resolve().parents[1]
+    config = Config()
+    config.set_main_option("script_location", str(backend / "alembic").replace("%", "%%"))
+    url = f"sqlite:///{(tmp_path / 'ephemeral-migration.db').as_posix()}"
+    monkeypatch.setattr(settings, "DATABASE_URL", url)
+    command.upgrade(config, NEW_HEAD)
+    engine = create_engine(url)
+    try:
+        now = datetime.now(timezone.utc)
+        with engine.begin() as connection:
+            connection.execute(text("INSERT INTO workspaces (id, descricao_necessidade, criterios_json) VALUES ('existing', 'Água', '{}')"))
+            table = Table("research_referential_drafts", MetaData(), autoload_with=connection)
+            connection.execute(table.insert(), {"workspace_id": "existing", "draft_id": "pending",
+                "base_revision_id": "rev-1", "descricao_necessidade": "Água sem gás", "criterios_json": "{}",
+                "version": 1, "updated_by": "fixture", "created_at": now, "updated_at": now})
+        with pytest.raises(RuntimeError, match="nonempty research_referential_drafts"):
+            command.upgrade(config, EPHEMERAL_HEAD)
+        with engine.begin() as connection:
+            assert connection.execute(table.select()).mappings().one()["draft_id"] == "pending"
+            # Dispose of the synthetic fixture only, then test the empty-draft upgrade.
+            connection.execute(table.delete())
+            original = connection.execute(text("SELECT * FROM workspaces")).all()
+            receipts = Table(TABLE, MetaData(), autoload_with=connection)
+            connection.execute(receipts.insert(), {"workspace_id": "existing", "command_id": "old-command",
+                "draft_id": "previous-draft", "base_revision_id": "rev-1", "draft_version": 1,
+                "revision_id": "rev-1", "changed": False, "confirmed_by": "fixture", "confirmed_at": now})
+        command.upgrade(config, EPHEMERAL_HEAD)
+        assert "research_referential_drafts" not in inspect(engine).get_table_names()
+        assert {c["name"] for c in inspect(engine).get_columns(TABLE)} >= {"request_fingerprint", "revision_id"}
+        with Session(engine) as db:
+            old = db.get(ReferentialConfirmationReceipt, ("existing", "old-command"))
+            assert old.revision_id == "rev-1" and not old.changed and old.request_fingerprint is None
+            db.add(ReferentialConfirmationReceipt(workspace_id="existing", command_id="new-command",
+                base_revision_id="rev-1", request_fingerprint="1" * 64, revision_id="rev-1", changed=False,
+                confirmed_by="fixture"))
+            db.commit()
+        with pytest.raises(RuntimeError, match="nonempty referential_confirmation_receipts"):
+            command.downgrade(config, NEW_HEAD)
+        with engine.begin() as connection:
+            assert connection.execute(text("SELECT * FROM workspaces")).all() == original
+            assert connection.execute(text(f"SELECT COUNT(*) FROM {TABLE}")).scalar_one() == 2
+            # Only the synthetic test receipts are removed to exercise empty rollback.
+            connection.execute(text(f"DELETE FROM {TABLE}"))
+        command.downgrade(config, NEW_HEAD)
+        assert "research_referential_drafts" in inspect(engine).get_table_names()
+        command.upgrade(config, EPHEMERAL_HEAD)
+        assert "research_referential_drafts" not in inspect(engine).get_table_names()
+        with engine.connect() as connection:
+            assert connection.execute(text("SELECT * FROM workspaces")).all() == original
     finally:
         engine.dispose()

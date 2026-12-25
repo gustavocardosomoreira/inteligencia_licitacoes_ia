@@ -16,7 +16,6 @@ DRAFT_TABLE = "research_referential_drafts"
 
 def test_formal_draft_migration_roundtrip_preserves_confirmed_data(tmp_path, monkeypatch):
     from app.core.config import settings
-    from app.db.workspace_models import ResearchReferentialDraft
 
     backend = Path(__file__).resolve().parents[1]
     config = Config(str(backend / "alembic.ini"))
@@ -82,27 +81,23 @@ def test_formal_draft_migration_roundtrip_preserves_confirmed_data(tmp_path, mon
                    and fk["referred_columns"] == ["id"]
                    and fk["options"].get("ondelete") == "CASCADE"
                    for fk in schema.get_foreign_keys(DRAFT_TABLE))
-        with Session(engine) as db:
-            assert db.get(ResearchReferentialDraft, "ws-existing") is None
-            draft = ResearchReferentialDraft(
-                workspace_id="ws-existing", base_revision_id="rev-2",
-                descricao_necessidade="Água mineral sem gás", criterios_json='{"objeto":"Água mineral sem gás"}',
-                updated_by="fixture",
-            )
-            db.add(draft)
-            db.flush()
-            draft_id = draft.draft_id
-            db.commit()
+        draft_table = Table(DRAFT_TABLE, MetaData(), autoload_with=engine)
+        with engine.begin() as connection:
+            connection.execute(draft_table.insert(), {
+                "workspace_id": "ws-existing", "draft_id": "historical-draft", "base_revision_id": "rev-2",
+                "version": 1, "descricao_necessidade": "Água mineral sem gás",
+                "criterios_json": '{"objeto":"Água mineral sem gás"}', "updated_by": "fixture",
+                "created_at": now, "updated_at": now,
+            })
         engine.dispose()
-        with Session(engine) as db:
-            saved = db.get(ResearchReferentialDraft, "ws-existing")
-            assert saved is not None
-            assert saved.draft_id == draft_id
-            assert saved.version == 1
-            assert saved.base_revision_id == "rev-2"
-            assert saved.descricao_necessidade == "Água mineral sem gás"
-            assert saved.criterios_json == '{"objeto":"Água mineral sem gás"}'
-            assert saved.updated_by == "fixture"
+        with engine.connect() as connection:
+            saved = connection.execute(select(draft_table)).mappings().one()
+            assert saved["draft_id"] == "historical-draft"
+            assert saved["version"] == 1
+            assert saved["base_revision_id"] == "rev-2"
+            assert saved["descricao_necessidade"] == "Água mineral sem gás"
+            assert saved["criterios_json"] == '{"objeto":"Água mineral sem gás"}'
+            assert saved["updated_by"] == "fixture"
         assert confirmed_rows() == before
 
         command.downgrade(config, OLD_HEAD)
@@ -116,7 +111,7 @@ def test_formal_draft_migration_roundtrip_preserves_confirmed_data(tmp_path, mon
         assert confirmed_rows() == before
         with Session(engine) as db:
             # Rolling back the schema deliberately removes drafts, not confirmed data.
-            assert db.get(ResearchReferentialDraft, "ws-existing") is None
+            assert db.execute(select(draft_table)).first() is None
             assert db.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == DRAFT_HEAD
     finally:
         engine.dispose()
