@@ -8,6 +8,8 @@ import ChatComposer from '../components/ChatComposer';
 import { CandidateQueue } from '../components/CandidateQueue';
 import navigationParameters from './interfaceNavegar.schema.json';
 import { AgentChatWindow } from '../components/AgentChatWindow';
+import { WorkspaceReferentialDialog } from '../components/workspace-shell/WorkspaceReferentialDialog';
+import { useReferentialEditStore } from '../store/referentialEditStore';
 import { useWorkspaceStore } from '../store/workspaceStore';
 
 const original = useWorkspaceStore.getState();
@@ -70,10 +72,10 @@ function NativeInterrupts() {
   return <output data-testid="native-interrupts">{interrupts.map(i => i.id).join(',')}</output>;
 }
 
-function mount({ withComposer = false, withBrowser = false } = {}) {
+function mount({ withComposer = false, withBrowser = false, withReferential = false } = {}) {
   let adapter;
   render(<MaestroWorkspaceRuntimes workspaceId="ws" apiBase="http://maestro.test">
-    {current => { adapter = current; return withBrowser ? <CandidateQueue /> : withComposer ? <><ChatComposer handleSendMessage={current.onNewMessage} isRunning={current.isRunning} /><NativeInterrupts /></> : null; }}
+    {current => { adapter = current; return withReferential ? <WorkspaceReferentialDialog workspace={{ id: 'ws', nome: 'Pesquisa', active_referential_revision: 'rev-1' }} onClose={() => {}} /> : withBrowser ? <CandidateQueue /> : withComposer ? <><ChatComposer handleSendMessage={current.onNewMessage} isRunning={current.isRunning} /><NativeInterrupts /></> : null; }}
   </MaestroWorkspaceRuntimes>);
   return () => adapter;
 }
@@ -334,6 +336,73 @@ describe('Maestro native AG-UI bridge', () => {
     expect(JSON.parse(result.content)).toMatchObject({ estado: 'sucesso', dados: { entrega: 'aplicada' },
       impedimentos: [], recibo: null });
     expect(screen.getByText('Elevadores')).toBeTruthy();
+    await act(async () => http.runs[1].finish());
+  });
+  it.each([false, true])('parks a native referential proposal and resumes the same call with the confirmation receipt (structured=%s)', async (structured) => {
+    const http = transport();
+    const commands = [];
+    const originalItem = { item_key: 'stable-native', numero: '1', descricao: 'Água', unidade: 'GL', quantidade: 2,
+      incluir_na_pesquisa: true, source_refs: ['source-a'], base_oficial: null, confirmacao_excepcional: false };
+    const editedItem = { item_key: 'stable-native', numero: '1', descricao: 'Água', unidade: 'GL', quantidade: 4, incluir_na_pesquisa: true };
+    const reference = { itens: [originalItem], source_hashes: { 'source-a': 'hash-a', 'source-b': 'hash-b' }, selected_source_ids: ['source-a'] };
+    useReferentialEditStore.getState().cancel('ws');
+    useWorkspaceStore.setState({ activeTab: 'workspace', isLoadingWorkspace: false,
+      currentWorkspace: { id: 'ws', active_referential_revision: 'rev-1' } });
+    vi.stubGlobal('fetch', async (url, options) => {
+      if (String(url).endsWith('/referential-edit')) return json({ base_revision: 'rev-1', descricao_necessidade: 'Objeto original',
+        criterios: { objeto: 'Objeto original', ...(structured ? { entry_reference: reference } : {}) }, legacy_pending: null });
+      if (String(url).endsWith('/referential-edit/sources')) return json({ referential_revision: 'rev-1', sources: [
+        { source_id: 'source-a', name: 'TR.pdf', selected: true }, { source_id: 'source-b', name: 'ETP.pdf', selected: false },
+      ] });
+      if (String(url).endsWith('/entry-reference')) return json({ workspace_id: 'ws', referential_revision: 'rev-1',
+        objeto: 'Objeto original', entry_reference: { itens: [] }, sources: [] });
+      if (String(url).endsWith('/referential-revisions/confirm')) {
+        commands.push(JSON.parse(options.body));
+        return json({ revision_id: 'rev-2', changed: true });
+      }
+      return http.fetch(url, options);
+    });
+    const current = mount({ withReferential: true });
+    await waitFor(() => expect(current().runtime.thread.getState().isSendDisabled).toBe(false));
+    await act(async () => { await current().onNewMessage('Altere o objeto'); });
+    await waitFor(() => expect(http.runs).toHaveLength(1));
+    expect(http.runs[0].body.tools).toEqual(expect.arrayContaining([
+      expect.objectContaining({ name: 'interface_navegar', parameters: navigationParameters }),
+    ]));
+    await act(async () => {
+      const run = http.runs[0];
+      run.emit({ type: 'TOOL_CALL_START', toolCallId: 'referential-1', toolCallName: 'interface_navegar' });
+      run.emit({ type: 'TOOL_CALL_ARGS', toolCallId: 'referential-1', delta: JSON.stringify({ destino: {
+        acao: 'propor_revisao_referencial', base_revision: 'rev-1', descricao_necessidade: 'Objeto revisado',
+        ...(structured ? { itens: [editedItem], selected_source_ids: ['source-b'] } : {}),
+      } }) });
+      run.emit({ type: 'TOOL_CALL_END', toolCallId: 'referential-1' });
+      run.finish({ type: 'success', pendingToolCallIds: ['referential-1'] });
+    });
+    await screen.findByRole('region', { name: 'Objeto / necessidade — alterações' });
+    if (structured) {
+      const sources = await screen.findByRole('region', { name: 'Alterações das fontes referenciais' });
+      expect(sources.querySelector('del')?.textContent).toBe('TR.pdf');
+      expect(sources.querySelector('ins')?.textContent).toBe('ETP.pdf');
+      await waitFor(() => {
+        const quantity = screen.getByRole('grid', { name: 'Itens editáveis do referencial' }).querySelector('[data-id="stable-native"] [data-field="quantidade"]');
+        expect(quantity?.querySelector('del')?.textContent).toBe('2');
+        expect(quantity?.querySelector('ins')?.textContent).toBe('4');
+      });
+    }
+    expect(http.runs).toHaveLength(1);
+    expect(commands).toHaveLength(0);
+    fireEvent.click(screen.getByRole('button', { name: 'Confirmar revisão' }));
+    await waitFor(() => expect(http.runs).toHaveLength(2));
+    const messages = http.runs[1].body.messages;
+    expect(http.runs[1].conversation).toBe('a');
+    expect(messages.filter(message => message.role === 'user')).toHaveLength(1);
+    const message = messages.find(message => message.role === 'tool' && message.toolCallId === 'referential-1');
+    expect(JSON.parse(message.content)).toMatchObject({ estado: 'sucesso', dados: { entrega: 'aplicada',
+      resultado_revisao: 'confirmada', revisao_confirmada: { revision_id: 'rev-2', changed: true } } });
+    expect(commands).toHaveLength(1);
+    if (structured) expect(commands[0].criterios.entry_reference).toEqual({ ...reference,
+      itens: [{ ...originalItem, quantidade: 4 }], selected_source_ids: ['source-b'] });
     await act(async () => http.runs[1].finish());
   });
   it('materializes native AG-UI subagents as nested assistant-ui messages', async () => {

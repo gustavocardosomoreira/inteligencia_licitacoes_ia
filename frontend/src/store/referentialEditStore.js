@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import { API_BASE } from '../config/api';
-import { baseItems, editItem, proposalItems, structuredConflicts, rebaseItems } from './referentialEditItems';
+import { baseItems, editItem, prepareMaestroItems, proposalItems, structuredConflicts, rebaseItems } from './referentialEditItems';
 
 const url = (id, path) => `${API_BASE}/workspace/${encodeURIComponent(id)}/${path}`;
 const newCommand = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
@@ -14,6 +14,18 @@ async function readContext(id) {
     throw new Error('Base de edição inválida.');
   }
   return context;
+}
+
+async function readSourceCatalog(id, baseRevision) {
+  const response = await fetch(url(id, 'referential-edit/sources'), { cache: 'no-store' });
+  if (!response.ok) throw new Error('Não foi possível consultar as fontes disponíveis.');
+  const catalog = await response.json();
+  if (catalog.referential_revision !== baseRevision || !Array.isArray(catalog.sources)
+    || catalog.sources.some(source => typeof source.source_id !== 'string' || typeof source.name !== 'string' || typeof source.selected !== 'boolean')
+    || new Set(catalog.sources.map(source => source.source_id)).size !== catalog.sources.length) {
+    throw new Error('As fontes recebidas não correspondem à revisão-base.');
+  }
+  return catalog.sources;
 }
 
 // No persist middleware or browser storage: one local session per Workspace.
@@ -47,6 +59,31 @@ export const useReferentialEditStore = create((set, get) => {
         if (current(id) === loading) put(id, { status: 'load-error', error: error.message });
       }
     },
+    prepareMaestroProposal: async (id, proposal, origin, isCurrent) => {
+      // A proposal arriving during another edit may never replace it, even if
+      // that edit is still loading. Do not reserve or persist a backend draft.
+      if (current(id) || !isCurrent()) return false;
+      const base = await readContext(id);
+      if (current(id) || !isCurrent() || base.legacy_pending || base.base_revision !== proposal.base_revision) return false;
+      if (proposal.descricao_necessidade === undefined && proposal.itens === undefined && proposal.selected_source_ids === undefined) return false;
+      const description = proposal.descricao_necessidade?.trim() ?? base.descricao_necessidade;
+      if (!description) return false;
+      const items = proposal.itens === undefined ? undefined : prepareMaestroItems(baseItems(base), proposal.itens, () => `manual-${newCommand()}`);
+      let sourceCatalog, selectedSources;
+      if (proposal.selected_source_ids !== undefined) {
+        if (!base.criterios.entry_reference?.source_hashes) return false;
+        const sources = await readSourceCatalog(id, base.base_revision);
+        if (current(id) || !isCurrent()) return false;
+        const requested = new Set(proposal.selected_source_ids);
+        if (requested.size !== proposal.selected_source_ids.length || [...requested].some(sourceId => !sources.some(source => source.source_id === sourceId))) return false;
+        const initial = sources.filter(source => source.selected).map(source => source.source_id);
+        const selected = sources.filter(source => requested.has(source.source_id)).map(source => source.source_id);
+        sourceCatalog = { status: 'ready', sources };
+        if (JSON.stringify(initial) !== JSON.stringify(selected)) selectedSources = selected;
+      }
+      put(id, { status: 'editing', base, description, items, sourceCatalog, selectedSources, request: null, error: '', maestroOrigin: origin });
+      return true;
+    },
     setDescription: (id, description) => {
       const session = current(id);
       if (!['editing', 'conflict'].includes(session?.status) || session.loadingLatest || session.description === description) return;
@@ -58,16 +95,9 @@ export const useReferentialEditStore = create((set, get) => {
       const loading = { status: 'loading' };
       put(id, { ...session, sourceCatalog: loading });
       try {
-        const response = await fetch(url(id, 'referential-edit/sources'), { cache: 'no-store' });
-        if (!response.ok) throw new Error('Não foi possível consultar as fontes disponíveis.');
-        const catalog = await response.json();
-        if (catalog.referential_revision !== session.base.base_revision || !Array.isArray(catalog.sources)
-          || catalog.sources.some(source => typeof source.source_id !== 'string' || typeof source.name !== 'string' || typeof source.selected !== 'boolean')
-          || new Set(catalog.sources.map(source => source.source_id)).size !== catalog.sources.length) {
-          throw new Error('As fontes recebidas não correspondem à revisão-base.');
-        }
+        const sources = await readSourceCatalog(id, session.base.base_revision);
         const active = current(id);
-        if (active?.sourceCatalog === loading) put(id, { ...active, sourceCatalog: { status: 'ready', sources: catalog.sources } });
+        if (active?.sourceCatalog === loading) put(id, { ...active, sourceCatalog: { status: 'ready', sources } });
       } catch (error) {
         const active = current(id);
         if (active?.sourceCatalog === loading) put(id, { ...active, sourceCatalog: { status: 'error', error: error.message } });
@@ -187,7 +217,7 @@ export const useReferentialEditStore = create((set, get) => {
         ? session.latest.descricao_necessidade : session.description;
       const items = discardItems ? undefined : rebaseItems(session.items, baseItems(session.base), baseItems(session.latest));
       put(id, { status: 'editing', base: session.latest, description, items,
-        selectedSources: discardSources ? undefined : session.selectedSources, request: null, error: '' });
+        selectedSources: discardSources ? undefined : session.selectedSources, request: null, error: '', maestroOrigin: session.maestroOrigin });
     },
     retryRefresh: async (id, refresh) => {
       const session = current(id);

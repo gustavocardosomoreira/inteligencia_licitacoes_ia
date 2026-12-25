@@ -45,6 +45,12 @@ def test_public_root_snapshot_is_fixed_during_tools_and_replaced_next_turn(produ
     assert len(router.calls) == 2
     first_system, continuation_system = map(_system, router.calls)
     assert "Você é o Maestro" in _section(first_system, "identity")
+    common = _section(first_system, "MaestroCommon")
+    assert "propor_revisao_referencial" in common
+    assert "somente o usuário confirma" in common
+    assert "item_key" in common and "catalogo_edicao" in common
+    assert "Não use ask_question como confirmação paralela" in common
+    assert "próximo turno" in common
     assert first_system.index("<MaestroCommon>") < first_system.index("<PriceResearch>") < first_system.index("<MaestroTurnSnapshot>")
     assert first_system.strip().endswith("</MaestroTurnSnapshot>")
     price_guidance = _section(first_system, "MaestroCommon")

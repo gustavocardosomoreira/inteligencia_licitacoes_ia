@@ -502,6 +502,11 @@
             "lote",
             "conjunto_integrado"
           ]
+        },
+        "item_key": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Identidade estável para edição formal, quando disponível; não substitui referencia usada na pesquisa."
         }
       },
       "required": [
@@ -569,6 +574,15 @@
               "type": "null"
             }
           ]
+        },
+        "source_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Identidade da fonte para seleção formal; presente no catálogo de edição."
+        },
+        "selecionada": {
+          "type": "boolean",
+          "description": "Fonte selecionada na revisão-base consultada; presente no catálogo de edição."
         }
       },
       "required": [
@@ -2413,6 +2427,10 @@
               "properties": {
                 "tipo": {
                   "const": "referencia"
+                },
+                "catalogo_edicao": {
+                  "type": "boolean",
+                  "description": "true lista metadados das fontes disponíveis para edição, inclusive não selecionadas; não amplia autorização de leitura."
                 }
               },
               "required": [
@@ -3738,6 +3756,99 @@
                 "acao"
               ],
               "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "acao": {
+                  "const": "propor_revisao_referencial"
+                },
+                "base_revision": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "descricao_necessidade": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "itens": {
+                  "type": "array",
+                  "description": "Lista final completa na ordem desejada. Omitir preserva os itens; [] remove todos. Campos protegidos são recuperados da base, nunca informados aqui.",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "item_key": {
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "description": "Identidade estável retornada por itens_referencia_listar; null somente para um item novo."
+                      },
+                      "numero": {
+                        "type": "string",
+                        "minLength": 1,
+                        "pattern": "^[0-9]+(?:\\.[0-9]+)*$"
+                      },
+                      "descricao": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "unidade": {
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "quantidade": {
+                        "anyOf": [
+                          {
+                            "type": "number",
+                            "exclusiveMinimum": 0
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "incluir_na_pesquisa": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "item_key",
+                      "numero",
+                      "descricao",
+                      "unidade",
+                      "quantidade",
+                      "incluir_na_pesquisa"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "selected_source_ids": {
+                  "type": "array",
+                  "description": "Seleção final completa das fontes do catálogo autorizado; omitir preserva a seleção, [] retira todas.",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              },
+              "required": [
+                "acao",
+                "base_revision"
+              ],
+              "additionalProperties": false
             }
           ]
         }
@@ -3781,6 +3892,31 @@
                       "type": "null"
                     }
                   ]
+                },
+                "resultado_revisao": {
+                  "type": "string",
+                  "enum": [
+                    "confirmada",
+                    "cancelada",
+                    "nao_confirmada"
+                  ]
+                },
+                "revisao_confirmada": {
+                  "type": "object",
+                  "properties": {
+                    "revision_id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "changed": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "revision_id",
+                    "changed"
+                  ],
+                  "additionalProperties": false
                 }
               },
               "required": [
@@ -5216,7 +5352,7 @@
     "progresso_consultar": "Recupera anotação, pendências, cobertura e achados. Consulta não inicia pergunta. Contagens de preços são calculadas a partir dos registros próprios.",
     "progresso_registrar": "Atualiza partes explícitas do progresso usando a base retornada pela consulta. Anotação e pendências nulas preservam o conteúdo existente. Cobertura e achados usam referências verificáveis.",
     "pergunta_concluir": "Encerra explicitamente uma pergunta e registra suas limitações. Uma resposta parcial pode ser registrada em progresso sem encerrar a pergunta.",
-    "interface_navegar": "Muda a apresentação reversível da interface para abrir, destacar, filtrar ou restaurar dados.",
+    "interface_navegar": "Muda a apresentação reversível da interface para abrir, destacar, filtrar ou restaurar dados. Para propor uma revisão do referencial (objeto, itens ou seleção de fontes), use propor_revisao_referencial com a revisão-base do turno; somente o usuário confirma ou cancela no editor.",
     "precos_consultar": "Consulta resumo, observações, amostra ou relatório calculado dos alvos informados. Preserva a população exata das estatísticas.",
     "precos_observacao_excluir_registro_indevido": "Exclui uma observação errada ou duplicada por referência exata e justificativa.",
     "precos_salvar": "Registra, avalia ou corrige fatos originais de preço do item ou lote da fonte e avaliações por alvo em uma transação. Em observacao, preserve quantidade, unidade, preço unitário e total originais e use a referência documento_lido da leitura. Em cada avaliação, escolha explicitamente grau e uso, sem mapeamento automático entre eles, e fundamente ambos em uma única justificativa que explicite diferenças materiais e inferências relevantes. Referencial e conversões fundamentadas pertencem às avaliações."

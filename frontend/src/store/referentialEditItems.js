@@ -9,6 +9,36 @@ export function editItem(row, field, value) {
 }
 
 // Keep untouched historical rows byte-equivalent, including split descriptions.
+export function prepareMaestroItems(originalRows, proposed, newKey) {
+  if (!Array.isArray(originalRows) || originalRows.some(row => typeof row.item_key !== 'string' || !row.item_key.trim())) {
+    throw new Error('A revisão-base não possui identidades editáveis de itens.');
+  }
+  const original = new Map(originalRows.map(row => [row.item_key, row]));
+  if (original.size !== originalRows.length) throw new Error('Identidades de itens duplicadas na revisão-base.');
+  const used = new Set();
+  const rows = proposed.map(item => {
+    const { numero, descricao, unidade, quantidade, incluir_na_pesquisa } = item;
+    const editable = { numero, descricao, unidade, quantidade, incluir_na_pesquisa };
+    if (item.item_key === null) return { ...editable, item_key: newKey(), source_refs: [], base_oficial: null, confirmacao_excepcional: false };
+    const prior = original.get(item.item_key);
+    if (!prior || used.has(item.item_key)) throw new Error('Identidade de item inexistente ou duplicada na revisão-base.');
+    used.add(item.item_key);
+    const fields = {
+      numero: String(prior.numero ?? ''), descricao: completeDescription(prior), unidade: prior.unidade ?? null,
+      quantidade: prior.quantidade ?? null, incluir_na_pesquisa: prior.incluir_na_pesquisa !== false,
+    };
+    // The complete editable projection may include rows the user never asked to change.
+    // Retain those exact rows, including legacy split descriptions and provenance.
+    if (Object.keys(fields).every(field => fields[field] === item[field])) return prior;
+    return { ...editItem(prior, 'descricao', item.descricao), ...editable };
+  });
+  const normalized = proposalItems(rows, originalRows);
+  if (normalized.some(row => row !== original.get(row.item_key) && row.base_oficial != null && row.incluir_na_pesquisa !== false && !row.confirmacao_excepcional)) {
+    throw new Error('A inclusão de item com base oficial exige confirmação excepcional prévia.');
+  }
+  return normalized.every((row, index) => row === originalRows[index]) && normalized.length === originalRows.length ? undefined : normalized;
+}
+
 export function proposalItems(rows, originalRows) {
   const original = new Map(originalRows.map(row => [row.item_key, row]));
   return rows.map(row => {

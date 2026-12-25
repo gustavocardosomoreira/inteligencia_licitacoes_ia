@@ -83,6 +83,21 @@ export default function App() {
     setReferentialTarget(section ? { section, revision } : null);
     setReferentialWorkspaceId(currentWorkspace?.id ?? null);
   };
+  useEffect(() => {
+    const presentProposal = event => {
+      const { workspaceId, origin } = event.detail || {};
+      if (!isWorkspace || isLoadingWorkspace || currentWorkspace?.id == null
+          || String(workspaceId) !== String(currentWorkspace.id)
+          || useReferentialEditStore.getState().sessions[workspaceId]?.maestroOrigin !== origin) return;
+      event.preventDefault();
+      referentialTriggerRef.current = document.activeElement;
+      restoreReferentialFocus.current = false;
+      setReferentialTarget(null);
+      setReferentialWorkspaceId(currentWorkspace.id);
+    };
+    window.addEventListener('app:open-referential-proposal', presentProposal);
+    return () => window.removeEventListener('app:open-referential-proposal', presentProposal);
+  }, [currentWorkspace?.id, isWorkspace, isLoadingWorkspace]);
   const closeReferential = () => {
     restoreReferentialFocus.current = true;
     setReferentialWorkspaceId(null);

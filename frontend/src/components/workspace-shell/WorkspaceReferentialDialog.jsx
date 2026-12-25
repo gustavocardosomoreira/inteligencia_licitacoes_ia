@@ -29,7 +29,7 @@ export function WorkspaceReferentialDialog({
           <X size={18} aria-hidden="true" />
         </IconButton>
       </DialogTitle>
-      <DialogContent dividers className="workspace-referential-content">
+      <DialogContent dividers className="workspace-referential-content" data-referential-workspace={readOnly ? undefined : String(workspace.id)}>
         {!readOnly && !editing && <Button size="small" sx={{ alignSelf: 'flex-end' }} onClick={() => begin(workspace.id)}>Editar referencial</Button>}
         {editing ? <WorkspaceReferentialEdit workspaceId={workspace.id} session={session} onConfirmed={onConfirmed} /> : <>
         <WorkspaceResearchPanel

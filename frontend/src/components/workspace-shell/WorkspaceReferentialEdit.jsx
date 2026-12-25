@@ -8,7 +8,7 @@ import { DiffToggle, InlineDiff } from './ReferentialDiffView.jsx';
 import { useReferentialEditStore } from '../../store/referentialEditStore';
 
 export function WorkspaceReferentialEdit({ workspaceId, session, onConfirmed }) {
-  const [showDiffs, setShowDiffs] = useState(false);
+  const [showDiffs, setShowDiffs] = useState(() => Boolean(session.maestroOrigin));
   const { begin, cancel, setDescription, confirm, retryRefresh, readLatest, adoptLatest } = useReferentialEditStore.getState();
   if (session.status === 'loading') return <p role="status">Carregando base de edição…</p>;
   if (session.status === 'load-error') return <section>

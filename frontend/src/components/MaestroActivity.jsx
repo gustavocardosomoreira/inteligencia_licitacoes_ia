@@ -50,6 +50,7 @@ function publicFilename(value) {
 }
 
 export function activityToolLabel(part) {
+  if (part.toolName === 'interface_navegar' && part.args?.destino?.acao === 'propor_revisao_referencial') return 'Propondo revisão do referencial';
   return TOOL_LABELS[part.toolName] || 'Executando ferramenta';
 }
 

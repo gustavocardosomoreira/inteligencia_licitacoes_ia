@@ -183,8 +183,8 @@ class EntryReferenceService:
             raise ValueError("A seleção contém fontes duplicadas ou não autorizadas")
         return [entry["source_id"] for entry in available if entry["source_id"] in selected]
 
-    def source_catalog(self, db: Session, workspace_id: str) -> dict[str, Any]:
-        revision, available = self.revision_sources(db, workspace_id, include_unselected=True)
+    def source_catalog(self, db: Session, workspace_id: str, revision_id: str | None = None) -> dict[str, Any]:
+        revision, available = self.revision_sources(db, workspace_id, revision_id, include_unselected=True)
         _, current = self.revision_sources(db, workspace_id, revision)
         selected = {entry["source_id"] for entry in current}
         return {"referential_revision": revision, "sources": [
@@ -212,6 +212,11 @@ class ReferentialSourceCases:
         if context.workspace_id not in (None, workspace_id):
             raise ValueError("ExecutionContext não corresponde ao workspace solicitado")
         self._policy.authorize(context, action="workspace.referential.read", workspace_id=workspace_id)
+
+    def catalog_for_edit(self, db: Session, context: ExecutionContext, workspace_id: str,
+                         revision_id: str | None = None) -> dict[str, Any]:
+        self._authorize(context, workspace_id)
+        return self._service.source_catalog(db, workspace_id, revision_id)
 
     def list_sources(self, db: Session, context: ExecutionContext, workspace_id: str,
                      revision_id: str | None = None) -> dict[str, Any]:

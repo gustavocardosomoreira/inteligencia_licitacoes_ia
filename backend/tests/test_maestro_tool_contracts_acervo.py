@@ -139,7 +139,7 @@ def test_reference_items_preserve_confirmed_rows_in_both_modes():
         "entry_reference": {
             "intencao_inicial": "Comparar contratos",
             "itens": [
-                {"numero": "1", "descricao": "Elevador", "especificacao": "com peças",
+                {"item_key": "stable-elevator-1", "numero": "1", "descricao": "Elevador", "especificacao": "com peças",
                  "unidade": "mês", "quantidade": 12},
                 {"numero": "2", "descricao": "Elevador", "especificacao": "com peças",
                  "unidade": "mês", "quantidade": 12, "incluir_na_pesquisa": False},
@@ -178,11 +178,13 @@ def test_reference_items_preserve_confirmed_rows_in_both_modes():
     }
     row = first["dados"]["itens"][0]
     assert row["descricao"] == "Elevador\n\ncom peças"
+    assert row["item_key"] == "stable-elevator-1"
     assert row["incluido_na_pesquisa"] is True
     continuation = first["dados"]["colecao"]["continuacao"]
     second = tool("benchmarking")("elevador", None, {"limite": 1, "continuacao": continuation})
     second_row = second["dados"]["itens"][0]
     assert second_row["descricao"] == row["descricao"]
+    assert "item_key" not in second_row  # a historical row without stable identity is not editable
     assert second_row["referencia"] != row["referencia"]
     assert second_row["incluido_na_pesquisa"] is False
     assert tool("pesquisa_precos")("elevador", None, {"limite": 1, "continuacao": continuation})["estado"] == "rejeitado"
@@ -462,6 +464,38 @@ def test_public_document_reader_pages_continuation_and_archive_members(monkeypat
     assert reference == f'@candidate-{proof["candidate_id"]}'
     assert proof["source_document_name"] == "pasta/anexo.pdf"
     assert proof["evidence_page"] == 1
+
+
+def test_edit_catalog_exposes_archived_sources_without_expanding_read_authority(tmp_path):
+    from hashlib import sha256
+    from app.db.workspace_models import EntryConfirmationReceipt
+
+    factory = sessionmaker(bind=create_engine(f"sqlite:///{tmp_path / 'edit-catalog.sqlite'}"), expire_on_commit=False)
+    Base.metadata.create_all(factory.kw["bind"])
+    manifest = [
+        {"source_id": key, "name": key + ".txt", "type": "text", "role": role,
+         "sha256": sha256(key.encode()).hexdigest(), "relative_path": "ws-edit/" + key + ".txt"}
+        for key, role in (("a", "reference"), ("b", "reference"), ("import", "items"))
+    ]
+    criteria = {"entry_reference": {"source_hashes": {row["source_id"]: row["sha256"] for row in manifest}, "selected_source_ids": ["a"]}}
+    with factory() as db:
+        db.add(Workspace(id="ws-edit", descricao_necessidade="Banco", criterios_json=json.dumps(criteria), active_referential_revision="rev-2"))
+        for sequence, selected in ((1, ["a"]), (2, ["b"])):
+            snapshot = {"entry_reference": {**criteria["entry_reference"], "selected_source_ids": selected}}
+            db.add(ResearchReferentialRevision(workspace_id="ws-edit", revision_id=f"rev-{sequence}", sequence=sequence,
+                descricao_necessidade="Banco", criterios_json=json.dumps(snapshot), confirmed_by="test"))
+        db.add(EntryConfirmationReceipt(workspace_id="ws-edit", referential_revision="rev-1", preparation_id="prep-edit", idempotency_key_hash="idem-edit", token_hash="token-edit", command_hash="command-edit", snapshot_hash="snapshot-edit", source_manifest_json=json.dumps(manifest), discovery_plan_json="{}"))
+        db.commit()
+    tools = {tool.__name__: tool for tool in create_scoped_domain_tools(factory, "ws-edit", referential_revision="rev-1")}
+    page = {"limite": 50, "continuacao": None}
+    regular = tools["documentos_listar"]({"tipo": "referencia"}, None, None, page)
+    assert [row["nome"] for row in regular["dados"]["documentos"]] == ["a.txt"]
+    catalog = tools["documentos_listar"]({"tipo": "referencia", "catalogo_edicao": True}, None, None, page)
+    assert catalog["estado"] == "sucesso", catalog
+    rows = catalog["dados"]["documentos"]
+    assert [(row["source_id"], row["selecionada"]) for row in rows] == [("a", True), ("b", False)]
+    assert all("relative_path" not in row for row in rows)
+    assert tools["documento_ler"](rows[1]["referencia"], {"tipo": "inicio"})["estado"] == "rejeitado"
 
 
 def test_contract_catalog_reference_reads_share_immutable_source_and_passages(monkeypatch, tmp_path):

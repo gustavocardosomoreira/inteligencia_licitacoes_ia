@@ -6,6 +6,7 @@ import { useExternalStoreRuntime } from '@assistant-ui/react';
 import { WorkspacePage } from './WorkspacePage';
 import App from '../App';
 import { useWorkspaceStore } from '../store/workspaceStore';
+import { createInterfaceNavegarTool } from '../adapters/interfaceNavegar';
 
 vi.mock('./HomePage', () => ({ HomePage: () => null }));
 vi.mock('./ConfigPage', () => ({ ConfigPage: () => null }));
@@ -447,6 +448,200 @@ describe('Workspace capability shell', () => {
     fireEvent.keyDown(screen.getByRole('button', { name: 'Fechar referencial' }), { key: 'Escape' });
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Notebooks' })).toBeNull());
     expect(document.activeElement).toBe(maestroTrigger);
+  });
+
+  it('opens the shared editor from a Maestro proposal and reports only the explicit confirmation', async () => {
+    const id = 'ws-maestro-proposal';
+    let revision = 'rev-1';
+    let description = 'Aquisição de água';
+    const commands = [];
+    useWorkspaceStore.setState({ activeTab: 'workspace', isLoadingWorkspace: false,
+      currentWorkspace: { id, nome: 'Pesquisa', active_referential_revision: revision }, activeThreadId: 'default',
+    });
+    vi.stubGlobal('fetch', vi.fn(async (url, options = {}) => {
+      const response = body => ({ ok: true, status: 200, json: async () => body });
+      if (url.endsWith('/analysis-criteria')) return response({ version: 0, text: '' });
+      if (url.endsWith('/referential-edit')) return response({ base_revision: revision, descricao_necessidade: description,
+        criterios: { objeto: description, sinonimos_tecnicos: ['água mineral'] }, legacy_pending: null });
+      if (url.endsWith('/referential-revisions/confirm') && options.method === 'POST') {
+        commands.push(JSON.parse(options.body));
+        description = commands.at(-1).descricao_necessidade;
+        revision = 'rev-2';
+        return response({ revision_id: revision, changed: true });
+      }
+      if (url.endsWith(`/workspace/${id}`)) return response({ id, nome: 'Pesquisa', active_referential_revision: revision,
+        descricao_necessidade: description, criterios_json: JSON.stringify({ objeto: description }) });
+      if (url.endsWith('/candidate-decisions')) return response([]);
+      return response({ workspace_id: id, referential_revision: revision, objeto: description, entry_reference: { itens: [] }, sources: [] });
+    }));
+    render(<App />);
+    const tool = createInterfaceNavegarTool(id);
+    let outcome;
+    act(() => { void tool.execute({ destino: { acao: 'propor_revisao_referencial', base_revision: 'rev-1',
+      descricao_necessidade: 'Aquisição de água sem gás' } }, { toolCallId: 'proposal-1' }).then(value => { outcome = value; }); });
+    const dialog = await screen.findByRole('dialog', { name: 'Pesquisa' });
+    expect(screen.getAllByRole('dialog', { name: 'Pesquisa' })).toHaveLength(1);
+    const diff = await screen.findByRole('region', { name: 'Objeto / necessidade — alterações' });
+    expect(diff.querySelector('ins')?.textContent).toContain('sem gás');
+    expect(commands).toHaveLength(0);
+    expect(outcome).toBeUndefined();
+    fireEvent.click(screen.getByRole('button', { name: /1 alteração.*Ocultar/ }));
+    fireEvent.change(await screen.findByRole('textbox', { name: 'Objeto / necessidade' }), { target: { value: 'Aquisição de água mineral sem gás' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Confirmar revisão' }));
+    await waitFor(() => expect(outcome?.dados?.revisao_confirmada).toEqual({ revision_id: 'rev-2', changed: true }));
+    expect(outcome.dados.resultado_revisao).toBe('confirmada');
+    expect(commands).toEqual([{ base_revision: 'rev-1', command_id: expect.any(String),
+      descricao_necessidade: 'Aquisição de água mineral sem gás',
+      criterios: { objeto: 'Aquisição de água mineral sem gás', sinonimos_tecnicos: ['água mineral'] } }]);
+    await waitFor(() => expect(screen.getByRole('dialog', { name: 'Pesquisa' })).toBe(dialog));
+    await waitFor(() => expect(screen.getByText('Aquisição de água mineral sem gás')).toBeDefined());
+  });
+
+  it('does not overwrite a manual edit or accept a stale Maestro proposal, and reports local cancellation', async () => {
+    const id = 'ws-maestro-protection';
+    useWorkspaceStore.setState({ activeTab: 'workspace', isLoadingWorkspace: false,
+      currentWorkspace: { id, nome: 'Pesquisa', active_referential_revision: 'rev-2' }, activeThreadId: 'default',
+    });
+    const fetch = vi.fn(async url => ({ ok: true, json: async () => {
+      if (url.endsWith('/analysis-criteria')) return { version: 0, text: '' };
+      if (url.endsWith('/referential-edit')) return { base_revision: 'rev-2', descricao_necessidade: 'Objeto vigente',
+        criterios: { objeto: 'Objeto vigente' }, legacy_pending: null };
+      return { workspace_id: id, referential_revision: 'rev-2', objeto: 'Objeto vigente', entry_reference: { itens: [] }, sources: [] };
+    } }));
+    vi.stubGlobal('fetch', fetch);
+    render(<App />);
+    const tool = createInterfaceNavegarTool(id);
+    const call = (revision, description, toolCallId) => tool.execute({ destino: { acao: 'propor_revisao_referencial',
+      base_revision: revision, descricao_necessidade: description } }, { toolCallId });
+    let stale;
+    await act(async () => { stale = await call('rev-1', 'Proposta antiga', 'stale'); });
+    expect(stale.dados.entrega).toBe('indisponivel');
+    expect(screen.queryByRole('dialog', { name: 'Pesquisa' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Consultar referencial' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Editar referencial' }));
+    fireEvent.change(await screen.findByRole('textbox', { name: 'Objeto / necessidade' }), { target: { value: 'Minha edição local' } });
+    let blocked;
+    await act(async () => { blocked = await call('rev-2', 'Outra proposta', 'blocked'); });
+    expect(blocked.dados.entrega).toBe('indisponivel');
+    expect(screen.getByRole('textbox', { name: 'Objeto / necessidade' }).value).toBe('Minha edição local');
+    fireEvent.click(screen.getByRole('button', { name: 'Cancelar edição' }));
+    let outcome;
+    act(() => { void call('rev-2', 'Nova proposta', 'cancel').then(value => { outcome = value; }); });
+    await screen.findByRole('region', { name: 'Objeto / necessidade — alterações' });
+    expect(outcome).toBeUndefined();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancelar edição' }));
+    await waitFor(() => expect(outcome?.dados?.resultado_revisao).toBe('cancelada'));
+    expect(outcome.dados.revisao_confirmada).toBeUndefined();
+    expect(fetch.mock.calls.some(([, options]) => options?.method === 'POST')).toBe(false);
+  });
+
+  function structuredProposalFixture(id) {
+    const a = { item_key: 'stable-a', numero: '1', descricao: 'Água mineral', especificacao: 'Sem gás', unidade: 'GL', quantidade: 10,
+      incluir_na_pesquisa: true, source_refs: ['source-a'], base_oficial: null, confirmacao_excepcional: false };
+    const b = { item_key: 'stable-b', numero: '2', descricao: 'Copo', unidade: 'PCT', quantidade: 5,
+      incluir_na_pesquisa: true, source_refs: [], base_oficial: null, confirmacao_excepcional: false };
+    const reference = { itens: [a, b], fonte_ids: ['source-a', 'source-b'], source_hashes: { 'source-a': 'hash-a', 'source-b': 'hash-b' }, selected_source_ids: ['source-a'] };
+    const criteria = { objeto: 'Água e copos', entry_reference: reference, sinonimos_tecnicos: ['água'] };
+    const commands = [];
+    let revision = 'rev-1';
+    useWorkspaceStore.setState({ activeTab: 'workspace', isLoadingWorkspace: false,
+      currentWorkspace: { id, nome: 'Pesquisa', active_referential_revision: revision }, activeThreadId: 'default' });
+    const fetch = vi.fn(async (url, options = {}) => {
+      const response = body => ({ ok: true, status: 200, json: async () => body });
+      if (url.endsWith('/analysis-criteria')) return response({ version: 0, text: '' });
+      if (url.endsWith('/referential-edit')) return response({ base_revision: revision, descricao_necessidade: 'Água e copos', criterios: criteria, legacy_pending: null });
+      if (url.endsWith('/referential-edit/sources')) return response({ referential_revision: revision, sources: [
+        { source_id: 'source-a', name: 'TR.pdf', selected: true }, { source_id: 'source-b', name: 'ETP.pdf', selected: false },
+      ] });
+      if (url.endsWith('/referential-revisions/confirm') && options.method === 'POST') {
+        commands.push(JSON.parse(options.body)); revision = 'rev-2'; return response({ revision_id: revision, changed: true });
+      }
+      if (url.endsWith(`/workspace/${id}`)) return response({ id, nome: 'Pesquisa', active_referential_revision: revision, descricao_necessidade: 'Água e copos', criterios_json: JSON.stringify(criteria) });
+      if (url.endsWith('/candidate-decisions')) return response([]);
+      return response({ workspace_id: id, referential_revision: revision, objeto: 'Água e copos', entry_reference: reference, sources: [] });
+    });
+    vi.stubGlobal('fetch', fetch);
+    render(<App />);
+    const tool = createInterfaceNavegarTool(id);
+    const call = (proposal, toolCallId, abortSignal) => tool.execute({ destino: { acao: 'propor_revisao_referencial', base_revision: 'rev-1', ...proposal } }, { toolCallId, abortSignal });
+    return { a, b, reference, criteria, commands, call, fetch };
+  }
+
+  it('proposes a complete item list without allowing Maestro to assign protected fields or identities', async () => {
+    const { a, reference, criteria, commands, call } = structuredProposalFixture('ws-maestro-items');
+    const existing = { item_key: a.item_key, numero: '1', descricao: 'Água mineral\n\nSem gás', unidade: 'GL', quantidade: 20, incluir_na_pesquisa: true };
+    const added = { item_key: null, numero: '3', descricao: 'Suporte', unidade: 'UN', quantidade: 2, incluir_na_pesquisa: true };
+    for (const itens of [[{ ...existing, item_key: 'foreign' }], [existing, existing], [{ ...existing, source_refs: ['invented'] }]]) {
+      let rejected;
+      await act(async () => { rejected = await call({ itens }, 'invalid'); });
+      expect(rejected.dados.entrega).toBe('indisponivel');
+      expect(screen.queryByRole('dialog', { name: 'Pesquisa' })).toBeNull();
+    }
+    let outcome;
+    act(() => { void call({ itens: [existing, added] }, 'items').then(value => { outcome = value; }); });
+    await screen.findByRole('dialog', { name: 'Pesquisa' });
+    await waitFor(() => {
+      const grid = screen.getByRole('grid', { name: 'Itens editáveis do referencial' });
+      expect(grid.querySelector('[data-id="stable-a"] [data-field="quantidade"] del')?.textContent).toBe('10');
+      expect(grid.querySelector('[data-id="stable-a"] [data-field="quantidade"] ins')?.textContent).toBe('20');
+      expect(grid.textContent).toContain('Item incluído');
+      expect(grid.textContent).toContain('Item removido');
+    });
+    expect(commands).toHaveLength(0);
+    expect(outcome).toBeUndefined();
+    fireEvent.click(screen.getByRole('button', { name: 'Confirmar revisão' }));
+    await waitFor(() => expect(outcome?.dados?.resultado_revisao).toBe('confirmada'));
+    expect(commands).toEqual([{ base_revision: 'rev-1', command_id: expect.any(String), descricao_necessidade: 'Água e copos',
+      criterios: { ...criteria, entry_reference: { ...reference, itens: [
+        { ...existing, source_refs: a.source_refs, base_oficial: null, confirmacao_excepcional: false },
+        { ...added, item_key: expect.stringMatching(/^manual-[a-f0-9]{32}$/), source_refs: [], base_oficial: null, confirmacao_excepcional: false },
+      ] } } }]);
+  });
+
+  it('proposes only authorized sources from the revision catalog without altering provenance', async () => {
+    const { criteria, reference, commands, call } = structuredProposalFixture('ws-maestro-sources');
+    for (const selected_source_ids of [['foreign'], ['source-b', 'source-b']]) {
+      let rejected;
+      await act(async () => { rejected = await call({ selected_source_ids }, 'invalid-source'); });
+      expect(rejected.dados.entrega).toBe('indisponivel');
+      expect(screen.queryByRole('dialog', { name: 'Pesquisa' })).toBeNull();
+    }
+    let outcome;
+    act(() => { void call({ selected_source_ids: ['source-b'] }, 'sources').then(value => { outcome = value; }); });
+    const region = await screen.findByRole('region', { name: 'Alterações das fontes referenciais' });
+    expect(region.querySelector('del')?.textContent).toBe('TR.pdf');
+    expect(region.querySelector('ins')?.textContent).toBe('ETP.pdf');
+    expect(commands).toHaveLength(0);
+    expect(outcome).toBeUndefined();
+    fireEvent.click(screen.getByRole('button', { name: 'Confirmar revisão' }));
+    await waitFor(() => expect(outcome?.dados?.resultado_revisao).toBe('confirmada'));
+    expect(commands).toEqual([{ base_revision: 'rev-1', command_id: expect.any(String), descricao_necessidade: 'Água e copos',
+      criterios: { ...criteria, entry_reference: { ...reference, selected_source_ids: ['source-b'] } } }]);
+  });
+
+  it('keeps a local Maestro proposal across conversation changes and aborts only its original tool call', async () => {
+    const { commands, call } = structuredProposalFixture('ws-maestro-abort');
+    const controller = new AbortController();
+    let outcome;
+    act(() => { void call({ descricao_necessidade: 'Água e copos biodegradáveis' }, 'original', controller.signal).then(value => { outcome = value; }); });
+    await screen.findByRole('region', { name: 'Objeto / necessidade — alterações' });
+    fireEvent.click(screen.getByRole('button', { name: 'Fechar referencial' }));
+    act(() => useWorkspaceStore.setState({ activeThreadId: 'other-conversation' }));
+    let rejected;
+    await act(async () => { rejected = await call({ descricao_necessidade: 'Proposta concorrente' }, 'other'); });
+    expect(rejected.dados.entrega).toBe('indisponivel');
+    expect(outcome).toBeUndefined();
+    act(() => controller.abort());
+    await waitFor(() => expect(outcome?.dados?.resultado_revisao).toBe('nao_confirmada'));
+    expect(outcome.dados.revisao_confirmada).toBeUndefined();
+    fireEvent.click(screen.getByRole('button', { name: 'Consultar referencial' }));
+    const diff = await screen.findByRole('region', { name: 'Objeto / necessidade — alterações' });
+    expect(diff.querySelector('ins')?.textContent).toContain('biodegradáveis');
+    expect(commands).toHaveLength(0);
+    fireEvent.click(screen.getByRole('button', { name: 'Confirmar revisão' }));
+    await waitFor(() => expect(commands).toHaveLength(1));
+    expect(commands[0].descricao_necessidade).toBe('Água e copos biodegradáveis');
+    expect(outcome.dados.resultado_revisao).toBe('nao_confirmada');
   });
 
   it('warns about leaving the page while an unconfirmed edit remains in the open frontend', async () => {

@@ -1,4 +1,5 @@
 import { useWorkspaceStore } from '../store/workspaceStore';
+import { useReferentialEditStore } from '../store/referentialEditStore';
 import { z } from 'zod';
 import parameters from './interfaceNavegar.schema.json';
 
@@ -47,11 +48,68 @@ async function confirmPresentation(workspaceId, isCurrent, matches) {
   return false;
 }
 
+// The native frontend tool remains pending until the originating editor session
+// is explicitly confirmed/cancelled. No extra HITL, user message or global run lock.
+function awaitReferentialDecision(workspaceId, origin, abortSignal) {
+  const store = useReferentialEditStore;
+  return new Promise(resolve => {
+    let finished = false;
+    let unsubscribe = () => {};
+    const finish = value => {
+      if (finished) return;
+      finished = true;
+      unsubscribe();
+      abortSignal?.removeEventListener('abort', abort);
+      resolve(value);
+    };
+    const abort = () => finish({ kind: 'aborted' });
+    const inspect = () => {
+      const session = store.getState().sessions[workspaceId];
+      if (session?.maestroOrigin !== origin) finish({ kind: 'cancelled' });
+      else if (session.status === 'confirmed') finish({ kind: 'confirmed', receipt: session.result });
+    };
+    unsubscribe = store.subscribe(inspect);
+    abortSignal?.addEventListener('abort', abort, { once: true });
+    if (abortSignal?.aborted) { abort(); return; }
+    // A mounted editable dialog can receive the proposal directly. Otherwise
+    // the App opens its existing shared dialog through this local UI event.
+    const accepted = !window.dispatchEvent(new CustomEvent('app:open-referential-proposal', {
+      cancelable: true, detail: { workspaceId, origin },
+    }));
+    if (!accepted && !Array.from(document.querySelectorAll('[data-referential-workspace]')).some(
+      element => element.dataset.referentialWorkspace === String(workspaceId) && isVisible(element),
+    )) {
+      finish({ kind: 'not-presented' });
+      return;
+    }
+    inspect();
+  });
+}
+
+async function proposeReferential(workspaceId, destino, origin, isCurrent, abortSignal) {
+  const unavailable = message => result('indisponivel', message);
+  if (!origin.conversationId || !origin.toolCallId || !isCurrent()) return unavailable('Conversa de origem indisponível.');
+  if (!await useReferentialEditStore.getState().prepareMaestroProposal(workspaceId, destino, origin, isCurrent)) {
+    return unavailable('A revisão-base mudou ou já existe uma edição local. Nenhuma edição foi substituída.');
+  }
+  const decision = await awaitReferentialDecision(workspaceId, origin, abortSignal);
+  if (decision.kind === 'confirmed') {
+    const response = result('aplicada', 'O usuário confirmou a proposta no editor.');
+    return { ...response, dados: { ...response.dados, resultado_revisao: 'confirmada', revisao_confirmada: decision.receipt } };
+  }
+  if (decision.kind === 'cancelled') {
+    const response = result('aplicada', 'O usuário cancelou a edição; nenhuma revisão foi confirmada.');
+    return { ...response, dados: { ...response.dados, resultado_revisao: 'cancelada' } };
+  }
+  const response = result('emitida', 'A proposta não teve confirmação observada. Não afirme que o referencial mudou.');
+  return { ...response, dados: { ...response.dados, resultado_revisao: 'nao_confirmada' } };
+}
+
 export function createInterfaceNavegarTool(workspaceId, runtime) {
   return {
     toolName: 'interface_navegar',
     type: 'frontend',
-    description: 'Muda a apresentação reversível da interface para abrir, destacar, filtrar ou restaurar dados.',
+    description: 'Muda a apresentação reversível da interface para abrir, destacar, filtrar ou restaurar dados. Para propor uma revisão do referencial (objeto, itens ou seleção de fontes), use propor_revisao_referencial com a revisão-base do turno; somente o usuário confirma ou cancela no editor.',
     parameters,
     async execute(input, { abortSignal, toolCallId } = {}) {
       const get = useWorkspaceStore.getState;
@@ -65,7 +123,7 @@ export function createInterfaceNavegarTool(workspaceId, runtime) {
         && get().activeThreadId === conversationId
         && get().activeTab === 'workspace' && ownsCall();
       const unavailable = mensagem => result('indisponivel', mensagem);
-      if (!isCurrent() || !activeBrowser(workspaceId)) {
+      if (!isCurrent()) {
         return unavailable('O acervo deste workspace não está disponível na interface ativa.');
       }
       const parsed = inputSchema.safeParse(input);
@@ -74,6 +132,12 @@ export function createInterfaceNavegarTool(workspaceId, runtime) {
       let issued = false;
       try {
         const action = destino?.acao;
+        if (action === 'propor_revisao_referencial') {
+          const origin = { conversationId, toolCallId };
+          return await proposeReferential(workspaceId, destino, origin,
+            () => isCurrent() && !get().isLoadingWorkspace, abortSignal);
+        }
+        if (!activeBrowser(workspaceId)) return unavailable('O acervo deste workspace não está disponível na interface ativa.');
         let matches;
         let empty = false;
         if (action === 'abrir_contratacao' || action === 'destacar_contratacao') {

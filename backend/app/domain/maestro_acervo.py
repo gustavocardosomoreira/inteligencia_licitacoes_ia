@@ -303,9 +303,13 @@ def create_acervo_tools(
         reference = criteria.get("entry_reference") or {}
         targets = referentials.targets(db, workspace_id, revision_id)
         rows = []
+        edit_keys = {f"{revision_id}:item:{index}": row.get("item_key")
+                     for index, row in enumerate(reference.get("itens") or [], 1)}
         for target in targets:
             for item in [target, *target.get("items", [])]:
+                stable_key = edit_keys.get(item["key"])
                 rows.append({
+                    **({"item_key": stable_key} if isinstance(stable_key, str) and stable_key.strip() else {}),
                     "referencia": reference_item_id(workspace_id, item["key"]),
                     "identificador_original": _text(item.get("numero")),
                     "descricao": item["description"] or revision.descricao_necessidade,

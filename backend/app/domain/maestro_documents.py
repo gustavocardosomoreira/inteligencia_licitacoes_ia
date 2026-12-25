@@ -5,7 +5,7 @@ import json
 import math
 import re
 from collections import Counter
-from typing import Any, Literal, TypedDict
+from typing import Any, Literal, NotRequired, TypedDict
 
 from sqlalchemy.orm import Session
 
@@ -28,6 +28,7 @@ from app.workspace_core.referential_sources import ReferentialSourceCases, Refer
 
 class OrigemReferencia(TypedDict):
     tipo: Literal["referencia"]
+    catalogo_edicao: NotRequired[bool]
 
 
 class OrigemContratacao(TypedDict):
@@ -349,10 +350,12 @@ def create_document_index_tools(
         try:
             if not isinstance(origem, dict):
                 raise ValueError("Origem documental inválida.")
-            if origem.get("tipo") == "referencia" and set(origem) == {"tipo"}:
+            if origem.get("tipo") == "referencia" and set(origem) <= {"tipo", "catalogo_edicao"}:
                 if arquivo_pai is not None:
                     raise ValueError("A origem referência não possui manifesto de membros.")
-                sources = referential_sources.list_sources(db, context, workspace_id, referential_revision)
+                edit_catalog = origem.get("catalogo_edicao", False)
+                sources = (referential_sources.catalog_for_edit(db, context, workspace_id, referential_revision)
+                           if edit_catalog else referential_sources.list_sources(db, context, workspace_id, referential_revision))
                 rows = [
                     {
                         "referencia": referential_document_id(
@@ -361,7 +364,8 @@ def create_document_index_tools(
                         "nome": _text(entry.get("name")) or "Documento da necessidade",
                         "tipo": _text(entry.get("type")) or "documento",
                         "origem": "referencia", "contratacao": None,
-                        "disponibilidade": "desconhecida", "membro_de": None,
+                        "disponibilidade": "indisponivel" if edit_catalog and not entry["selected"] else "desconhecida", "membro_de": None,
+                        **({"source_id": entry["source_id"], "selecionada": entry["selected"]} if edit_catalog else {}),
                     }
                     for entry in sources["sources"]
                 ]

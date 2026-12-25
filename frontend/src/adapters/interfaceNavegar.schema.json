@@ -81,6 +81,99 @@
             "acao"
           ],
           "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "acao": {
+              "const": "propor_revisao_referencial"
+            },
+            "base_revision": {
+              "type": "string",
+              "minLength": 1
+            },
+            "descricao_necessidade": {
+              "type": "string",
+              "minLength": 1
+            },
+            "itens": {
+              "type": "array",
+              "description": "Lista final completa na ordem desejada. Omitir preserva os itens; [] remove todos. Campos protegidos são recuperados da base, nunca informados aqui.",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "item_key": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "Identidade estável retornada por itens_referencia_listar; null somente para um item novo."
+                  },
+                  "numero": {
+                    "type": "string",
+                    "minLength": 1,
+                    "pattern": "^[0-9]+(?:\\.[0-9]+)*$"
+                  },
+                  "descricao": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "unidade": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "quantidade": {
+                    "anyOf": [
+                      {
+                        "type": "number",
+                        "exclusiveMinimum": 0
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "incluir_na_pesquisa": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "item_key",
+                  "numero",
+                  "descricao",
+                  "unidade",
+                  "quantidade",
+                  "incluir_na_pesquisa"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "selected_source_ids": {
+              "type": "array",
+              "description": "Seleção final completa das fontes do catálogo autorizado; omitir preserva a seleção, [] retira todas.",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          },
+          "required": [
+            "acao",
+            "base_revision"
+          ],
+          "additionalProperties": false
         }
       ]
     }
