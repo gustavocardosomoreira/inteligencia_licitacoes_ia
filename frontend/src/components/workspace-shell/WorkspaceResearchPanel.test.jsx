@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import React from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { WorkspaceResearchPanel } from './WorkspaceResearchPanel';
 import { WorkspaceReferentialDialog } from './WorkspaceReferentialDialog';
 
@@ -182,4 +182,129 @@ it('omits accordions without content', async () => {
   const { container } = render(<WorkspaceResearchPanel workspace={workspace} analysisCriteriaText={' \n '} />);
   await screen.findByText('Nenhum item estruturado neste referencial.');
   expect(container.querySelector('details')).toBeNull();
+});
+
+it('compares the confirmed revision with its predecessor in the same grid on demand', async () => {
+  const prior = { ...projection.entry_reference.itens[0], descricao: 'Notebook 8 GB', quantidade: 2 };
+  const history = [
+    { revision_id: 'rev-1', sequence: 1, descricao_necessidade: 'Compra de notebooks', criterios: { entry_reference: { itens: [prior, { item_key: 'removed', numero: '3', descricao: 'Monitor', quantidade: 1, unidade: 'UN' }] } } },
+    { revision_id: 'rev-2', sequence: 2, descricao_necessidade: 'Compra de notebooks', criterios: { entry_reference: projection.entry_reference } },
+  ];
+  const fetch = vi.fn(async url => url.endsWith('/referential-revisions') ? response(history) : response({ ...projection, objeto: 'Compra de notebooks' }));
+  vi.stubGlobal('fetch', fetch);
+  render(<WorkspaceReferentialDialog workspace={workspace} onClose={() => {}} />);
+  const grid = await screen.findByRole('grid', { name: 'Itens do referencial' });
+  expect(fetch).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByRole('button', { name: 'Mostrar alterações da revisão' }));
+  const toggle = await screen.findByRole('button', { name: /4 alterações.*Ocultar/ });
+  // Loading the comparison and reconciling Data Grid cells are separate updates.
+  const expectVisibleDiff = () => {
+    expect(screen.getByRole('grid', { name: 'Itens do referencial' })).toBe(grid);
+    const first = grid.querySelector('[data-id="a"]');
+    expect(first?.querySelector('[data-field="descricao"] del')?.textContent, first?.outerHTML).toBe('8');
+    expect(first?.querySelector('[data-field="descricao"] ins')?.textContent).toBe('16');
+    expect(first?.querySelector('[data-field="quantidade"] del')?.textContent).toBe('2');
+    expect(first?.querySelector('[data-field="quantidade"] ins')?.textContent).toBe('4');
+    expect(grid.querySelector('[data-id="removed"]')?.textContent).toContain('Item removido');
+    expect(grid.querySelector('[data-id="b"]')?.textContent).toContain('Item incluído');
+  };
+  await waitFor(expectVisibleDiff);
+  fireEvent.click(toggle);
+  await waitFor(() => {
+    expect(screen.getByRole('grid', { name: 'Itens do referencial' })).toBe(grid);
+    expect(grid.querySelector('[data-id="removed"]')).toBeNull();
+    expect(grid.querySelector('del, ins')).toBeNull();
+    expect(grid.querySelector('[data-id="a"] [data-field="descricao"]')?.textContent).toContain('Notebook 16 GB');
+    expect(grid.querySelector('[data-id="a"] [data-field="quantidade"]')?.textContent).toBe('4');
+  });
+  fireEvent.click(screen.getByRole('button', { name: /4 alterações.*Mostrar/ }));
+  await waitFor(expectVisibleDiff);
+  expect(fetch).toHaveBeenCalledTimes(2);
+});
+
+it('shows confirmed source membership changes with downloads bound to their own revisions', async () => {
+  const hashes = { tr: 'hash-tr', etp: 'hash-etp' };
+  const reference = { ...projection.entry_reference, source_hashes: hashes, selected_source_ids: ['etp'] };
+  const current = { ...projection, objeto: 'Compra de notebooks', entry_reference: reference, sources: [{ source_id: 'etp', name: 'ETP.pdf' }] };
+  const history = [
+    { revision_id: 'rev-1', sequence: 1, descricao_necessidade: current.objeto, criterios: { entry_reference: { ...reference, selected_source_ids: ['tr'] } } },
+    { revision_id: 'rev-2', sequence: 2, descricao_necessidade: current.objeto, criterios: { entry_reference: reference } },
+  ];
+  vi.stubGlobal('fetch', vi.fn(async url => {
+    if (url.endsWith('/referential-revisions')) return response(history);
+    if (url.endsWith('/referential-edit/sources')) return response({ referential_revision: 'rev-2', sources: [
+      { source_id: 'tr', name: 'TR.pdf', selected: false, sha256: hashes.tr },
+      { source_id: 'etp', name: 'ETP.pdf', selected: true, sha256: hashes.etp },
+    ] });
+    return response(current);
+  }));
+  render(<WorkspaceResearchPanel workspace={workspace} />);
+  await screen.findByRole('link', { name: 'ETP.pdf' });
+  fireEvent.click(screen.getByRole('button', { name: 'Mostrar alterações da revisão' }));
+  const sources = await screen.findByRole('region', { name: 'Alterações das fontes referenciais' });
+  expect(sources.querySelector('del').closest('a').getAttribute('href')).toBe('/api/workspace/ws-1/entry-sources/tr?referential_revision=rev-1');
+  expect(sources.querySelector('ins').closest('a').getAttribute('href')).toBe('/api/workspace/ws-1/entry-sources/etp?referential_revision=rev-2');
+  expect(sources.textContent).toContain('Fonte retirada');
+  expect(sources.textContent).toContain('Fonte incluída');
+  fireEvent.click(screen.getByRole('button', { name: /2 alterações.*Ocultar/ }));
+  expect(screen.queryByText('TR.pdf')).toBeNull();
+  expect(screen.getByRole('link', { name: 'ETP.pdf' })).toBeDefined();
+});
+
+it('reports an unavailable history read and retries without inventing a predecessor for the first revision', async () => {
+  let reads = 0;
+  const first = { ...projection, referential_revision: 'rev-1' };
+  vi.stubGlobal('fetch', vi.fn(async url => url.endsWith('/referential-revisions')
+    ? (++reads === 1 ? response({}, 503) : response([{ revision_id: 'rev-1', sequence: 1, criterios: { entry_reference: first.entry_reference } }]))
+    : response(first)));
+  render(<WorkspaceResearchPanel workspace={{ ...workspace, active_referential_revision: 'rev-1' }} />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Mostrar alterações da revisão' }));
+  expect(await screen.findByRole('alert')).toHaveProperty('textContent', 'Não foi possível consultar as alterações da revisão.');
+  fireEvent.click(screen.getByRole('button', { name: 'Tentar consultar alterações novamente' }));
+  expect(await screen.findByText('Nenhuma revisão anterior para comparar.')).toBeDefined();
+  expect(screen.getByRole('grid', { name: 'Itens do referencial' }).querySelector('del, ins')).toBeNull();
+});
+
+it('aborts an obsolete history comparison when switching to another Workspace', async () => {
+  let resolveHistory;
+  const history = new Promise(resolve => { resolveHistory = resolve; });
+  const fetch = vi.fn(async url => {
+    if (url.endsWith('/referential-revisions')) return history;
+    if (url.includes('/ws-2/')) return response({ ...projection, workspace_id: 'ws-2', entry_reference: { itens: [] } });
+    return response(projection);
+  });
+  vi.stubGlobal('fetch', fetch);
+  const view = render(<WorkspaceResearchPanel key="ws-1" workspace={workspace} />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Mostrar alterações da revisão' }));
+  view.rerender(<WorkspaceResearchPanel key="ws-2" workspace={{ ...workspace, id: 'ws-2' }} />);
+  await screen.findByText('Nenhum item estruturado neste referencial.');
+  expect(fetch.mock.calls.find(([url]) => url.endsWith('/referential-revisions'))[1].signal.aborted).toBe(true);
+  await act(async () => { resolveHistory(response([])); await history; });
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(screen.queryByText('Notebook 16 GB')).toBeNull();
+  expect(screen.getByRole('button', { name: 'Mostrar alterações da revisão' })).toBeDefined();
+});
+
+it('keeps the full quantity and unit differences readable in the narrow layout', async () => {
+  vi.stubGlobal('matchMedia', vi.fn().mockImplementation(query => ({ matches: query === '(max-width: 560px)', media: query, addEventListener() {}, removeEventListener() {} })));
+  const current = { ...projection, objeto: 'Compra de notebooks' };
+  const priorItems = [{ ...projection.entry_reference.itens[0], unidade: 'KIT', quantidade: 2.5 }, projection.entry_reference.itens[1]];
+  const history = [
+    { revision_id: 'rev-1', sequence: 1, descricao_necessidade: current.objeto, criterios: { entry_reference: { itens: priorItems } } },
+    { revision_id: 'rev-2', sequence: 2, descricao_necessidade: current.objeto, criterios: { entry_reference: current.entry_reference } },
+  ];
+  vi.stubGlobal('fetch', vi.fn(async url => url.endsWith('/referential-revisions') ? response(history) : response(current)));
+  render(<WorkspaceResearchPanel workspace={workspace} />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Mostrar alterações da revisão' }));
+  await screen.findByRole('button', { name: /2 alterações.*Ocultar/ });
+  const grid = screen.getByRole('grid', { name: 'Itens do referencial' });
+  expect(grid.getAttribute('aria-colcount')).toBe('2');
+  // The toggle reflects the loaded history before Data Grid has necessarily
+  // finished reconciling its existing rows. Wait for the actual cell content.
+  await waitFor(() => {
+    const metadata = grid.querySelector('[data-id="a"] .workspace-reference-mobile-meta');
+    expect(metadata).not.toBeNull();
+    expect(Array.from(metadata.querySelectorAll('del')).map(node => node.textContent), metadata.outerHTML).toEqual(['KIT', '2,5']);
+    expect(Array.from(metadata.querySelectorAll('ins')).map(node => node.textContent), metadata.outerHTML).toEqual(['UN', '4']);
+  });
 });

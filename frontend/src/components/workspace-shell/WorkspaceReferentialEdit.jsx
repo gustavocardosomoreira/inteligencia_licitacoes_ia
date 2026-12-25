@@ -1,11 +1,14 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { Button, Stack, TextField } from '@mui/material';
 import { ReferentialSourcesEditor } from './ReferentialSourcesEditor';
 import { ReferentialItemsEditor } from './ReferentialItemsEditor';
 import { baseItems, completeDescription, structuredConflicts } from '../../store/referentialEditItems';
+import { compareItems, compareSources } from './referentialDiff.js';
+import { DiffToggle, InlineDiff } from './ReferentialDiffView.jsx';
 import { useReferentialEditStore } from '../../store/referentialEditStore';
 
 export function WorkspaceReferentialEdit({ workspaceId, session, onConfirmed }) {
+  const [showDiffs, setShowDiffs] = useState(false);
   const { begin, cancel, setDescription, confirm, retryRefresh, readLatest, adoptLatest } = useReferentialEditStore.getState();
   if (session.status === 'loading') return <p role="status">Carregando base de edição…</p>;
   if (session.status === 'load-error') return <section>
@@ -22,15 +25,22 @@ export function WorkspaceReferentialEdit({ workspaceId, session, onConfirmed }) 
   const conflicts = structuredConflicts(session);
   const overlapping = conflicts.items || conflicts.sources;
   const conflict = session.status === 'conflict';
+  const items = baseItems(session.base);
+  const itemDiff = compareItems(items, session.items ?? items);
+  const sourceDiff = compareSources(session.sourceCatalog?.sources, session.selectedSources);
+  const count = itemDiff.count + sourceDiff.count + Number(session.description.trim() !== session.base.descricao_necessidade.trim());
+  const comparing = showDiffs && count > 0 && !conflict;
   return <Stack component="form" spacing={2} onSubmit={event => { event.preventDefault(); void confirm(workspaceId, onConfirmed); }}>
     <p>Base de edição: {session.base.base_revision}</p>
     <small>As alterações ficam apenas nesta sessão. Fechar ou recarregar a página descarta as edições não confirmadas.</small>
     {session.base.legacy_pending && <p role="alert">Há uma edição legada pendente. A confirmação está bloqueada até sua resolução explícita.</p>}
-    <TextField label="Objeto / necessidade" multiline minRows={3} fullWidth autoFocus
-      value={session.description} disabled={saving || session.loadingLatest} onChange={event => setDescription(workspaceId, event.target.value)} />
-    {session.description !== session.base.descricao_necessidade && <p>Objeto anterior: {session.base.descricao_necessidade}</p>}
-    {session.base.criterios.entry_reference?.source_hashes && <ReferentialSourcesEditor workspaceId={workspaceId} session={session} disabled={saving || conflict} />}
-    {Array.isArray(baseItems(session.base)) && <ReferentialItemsEditor workspaceId={workspaceId} rows={session.items ?? baseItems(session.base)} disabled={saving || conflict} />}
+    <DiffToggle count={conflict ? 0 : count} shown={comparing} onToggle={() => setShowDiffs(value => !value)} />
+    {comparing ? <section aria-label="Objeto / necessidade — alterações">
+      <h3>Objeto / necessidade</h3><InlineDiff before={session.base.descricao_necessidade} after={session.description.trim()} words />
+    </section> : <TextField label="Objeto / necessidade" multiline minRows={3} fullWidth autoFocus
+      value={session.description} disabled={saving || session.loadingLatest} onChange={event => setDescription(workspaceId, event.target.value)} />}
+    {session.base.criterios.entry_reference?.source_hashes && <ReferentialSourcesEditor workspaceId={workspaceId} session={session} comparison={comparing ? sourceDiff : null} disabled={saving || conflict} />}
+    {Array.isArray(baseItems(session.base)) && <ReferentialItemsEditor workspaceId={workspaceId} rows={session.items ?? items} baseRows={items} comparison={comparing ? itemDiff : null} disabled={saving || conflict} />}
     {session.error && <p role="alert">{session.error}</p>}
     {conflict && <section aria-label="Conflito de revisão">
       {session.loadingLatest && <p role="status">Consultando revisão vigente…</p>}

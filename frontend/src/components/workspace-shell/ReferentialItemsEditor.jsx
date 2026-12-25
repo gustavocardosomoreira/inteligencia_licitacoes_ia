@@ -3,6 +3,8 @@ import { Button, IconButton } from '@mui/material';
 import { ArrowUp, ArrowDown, Trash2 } from 'lucide-react';
 import { DataGrid } from '@mui/x-data-grid';
 import { ptBR } from '@mui/x-data-grid/locales';
+import { ItemDescriptionDiff, ItemDiff } from './ReferentialDiffView.jsx';
+import { itemText } from './referentialDiff.js';
 import { completeDescription } from '../../store/referentialEditItems';
 import { useReferentialEditStore } from '../../store/referentialEditStore';
 
@@ -13,17 +15,28 @@ const stopCellKey = event => {
   if (event.key === 'Enter' && event.target.tagName !== 'TEXTAREA') event.preventDefault();
 };
 
-export function ReferentialItemsEditor({ workspaceId, rows, disabled }) {
+export function ReferentialItemsEditor({ workspaceId, rows, baseRows, disabled, comparison }) {
   const setItemField = useReferentialEditStore(state => state.setItemField);
   const addItem = useReferentialEditStore(state => state.addItem);
   const removeItem = useReferentialEditStore(state => state.removeItem);
   const moveItem = useReferentialEditStore(state => state.moveItem);
+  const comparing = Boolean(comparison);
+  const baseById = useMemo(() => new Map((baseRows || []).map(row => [row.item_key, row])), [baseRows]);
   const columns = useMemo(() => {
     const input = (field, label, row, tabIndex, value, multiline = false) => {
-      const props = { 'aria-label': `${label} do item ${row.numero}`, value, tabIndex, disabled,
+      const prior = baseById.get(row.item_key);
+      const changed = !prior || itemText(prior, field) !== itemText(row, field);
+      const props = { className: changed ? 'referential-edit-changed' : undefined, 'aria-label': `${label} do item ${row.numero}`, value, tabIndex, disabled,
         onChange: event => setItemField(workspaceId, row.item_key, field, event.target.value), onKeyDown: stopCellKey };
       return multiline ? <textarea {...props} rows={3} /> : <input {...props} inputMode={field === 'quantidade' ? 'decimal' : undefined} />;
     };
+    if (comparing) return [
+      { field: 'numero', headerName: '#', width: 74, renderCell: ({ row }) => <ItemDiff row={row} field="numero" /> },
+      { field: 'descricao', headerName: 'Descrição', flex: 1, minWidth: 160, renderCell: ({ row }) => <ItemDescriptionDiff row={row} /> },
+      { field: 'unidade', headerName: 'Unid.', width: 80, renderCell: ({ row }) => <ItemDiff row={row} field="unidade" /> },
+      { field: 'quantidade', headerName: 'Qtd.', width: 80, renderCell: ({ row }) => <ItemDiff row={row} field="quantidade" /> },
+      { field: 'incluir_na_pesquisa', headerName: 'Pesquisar', width: 100, renderCell: ({ row }) => <ItemDiff row={row} field="incluir_na_pesquisa" /> },
+    ];
     return [
       { field: 'numero', headerName: '#', width: 74, renderCell: ({ row, tabIndex }) => input('numero', 'Número', row, tabIndex, row.numero ?? '') },
       { field: 'descricao', headerName: 'Descrição', flex: 1, minWidth: 160, renderCell: ({ row, tabIndex }) => (
@@ -53,13 +66,14 @@ export function ReferentialItemsEditor({ workspaceId, rows, disabled }) {
         </div>;
       } },
     ];
-  }, [workspaceId, disabled, setItemField, moveItem, removeItem]);
+  }, [workspaceId, disabled, setItemField, moveItem, removeItem, comparing, baseById]);
   return <section aria-label="Editar itens do referencial" className="workspace-reference-grid-wrap workspace-reference-grid-edit">
     <h3>Itens do referencial</h3>
-    <Button type="button" size="small" disabled={disabled} onClick={() => addItem(workspaceId)}>Adicionar item</Button>
+    {comparison?.orderChanged && <small>Ordem dos itens alterada</small>}
+    {!comparing && <Button type="button" size="small" disabled={disabled} onClick={() => addItem(workspaceId)}>Adicionar item</Button>}
     <DataGrid aria-label="Itens editáveis do referencial" className="workspace-reference-grid"
       localeText={{ ...ptBR.components.MuiDataGrid.defaultProps.localeText, noRowsLabel: 'Nenhum item. Adicione os itens do referencial.' }}
-      rows={rows} columns={columns} getRowId={itemId} getRowHeight={autoRowHeight} autoHeight
+      rows={comparison?.rows ?? rows} columns={columns} getRowId={itemId} getRowHeight={autoRowHeight} autoHeight
       disableColumnMenu disableColumnSorting disableColumnFilter disableColumnResize disableRowSelectionOnClick rowSelection={false}
       showCellVerticalBorder showColumnVerticalBorder columnHeaderHeight={36}
       pageSizeOptions={[25]} initialState={{ pagination: { paginationModel: { pageSize: 25 } } }} />

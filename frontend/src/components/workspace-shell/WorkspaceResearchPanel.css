@@ -66,3 +66,23 @@
 
 .workspace-reference-grid.MuiDataGrid-root .MuiDataGrid-cell[data-field="numero"] { font-weight: 700; }
 .workspace-reference-grid.MuiDataGrid-root .MuiDataGrid-cell[data-field="quantidade"] { font-variant-numeric: tabular-nums; }
+
+/* Approved Stitch inline comparison: no cell backgrounds or stacked values. */
+.referential-diff-inline { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 6px; min-width: 0; max-width: 100%; font: inherit; line-height: 1.4; white-space: pre-wrap; overflow-wrap: anywhere; }
+.referential-diff-inline.referential-diff-words { display: inline; }
+.referential-diff-inline del { color: #a94442; font-weight: 400; text-decoration: line-through; background: transparent; }
+.referential-diff-inline ins { color: #166534; font-weight: 500; text-decoration: none; background: transparent; }
+.referential-diff-words del + ins { margin-inline-start: .2em; }
+.referential-diff-same { white-space: pre-wrap; overflow-wrap: anywhere; }
+.referential-diff-toggle { align-self: flex-end; display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; border: 1px solid #e2e8f0; border-radius: 999px; padding: 2px 8px; background: #f8fafc; color: #475569; font: inherit; font-size: 11.5px; font-weight: 600; cursor: pointer; }
+.referential-diff-toggle:hover { background: #f1f5f9; border-color: #cbd5e1; }
+.referential-diff-toggle:focus-visible { outline: 2px solid #0284c7; outline-offset: 2px; }
+.referential-diff-minus { color: #b91c1c; font-weight: 700; }
+.referential-diff-plus { color: #15803d; font-weight: 700; }
+.referential-diff-toggle-action { color: #0369a1; }
+
+.referential-diff-sources { display: flex; flex-wrap: wrap; gap: 6px 14px; list-style: none; margin: 0; padding: 0; }
+.referential-diff-sources small { color: #475569; }
+
+.referential-diff-controls { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; color: #64748b; }
+.referential-diff-toggle:disabled { cursor: default; opacity: .65; }

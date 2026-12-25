@@ -420,3 +420,115 @@ it('does not overwrite a pending legacy projection through the normal editor', a
   expect(requests).toHaveLength(0);
   fireEvent.click(screen.getByRole('button', { name: 'Cancelar edição' }));
 });
+
+it('shows the Stitch inline diff in the same cells and hides it without an extra confirmation step', async () => {
+  const rows = [{ ...itemRows[0], descricao: 'Água mineral com gás, 20 litros', especificacao: null }, itemRows[1]];
+  const { requests } = backend({ ...itemBase, criterios: { ...itemBase.criterios, entry_reference: { itens: rows } } });
+  openEditor({ ...workspace, id: 'edit-inline-diff' });
+  await edit('Aquisição de água sem gás');
+  fireEvent.change(screen.getByRole('textbox', { name: 'Descrição do item 1' }), { target: { value: 'Água mineral sem gás, 20 litros' } });
+  fireEvent.change(screen.getByRole('textbox', { name: 'Unidade do item 1' }), { target: { value: 'GL' } });
+  fireEvent.change(screen.getByRole('textbox', { name: 'Quantidade do item 1' }), { target: { value: '8,5' } });
+  const toggle = screen.getByRole('button', { name: /4 alterações.*Mostrar/ });
+  expect(screen.getByRole('button', { name: 'Confirmar revisão' }).disabled).toBe(false);
+  fireEvent.click(toggle);
+  const grid = screen.getByRole('grid', { name: 'Itens editáveis do referencial' });
+  await waitFor(() => {
+    const description = grid.querySelector('[role="gridcell"][data-field="descricao"]');
+    expect(description?.querySelector('del')?.textContent, description?.outerHTML).toBe('com');
+    expect(description?.querySelector('ins')?.textContent).toBe('sem');
+    expect(description.textContent.match(/Água mineral/g)).toHaveLength(1);
+    expect(description.textContent.match(/gás, 20 litros/g)).toHaveLength(1);
+    const quantity = grid.querySelector('[role="gridcell"][data-field="quantidade"]');
+    expect(quantity?.querySelector('del')?.textContent).toBe('4');
+    expect(quantity?.querySelector('ins')?.textContent).toBe('8,5');
+    const unit = grid.querySelector('[role="gridcell"][data-field="unidade"]');
+    expect(unit?.querySelector('del')?.textContent).toBe('UN');
+    expect(unit?.querySelector('ins')?.textContent).toBe('GL');
+  });
+  expect(screen.getByRole('region', { name: 'Objeto / necessidade — alterações' }).querySelector('ins').textContent).toBe(' sem gás');
+  expect(screen.getAllByRole('grid')).toHaveLength(1);
+  expect(requests).toHaveLength(0);
+  fireEvent.click(screen.getByRole('button', { name: /4 alterações.*Ocultar/ }));
+  expect((await screen.findByRole('textbox', { name: 'Quantidade do item 1' })).value).toBe('8,5');
+  fireEvent.click(screen.getByRole('button', { name: /4 alterações.*Mostrar/ }));
+  confirm();
+  await waitFor(() => expect(requests).toHaveLength(1));
+  expect(requests[0].criterios.entry_reference.itens[0].quantidade).toBe(8.5);
+});
+
+it('shows included and removed rows by stable identity and source selection without a duplicate table', async () => {
+  const { requests } = backend(sourceBase, undefined, () => response(sourceCatalog));
+  openEditor({ ...workspace, id: 'edit-diff-structure' });
+  await screen.findByRole('textbox', { name: 'Descrição do item 1' });
+  fireEvent.click(screen.getByRole('button', { name: 'Remover item 2' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Adicionar item' }));
+  fireEvent.change(await screen.findByRole('textbox', { name: 'Descrição do item 2' }), { target: { value: 'Cadeira' } });
+  fireEvent.change(screen.getByRole('textbox', { name: 'Unidade do item 2' }), { target: { value: 'UN' } });
+  fireEvent.click(await screen.findByRole('checkbox', { name: 'TR.pdf' }));
+  fireEvent.click(screen.getByRole('checkbox', { name: 'ETP.pdf' }));
+  fireEvent.click(screen.getByRole('button', { name: /4 alterações.*Mostrar/ }));
+  const grid = screen.getByRole('grid', { name: 'Itens editáveis do referencial' });
+  await waitFor(() => {
+    const removed = grid.querySelector('[data-id="original-b"]');
+    expect(removed?.querySelector('[data-field="descricao"] del')?.textContent, removed?.outerHTML).toBe('Mesa');
+    expect(removed.textContent).toContain('Item removido');
+    const added = Array.from(grid.querySelectorAll('[role="row"]')).find(row => row.textContent.includes('Item incluído'));
+    expect(added?.querySelector('[data-field="descricao"] ins')?.textContent).toBe('Cadeira');
+    expect(added.dataset.id).not.toBe('original-b');
+  });
+  const sources = screen.getByRole('region', { name: 'Alterações das fontes referenciais' });
+  expect(sources.querySelector('del').textContent).toBe('TR.pdf');
+  expect(sources.querySelector('ins').textContent).toBe('ETP.pdf');
+  expect(sources.textContent).toContain('Fonte retirada');
+  expect(sources.textContent).toContain('Fonte incluída');
+  expect(requests).toHaveLength(0);
+  fireEvent.click(screen.getByRole('button', { name: /4 alterações.*Ocultar/ }));
+  expect((await screen.findByRole('textbox', { name: 'Descrição do item 2' })).value).toBe('Cadeira');
+  expect(screen.getByRole('checkbox', { name: 'TR.pdf' }).checked).toBe(false);
+  expect(screen.getByRole('checkbox', { name: 'ETP.pdf' }).checked).toBe(true);
+  confirm();
+  await waitFor(() => expect(requests).toHaveLength(1));
+  expect(requests[0].criterios.entry_reference.itens.map(row => row.descricao)).toEqual(['Notebook', 'Cadeira']);
+  expect(requests[0].criterios.entry_reference.selected_source_ids).toEqual(['source-b']);
+});
+
+it('compares complete descriptions without losing punctuation or spacing and treats equivalent quantities as unchanged', async () => {
+  const description = 'Notebook  16 GB,\nSSD 512 GB.';
+  const rows = [{ ...itemRows[0], descricao: description, especificacao: null }, itemRows[1]];
+  const { requests } = backend({ ...itemBase, criterios: { ...itemBase.criterios, entry_reference: { itens: rows } } });
+  openEditor({ ...workspace, id: 'edit-diff-spacing' });
+  await screen.findByRole('textbox', { name: 'Descrição do item 1' });
+  fireEvent.change(screen.getByRole('textbox', { name: 'Quantidade do item 1' }), { target: { value: '4,0' } });
+  expect(screen.queryByRole('button', { name: /alteração.*Mostrar/ })).toBeNull();
+  const changed = 'Notebook  16 GB,\nSSD 1 TB.';
+  fireEvent.change(screen.getByRole('textbox', { name: 'Descrição do item 1' }), { target: { value: changed } });
+  fireEvent.click(screen.getByRole('button', { name: /1 alteração.*Mostrar/ }));
+  await waitFor(() => {
+    const cell = screen.getByRole('grid', { name: 'Itens editáveis do referencial' }).querySelector('[data-id="original-a"] [data-field="descricao"] [role="group"]');
+    expect(cell).not.toBeNull();
+    const parts = Array.from(cell.children);
+    expect(parts.filter(part => part.tagName !== 'INS').map(part => part.textContent).join('')).toBe(description);
+    expect(parts.filter(part => part.tagName !== 'DEL').map(part => part.textContent).join('')).toBe(changed);
+    expect(cell.getAttribute('aria-label')).toContain('Anterior:');
+  });
+  expect(requests).toHaveLength(0);
+  fireEvent.click(screen.getByRole('button', { name: 'Cancelar edição' }));
+});
+
+it('identifies reordering without falsely marking unchanged cells as inserted or deleted', async () => {
+  const { requests } = backend(itemBase);
+  openEditor({ ...workspace, id: 'edit-diff-reorder' });
+  fireEvent.click(await screen.findByRole('button', { name: 'Mover item 2 para cima' }));
+  fireEvent.click(screen.getByRole('button', { name: /1 alteração.*Mostrar/ }));
+  const grid = screen.getByRole('grid', { name: 'Itens editáveis do referencial' });
+  expect(screen.getByText('Ordem dos itens alterada')).toBeDefined();
+  await waitFor(() => {
+    expect(Array.from(grid.querySelectorAll('[role="row"][data-id]')).map(row => row.dataset.id)).toEqual(['original-b', 'original-a']);
+    expect(grid.querySelector('[data-id="original-a"] [data-field="descricao"] textarea')).toBeNull();
+    expect(grid.querySelector('[data-id="original-a"] [data-field="descricao"]')?.textContent).toContain('Notebook');
+    expect(grid.querySelector('del, ins')).toBeNull();
+  });
+  expect(requests).toHaveLength(0);
+  fireEvent.click(screen.getByRole('button', { name: 'Cancelar edição' }));
+});

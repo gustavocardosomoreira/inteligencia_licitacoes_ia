@@ -77,3 +77,6 @@
 .workspace-reference-item-actions { display: flex; align-items: center; }
 .workspace-reference-source-edit { display: flex; flex-wrap: wrap; gap: 8px 14px; }
 .workspace-reference-source-edit label { overflow-wrap: anywhere; }
+
+/* Stitch editing mode: changed text is green, but the input stays editable. */
+.workspace-reference-grid-edit input.referential-edit-changed, .workspace-reference-grid-edit textarea.referential-edit-changed { color: #166534; font-weight: 500; }

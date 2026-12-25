@@ -3,6 +3,9 @@ import { FileText, FileSpreadsheet, ChevronLeft, ChevronRight, ChevronDown, Brai
 import { useMediaQuery } from '@mui/material';
 import { DataGrid, GridFooterContainer, gridPaginationModelSelector, gridPaginationRowCountSelector, useGridApiContext, useGridSelector } from '@mui/x-data-grid';
 import { API_BASE } from '../../config/api';
+import { DiffToggle, InlineDiff, ItemDescriptionDiff, ItemDiff } from './ReferentialDiffView.jsx';
+import { useConfirmedReferentialDiff } from './useConfirmedReferentialDiff';
+import { itemText } from './referentialDiff.js';
 import { AnalysisCriteriaList, WorkspaceAnalysisCriteria } from './WorkspaceAnalysisCriteria';
 import './WorkspaceResearchPanel.css';
 
@@ -43,11 +46,24 @@ function MissingValue({ label }) {
   return <span title={label} aria-label={label}>—</span>;
 }
 
-function ReferentialGrid({ items, sources, sourceHref, revision }) {
+function ReferentialGrid({ items, sources, sourceHref, revision, comparison }) {
   const narrow = useMediaQuery('(max-width: 560px)');
   const columns = [
-    { field: 'numero', headerName: '#', width: narrow ? 32 : 48, minWidth: 26, renderCell: ({ row }) => row.numero ?? '—' },
-    { field: 'descricao', headerName: 'Descrição', flex: 1, minWidth: 80, renderCell: ({ row, tabIndex }) => (
+    { field: 'numero', headerName: '#', width: narrow ? 32 : 48, minWidth: 26, renderCell: ({ row }) => comparison ? <ItemDiff row={row} field="numero" /> : row.numero ?? '—' },
+    { field: 'descricao', headerName: 'Descrição', flex: 1, minWidth: 80, renderCell: ({ row, tabIndex }) => comparison ? (
+      <div className="workspace-reference-grid-description">
+        <ItemDescriptionDiff row={row} />
+        {narrow && <div className="workspace-reference-mobile-meta">
+          <span>Unid.: <ItemDiff row={row} field="unidade" /></span>
+          <span>Qtd.: <ItemDiff row={row} field="quantidade" /></span>
+        </div>}
+        {row.before && row.after && itemText(row.before, 'incluir_na_pesquisa') !== itemText(row.after, 'incluir_na_pesquisa')
+          ? <small><InlineDiff before={row.before.incluir_na_pesquisa === false ? 'Fora da pesquisa' : 'Incluído na pesquisa'} after={row.after.incluir_na_pesquisa === false ? 'Fora da pesquisa' : 'Incluído na pesquisa'} /></small>
+          : (row.after || row.before).incluir_na_pesquisa === false && <small className="workspace-research-excluded">Fora da pesquisa</small>}
+        {sources.filter(source => (row.after || row.before).source_refs?.includes(source.source_id)).map(source =>
+          <small key={source.source_id}><a tabIndex={tabIndex} href={sourceHref(source.source_id)} download>{source.name}</a></small>)}
+      </div>
+    ) : (
       <div className="workspace-reference-grid-description">
         <div>{row.descricao}</div>
         {narrow && <div className="workspace-reference-mobile-meta">
@@ -63,15 +79,15 @@ function ReferentialGrid({ items, sources, sourceHref, revision }) {
         )}
       </div>
     ) },
-    ...(!narrow ? [{ field: 'unidade', headerName: 'Unid.', width: 88, minWidth: 44, renderCell: ({ row }) => row.unidade || <MissingValue label="Unidade não informada" /> },
-    { field: 'quantidade', headerName: 'Qtd.', width: 88, minWidth: 46, align: 'right', headerAlign: 'right', renderCell: ({ row }) => row.quantidade == null ? <MissingValue label="Quantidade não informada" /> : row.quantidade.toLocaleString('pt-BR', { maximumFractionDigits: 20 }) }] : []),
+    ...(!narrow ? [{ field: 'unidade', headerName: 'Unid.', width: 88, minWidth: 44, renderCell: ({ row }) => comparison ? <ItemDiff row={row} field="unidade" /> : row.unidade || <MissingValue label="Unidade não informada" /> },
+    { field: 'quantidade', headerName: 'Qtd.', width: 88, minWidth: 46, align: 'right', headerAlign: 'right', renderCell: ({ row }) => comparison ? <ItemDiff row={row} field="quantidade" /> : row.quantidade == null ? <MissingValue label="Quantidade não informada" /> : row.quantidade.toLocaleString('pt-BR', { maximumFractionDigits: 20 }) }] : []),
   ];
   return (
     <div className="workspace-reference-grid-wrap" role="region" aria-label="Tabela de itens do referencial">
       <DataGrid
         aria-label="Itens do referencial"
         className="workspace-reference-grid"
-        rows={items}
+        rows={comparison?.rows ?? items}
         columns={columns}
         getRowId={getItemId}
         getRowHeight={autoRowHeight}
@@ -160,6 +176,8 @@ export function WorkspaceResearchPanel({
     return () => controller.abort();
   }, [workspaceId, revision, attempt, loadError]);
 
+  const { comparison, toggle } = useConfirmedReferentialDiff(workspaceId, result.status === 'ready' ? result.data : null);
+  const showing = comparison?.status === 'ready' && comparison.shown && comparison.count > 0;
   const items = result.data?.entry_reference.itens || [];
   const initialQuestion = result.data?.entry_reference.intencao_inicial?.trim();
   // The caller must supply the persisted text via #189 when that contract is integrated.
@@ -181,8 +199,27 @@ export function WorkspaceResearchPanel({
       </div>}
       {result.status === 'legacy' && <p className="workspace-rail-empty">{isBenchmark ? 'Este Workspace não possui uma base de entrada confirmada disponível.' : 'Este Workspace não possui uma base de entrada com itens estruturados.'}</p>}
       {result.status === 'ready' && <>
-        {result.data.objeto && (!titleAlreadyVisible || result.data.objeto !== (workspace.nome || workspace.descricao_necessidade)) && <p className="workspace-research-object">{result.data.objeto}</p>}
-        {sources.length > 0 && <section className="workspace-research-files">
+        {showing && comparison.before !== comparison.after ? <p className="workspace-research-object"><InlineDiff before={comparison.before} after={comparison.after} words /></p>
+          : result.data.objeto && (!titleAlreadyVisible || result.data.objeto !== (workspace.nome || workspace.descricao_necessidade)) && <p className="workspace-research-object">{result.data.objeto}</p>}
+        {comparison?.status === 'ready' && comparison.count > 0 ? <div className="referential-diff-controls">
+          <small>Comparação com {comparison.previousRevision}</small><DiffToggle count={comparison.count} shown={showing} onToggle={toggle} />
+        </div> : comparison?.status === 'empty' ? <small>Nenhuma revisão anterior para comparar.</small>
+          : comparison?.status === 'ready' ? <small>Nenhuma alteração nos campos exibidos.</small>
+            : <div className="referential-diff-controls">
+              {comparison?.status === 'error' && <span role="alert">Não foi possível consultar as alterações da revisão.</span>}
+              <button type="button" className="referential-diff-toggle" disabled={comparison?.status === 'loading'} onClick={toggle}>
+                {comparison?.status === 'loading' ? 'Consultando alterações…' : comparison?.status === 'error' ? 'Tentar consultar alterações novamente' : 'Mostrar alterações da revisão'}
+              </button>
+            </div>}
+        {comparison?.status === 'ready' && (comparison.shown || !comparison.count) && comparison.sourcesUnavailable && <small>Não foi possível comparar as fontes desta revisão.</small>}
+        {showing && comparison.sources?.count > 0 ? <section className="workspace-research-files" aria-label="Alterações das fontes referenciais">
+          <h3 className="workspace-reference-label">Arquivos referenciais</h3>
+          <ul className="referential-diff-sources">{comparison.sources.rows.map(source => <li key={source.source_id}>
+            <a href={`${sourceHref(source.source_id)}?referential_revision=${encodeURIComponent(source.after ? result.data.referential_revision : comparison.previousRevision)}`} download>
+              <InlineDiff before={source.before ? source.name : ''} after={source.after ? source.name : ''} />
+            </a>{source.before !== source.after && <small> · {source.after ? 'Fonte incluída' : 'Fonte retirada'}</small>}
+          </li>)}</ul>
+        </section> : sources.length > 0 && <section className="workspace-research-files">
           <h3 className="workspace-reference-label">Arquivos referenciais</h3>
           <ul className="workspace-research-sources">
             {sources.map(source => <li key={source.source_id}>
@@ -193,8 +230,9 @@ export function WorkspaceResearchPanel({
             </li>)}
           </ul>
         </section>}
-        {items.length > 0 ? <ReferentialSection title={`Itens do referencial (${items.length})`} initiallyOpen focusOnOpen={targetSection === 'items'}>
-          <ReferentialGrid items={items} sources={sources} sourceHref={sourceHref} revision={result.data.referential_revision} />
+        {items.length > 0 || (showing && comparison.items.rows.length > 0) ? <ReferentialSection title={`Itens do referencial (${items.length})`} initiallyOpen focusOnOpen={targetSection === 'items'}>
+          {showing && comparison.items.orderChanged && <small>Ordem dos itens alterada</small>}
+          <ReferentialGrid items={items} sources={sources} sourceHref={sourceHref} revision={result.data.referential_revision} comparison={showing ? comparison.items : null} />
         </ReferentialSection> : <small className="workspace-reference-revision">Referencial {result.data.referential_revision}</small>}
         {hasCriteria ? <ReferentialSection title="Critérios de análise" criteria
           initiallyOpen={focusCriteria || Boolean(analysisCriteria?.draft)} focusOnOpen={focusCriteria}
