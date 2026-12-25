@@ -1,4 +1,7 @@
 import React, { useEffect, useState } from 'react';
+import { FileText, FileSpreadsheet, ChevronLeft, ChevronRight, ChevronDown, Brain } from 'lucide-react';
+import { useMediaQuery } from '@mui/material';
+import { DataGrid, GridFooterContainer, gridPaginationModelSelector, gridPaginationRowCountSelector, useGridApiContext, useGridSelector } from '@mui/x-data-grid';
 import { API_BASE } from '../../config/api';
 import './WorkspaceResearchPanel.css';
 
@@ -12,7 +15,97 @@ function legacyTerms(workspace) {
   }
 }
 
-export function WorkspaceResearchPanel({ workspace, browserQuery }) {
+const getItemId = item => item.item_key;
+const autoRowHeight = () => 'auto';
+
+function ReferentialGridFooter({ revision }) {
+  const apiRef = useGridApiContext();
+  const { page, pageSize } = useGridSelector(apiRef, gridPaginationModelSelector);
+  const count = useGridSelector(apiRef, gridPaginationRowCountSelector);
+  const first = count ? page * pageSize + 1 : 0;
+  const last = Math.min((page + 1) * pageSize, count);
+  return (
+    <GridFooterContainer className="workspace-reference-grid-footer">
+      <span>Referencial {revision}</span>
+      <span className="workspace-reference-grid-range">
+        {first}–{last} de {count}
+        {count > pageSize && <>
+          <button type="button" aria-label="Página anterior do referencial" disabled={page === 0} onClick={() => apiRef.current.setPage(page - 1)}><ChevronLeft size={14} aria-hidden="true" /></button>
+          <button type="button" aria-label="Próxima página do referencial" disabled={last >= count} onClick={() => apiRef.current.setPage(page + 1)}><ChevronRight size={14} aria-hidden="true" /></button>
+        </>}
+      </span>
+    </GridFooterContainer>
+  );
+}
+
+function MissingValue({ label }) {
+  return <span title={label} aria-label={label}>—</span>;
+}
+
+function ReferentialGrid({ items, sources, sourceHref, revision }) {
+  const narrow = useMediaQuery('(max-width: 560px)');
+  const columns = [
+    { field: 'numero', headerName: '#', width: narrow ? 32 : 48, minWidth: 26, renderCell: ({ row }) => row.numero ?? '—' },
+    { field: 'descricao', headerName: 'Descrição', flex: 1, minWidth: 80, renderCell: ({ row, tabIndex }) => (
+      <div className="workspace-reference-grid-description">
+        <div>{row.descricao}</div>
+        {narrow && <div className="workspace-reference-mobile-meta">
+          <span>{row.unidade ? `Unid.: ${row.unidade}` : <>Unid.: <MissingValue label="Unidade não informada" /></>}</span>
+          <span>{row.quantidade == null ? <>Qtd.: <MissingValue label="Quantidade não informada" /></> : `Qtd.: ${row.quantidade.toLocaleString('pt-BR', { maximumFractionDigits: 20 })}`}</span>
+        </div>}
+        {row.especificacao && <small>{row.especificacao}</small>}
+        {row.base_oficial?.sistema && <small>Base oficial: {row.base_oficial.sistema} · {row.base_oficial.codigo}</small>}
+        {row.incluir_na_pesquisa === false && <small className="workspace-research-excluded">Fora da pesquisa</small>}
+        {row.confirmacao_excepcional && <small>Inclusão excepcional confirmada</small>}
+        {sources.filter(source => row.source_refs?.includes(source.source_id)).map(source =>
+          <small key={source.source_id}><a tabIndex={tabIndex} href={sourceHref(source.source_id)} download>{source.name}</a></small>
+        )}
+      </div>
+    ) },
+    ...(!narrow ? [{ field: 'unidade', headerName: 'Unid.', width: 88, minWidth: 44, renderCell: ({ row }) => row.unidade || <MissingValue label="Unidade não informada" /> },
+    { field: 'quantidade', headerName: 'Qtd.', width: 88, minWidth: 46, align: 'right', headerAlign: 'right', renderCell: ({ row }) => row.quantidade == null ? <MissingValue label="Quantidade não informada" /> : row.quantidade.toLocaleString('pt-BR', { maximumFractionDigits: 20 }) }] : []),
+  ];
+  return (
+    <div className="workspace-reference-grid-wrap" role="region" aria-label="Tabela de itens do referencial">
+      <DataGrid
+        aria-label="Itens do referencial"
+        className="workspace-reference-grid"
+        rows={items}
+        columns={columns}
+        getRowId={getItemId}
+        getRowHeight={autoRowHeight}
+        autoHeight
+        disableColumnMenu
+        disableColumnSorting
+        disableColumnFilter
+        disableColumnResize
+        disableRowSelectionOnClick
+        rowSelection={false}
+        showCellVerticalBorder
+        showColumnVerticalBorder
+        columnHeaderHeight={36}
+        pageSizeOptions={[25]}
+        initialState={{ pagination: { paginationModel: { pageSize: 25 } } }}
+        slots={{ footer: ReferentialGridFooter }}
+        slotProps={{ footer: { revision } }}
+      />
+    </div>
+  );
+}
+
+function ReferentialSection({ title, icon, initiallyOpen = false, children }) {
+  return (
+    <details className="workspace-reference-section" open={initiallyOpen}>
+      <summary>
+        <h3>{icon}{title}</h3>
+        <ChevronDown className="workspace-reference-chevron" size={16} aria-hidden="true" />
+      </summary>
+      <div className="workspace-reference-section-body">{children}</div>
+    </details>
+  );
+}
+
+export function WorkspaceResearchPanel({ workspace, browserQuery, titleAlreadyVisible = false, analysisCriteriaText }) {
   const [result, setResult] = useState({ status: 'loading' });
   const [attempt, setAttempt] = useState(0);
   const workspaceId = workspace.id;
@@ -51,7 +144,13 @@ export function WorkspaceResearchPanel({ workspace, browserQuery }) {
   }, [workspaceId, revision, attempt, loadError]);
 
   const items = result.data?.entry_reference.itens || [];
+  const initialQuestion = result.data?.entry_reference.intencao_inicial?.trim();
+  // The caller must supply the persisted text via #189 when that contract is integrated.
+  // No inference from legacy search terms or from the referential projection.
+  const criteriaLines = typeof analysisCriteriaText === 'string' ? analysisCriteriaText.split(/\r?\n/).filter(line => line.trim()) : [];
+  const sources = result.data?.sources || [];
   const terms = result.status === 'legacy' ? legacyTerms(workspace) : result.data?.sinonimos_tecnicos || [];
+  const sourceHref = (sourceId) => `${API_BASE}/workspace/${encodeURIComponent(workspaceId)}/entry-sources/${encodeURIComponent(sourceId)}`;
   return (
     <section className="workspace-research" aria-label={isBenchmark ? 'Base do Benchmarking' : 'Itens da pesquisa'}>
       {result.status === 'loading' && <p role="status">{isBenchmark ? 'Carregando base do Benchmarking…' : 'Carregando itens da pesquisa…'}</p>}
@@ -60,41 +159,33 @@ export function WorkspaceResearchPanel({ workspace, browserQuery }) {
         <button type="button" className="workspace-rail-action" onClick={() => setAttempt(value => value + 1)}>{isBenchmark ? 'Tentar carregar base novamente' : 'Tentar carregar itens novamente'}</button>
       </div>}
       {result.status === 'legacy' && <p className="workspace-rail-empty">{isBenchmark ? 'Este Workspace não possui uma base de entrada confirmada disponível.' : 'Este Workspace não possui uma base de entrada com itens estruturados.'}</p>}
-      {result.status === 'ready' && isBenchmark && <>
-        <div className="workspace-research-heading">
-          <strong>Objeto do Benchmarking</strong>
-          <small>Referencial {result.data.referential_revision}</small>
-        </div>
-        <p>{result.data.objeto}</p>
-        <div className="workspace-research-heading">
-          <strong>Pergunta ou objetivo inicial</strong>
-        </div>
-        <p>{result.data.entry_reference.intencao_inicial || 'Nenhuma pergunta ou objetivo foi definido na Início.'}</p>
-      </>}
-      {result.status === 'ready' && !isBenchmark && <>
-        <div className="workspace-research-heading">
-          <strong>Itens da pesquisa <span>{items.length}</span></strong>
-          <small>Referencial {result.data.referential_revision}</small>
-        </div>
-        <p className="workspace-research-note">Inspecionar um item não altera a lista de contratações.</p>
-        {items.length === 0 && <p className="workspace-rail-empty">Nenhum item estruturado neste referencial.</p>}
-        <ul className="workspace-research-list">
-          {items.map(item => <li key={item.item_key}>
-            <details className="workspace-research-item">
-              <summary>
-                <span className="workspace-research-item-copy">
-                  <strong>{item.descricao}</strong>
-                  <small>{item.unidade || 'Unidade não informada'} · {item.quantidade == null ? 'Quantidade não informada' : `Qtd. ${item.quantidade.toLocaleString('pt-BR')}`}</small>
-                  {item.incluir_na_pesquisa === false && <small className="workspace-research-excluded">Fora da pesquisa</small>}
-                </span>
-              </summary>
-              <div className="workspace-research-item-details">
-                {item.especificacao && <p>{item.especificacao}</p>}
-                {item.base_oficial?.sistema && <p>Base oficial: {item.base_oficial.sistema} · {item.base_oficial.codigo}</p>}
-              </div>
-            </details>
-          </li>)}
-        </ul>
+      {result.status === 'ready' && <>
+        {result.data.objeto && (!titleAlreadyVisible || result.data.objeto !== (workspace.nome || workspace.descricao_necessidade)) && <p className="workspace-research-object">{result.data.objeto}</p>}
+        {sources.length > 0 && <section className="workspace-research-files">
+          <h3 className="workspace-reference-label">Arquivos referenciais</h3>
+          <ul className="workspace-research-sources">
+            {sources.map(source => <li key={source.source_id}>
+              <a href={sourceHref(source.source_id)} download>
+                {/\.(xlsx?|csv|ods)$/i.test(source.name) ? <FileSpreadsheet size={14} color="#166534" aria-hidden="true" /> : <FileText size={14} color={/\.pdf$/i.test(source.name) ? '#b91c1c' : undefined} aria-hidden="true" />} {source.name}
+              </a>
+              {source.warning && <small>{source.warning}</small>}
+            </li>)}
+          </ul>
+        </section>}
+        {items.length > 0 ? <ReferentialSection title={`Itens do referencial (${items.length})`} initiallyOpen>
+          <ReferentialGrid items={items} sources={sources} sourceHref={sourceHref} revision={result.data.referential_revision} />
+        </ReferentialSection> : <small className="workspace-reference-revision">Referencial {result.data.referential_revision}</small>}
+        {criteriaLines.length > 0 && <ReferentialSection title="Critérios de análise" icon={<Brain size={16} color="var(--color-secondary)" aria-hidden="true" />}>
+          <section className="workspace-analysis-criteria" aria-label="Critérios de análise">
+            <ul>{criteriaLines.map((line, index) => <li key={index}>{line}</li>)}</ul>
+          </section>
+        </ReferentialSection>}
+        {initialQuestion && <ReferentialSection title="Perguntas de investigação" initiallyOpen>
+          <small className="workspace-research-note">Pergunta ou objetivo inicial confirmado</small>
+          <ul className="workspace-research-questions"><li>{initialQuestion}</li></ul>
+        </ReferentialSection>}
+        {!initialQuestion && isBenchmark && <p className="workspace-research-note">Nenhuma pergunta ou objetivo foi definido na Início.</p>}
+        {!items.length && !initialQuestion && !sources.length && <p className="workspace-research-note">Nenhum item estruturado neste referencial.</p>}
       </>}
       {terms.length > 0 && <div className="workspace-research-terms">
         <h3>Termos de apoio</h3>

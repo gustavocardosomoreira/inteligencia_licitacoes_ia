@@ -90,3 +90,22 @@
   .workspace-app .header-workspace-context { margin-left: 8px; }
   .workspace-app .header-workspace-title { font-size: 13px; }
 }
+
+.workspace-app .header-referential-button {
+  display: inline-grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 28px;
+  height: 28px;
+  margin-left: 8px;
+  border: 1px solid #e2e8f0;
+  border-radius: 6px;
+  background: #f8fafc;
+  color: #334155;
+  cursor: pointer;
+}
+.workspace-app .header-referential-button:hover { background: #e6f1fb; color: var(--color-primary); }
+.workspace-app .header-referential-button:focus-visible { outline: 2px solid var(--color-primary); outline-offset: 1px; }
+@media (max-width: 560px) {
+  .workspace-app .header-referential-button { width: 44px; height: 44px; margin-left: 2px; }
+}

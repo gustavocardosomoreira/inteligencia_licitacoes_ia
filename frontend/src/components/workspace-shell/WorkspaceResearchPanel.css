@@ -1,20 +1,65 @@
-.workspace-research { display: grid; gap: 10px; min-width: 0; color: var(--color-text); }
+/* Stitch visual tokens scoped to the confirmed referential, in dialog and reader. */
+.workspace-research { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; min-width: 0; color: #0f172a; font-family: var(--font-sans); font-size: 12.5px; line-height: 1.5; }
 .workspace-research p { margin: 0; overflow-wrap: anywhere; }
-.workspace-research-heading { display: grid; gap: 4px; }
-.workspace-research-heading strong { font-size: 13px; }
-.workspace-research-heading span { font-variant-numeric: tabular-nums; }
-.workspace-research-heading small,
-.workspace-research-note { color: var(--color-text-secondary, #475569); font-size: 12px; line-height: 1.5; }
-.workspace-research-list { list-style: none; padding: 0; margin: 0; }
-.workspace-research-list > li + li { border-top: 1px solid var(--color-border); }
-.workspace-research-item summary { display: list-item; min-height: 48px; padding: 10px 6px; cursor: pointer; list-style-position: inside; }
-.workspace-research-item summary:hover { background: var(--color-surface-subtle, #f8fafc); }
-.workspace-research-item summary:focus-visible { outline: 2px solid var(--color-primary); outline-offset: 2px; }
-.workspace-research-item-copy { display: inline-grid; width: calc(100% - 20px); vertical-align: top; gap: 4px; overflow-wrap: anywhere; }
-.workspace-research-item-copy strong { color: var(--color-text); font-size: 13px; line-height: 1.4; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-.workspace-research-item[open] summary strong { display: block; }
-.workspace-research-item-copy small { font-size: 12px; color: var(--color-text-secondary, #475569); }
+.workspace-research-object { color: #334155; }
+.workspace-research h3 { margin: 0; font-size: 12.5px; font-weight: 700; line-height: 1.5; }
+.workspace-research h3.workspace-reference-label { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; color: #64748b; }
+.workspace-reference-revision, .workspace-research-note { color: #64748b; font-size: 11.5px; }
+.workspace-reference-section { min-width: 0; border: 1px solid #e2e8f0; border-radius: 8px; background: #fff; }
+.workspace-reference-section summary { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 12px 14px; cursor: pointer; list-style: none; border-radius: 7px; }
+.workspace-reference-section summary::-webkit-details-marker { display: none; }
+.workspace-reference-section summary:focus-visible { outline: 2px solid #003366; outline-offset: -2px; }
+.workspace-reference-section summary h3 { display: flex; align-items: center; gap: 8px; }
+.workspace-reference-chevron { flex-shrink: 0; color: #64748b; }
+.workspace-reference-section[open] > summary .workspace-reference-chevron { transform: rotate(180deg); }
+.workspace-reference-section-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 0 14px 12px; }
+.workspace-research-files { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-width: 0; }
+.workspace-research-sources { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; list-style: none; margin: 0; padding: 0; min-width: 0; max-width: 100%; }
+.workspace-research-sources li { min-width: 0; max-width: 100%; }
+.workspace-research-sources a { display: inline-flex; align-items: center; gap: 5px; padding: 4px 9px; border: 1px solid #cbd5e1; border-radius: 6px; background: #f8fafc; color: #1e293b; font-size: 12px; font-weight: 500; text-decoration: none; overflow-wrap: anywhere; max-width: 100%; }
+.workspace-research-sources a svg { flex-shrink: 0; }
+.workspace-research-sources small { display: block; color: #64748b; }
+.workspace-research a:hover { text-decoration: underline; }
+.workspace-research a:focus-visible { outline: 2px solid #003366; outline-offset: 2px; }
+.workspace-reference-grid-wrap { min-width: 0; width: 100%; }
+.workspace-reference-grid.MuiDataGrid-root { border: 1px solid #e0e0e0; border-radius: 4px; background: #f1f5f9; font-family: var(--font-sans); font-size: 12.5px; font-weight: 400; line-height: 1.4; color: #475569; --DataGrid-rowBorderColor: #e0e0e0; --DataGrid-containerBackground: #e2e8f0; }
+.workspace-reference-grid.MuiDataGrid-root .MuiDataGrid-columnHeader { background: #e2e8f0; color: #475569; padding: 0 10px; border-right: 1px solid #dbe1e8; }
+.workspace-reference-grid.MuiDataGrid-root .MuiDataGrid-columnHeaderTitle { font-family: inherit; font-size: 12px; font-weight: 600; }
+.workspace-reference-grid.MuiDataGrid-root .MuiDataGrid-cell { padding: 10px 10px; min-height: 37px; line-height: 1.4; white-space: normal; overflow-wrap: anywhere; display: flex; align-items: center; border-right: 1px solid #e2e8f0; }
+.workspace-reference-grid.MuiDataGrid-root .MuiDataGrid-row:hover { background: #f1f5f9; }
+.workspace-reference-grid.MuiDataGrid-root .MuiDataGrid-columnHeader:focus-within, .workspace-reference-grid.MuiDataGrid-root .MuiDataGrid-cell:focus-within { outline: 2px solid #0284c7; outline-offset: -2px; }
+.workspace-reference-grid-description { min-width: 0; width: 100%; }
+.workspace-reference-grid-description small { display: block; margin-top: 3px; font-size: 11.5px; color: #475569; }
 .workspace-research-excluded { font-weight: 600; }
-.workspace-research-item-details { padding: 0 8px 10px; font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
-.workspace-research-terms h3 { font-size: 13px; margin: 0 0 6px; }
-.workspace-research-terms ul { padding-left: 18px; margin: 0; font-size: 13px; overflow-wrap: anywhere; }
+.workspace-reference-grid.MuiDataGrid-root .workspace-reference-grid-footer { min-height: 0; padding: 7px 12px; background: #e2e8f0; border-top: 1px solid #e0e0e0; font-size: 11.5px; color: #475569; gap: 6px; flex-wrap: wrap; }
+.workspace-reference-grid-range { display: inline-flex; align-items: center; gap: 4px; font-variant-numeric: tabular-nums; }
+.workspace-reference-grid-range button { display: inline-grid; place-items: center; border: 0; background: transparent; color: #003366; cursor: pointer; padding: 4px; }
+.workspace-reference-grid-range button:disabled { opacity: .4; cursor: default; }
+.workspace-research-questions, .workspace-research-terms ul { margin: 0; padding-left: 14px; font-size: 12.5px; line-height: 1.5; color: #334155; overflow-wrap: anywhere; }
+.workspace-research-questions li { white-space: pre-wrap; }
+.workspace-research-questions li::marker, .workspace-research-terms li::marker { color: #94a3b8; }
+.workspace-research-terms h3 { margin-bottom: 6px; }
+/* Editorial list from Stitch; read-only until #189 integration. */
+.workspace-analysis-criteria ul { list-style: none; padding: 0; margin: 0; display: grid; gap: 8px; }
+.workspace-analysis-criteria li { position: relative; padding-left: 14px; font: 400 12.5px/1.5 var(--font-sans); color: var(--color-text-secondary); white-space: pre-wrap; overflow-wrap: anywhere; }
+.workspace-analysis-criteria li::before { content: ''; position: absolute; left: 1px; top: 7.5px; width: 4px; height: 4px; border-radius: 50%; background: #94a3b8; }
+@media (max-width: 560px) {
+  /* Match CandidateCard.module.css mobile type scale, not a compressed desktop table. */
+  .workspace-reference-section summary { padding: 10px 12px; }
+  .workspace-reference-section-body { padding: 0 12px 10px; }
+  .workspace-analysis-criteria li { font-size: 12px; line-height: 1.45; }
+  .workspace-research { font-size: 12px; line-height: 1.45; gap: 12px; }
+  .workspace-research h3 { font-size: 12px; line-height: 1.35; }
+  .workspace-reference-grid.MuiDataGrid-root { font-size: 12px; line-height: 1.45; color: var(--color-text-secondary); }
+  .workspace-reference-grid.MuiDataGrid-root .MuiDataGrid-columnHeader, .workspace-reference-grid.MuiDataGrid-root .MuiDataGrid-cell { padding-inline: 8px; }
+  .workspace-reference-grid.MuiDataGrid-root .MuiDataGrid-cell { line-height: 1.45; align-items: flex-start; }
+  .workspace-reference-grid.MuiDataGrid-root .MuiDataGrid-cell[data-field="numero"] { justify-content: center; }
+  .workspace-reference-mobile-meta { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 4px; color: var(--color-text-muted); font-size: 12px; line-height: 1.35; font-variant-numeric: tabular-nums; }
+  .workspace-research-questions, .workspace-research-terms ul { font-size: 12px; line-height: 1.45; }
+  .workspace-reference-grid.MuiDataGrid-root .MuiDataGrid-columnHeaderTitle { font-size: 11px; }
+  .workspace-reference-grid.MuiDataGrid-root .MuiDataGrid-cell { padding-block: 7px; min-height: 32px; }
+  .workspace-reference-grid.MuiDataGrid-root .workspace-reference-grid-footer { padding: 6px 8px; }
+}
+
+.workspace-reference-grid.MuiDataGrid-root .MuiDataGrid-cell[data-field="numero"] { font-weight: 700; }
+.workspace-reference-grid.MuiDataGrid-root .MuiDataGrid-cell[data-field="quantidade"] { font-variant-numeric: tabular-nums; }

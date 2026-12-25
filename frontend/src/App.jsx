@@ -1,11 +1,11 @@
-import React from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useWorkspaceStore } from './store/workspaceStore';
 import { HomePage } from './pages/HomePage';
 import { WorkspacePage } from './pages/WorkspacePage';
 import { ConfigPage } from './pages/ConfigPage';
 import { LLMStatusBar } from './components/LLMStatusBar';
 import { AppStatusNotice } from './components/AppStatusNotice';
-import { LayoutGrid, FolderGit2, Settings, Sparkles } from 'lucide-react';
+import { LayoutGrid, FolderGit2, Settings, Sparkles, FileText } from 'lucide-react';
 import './appTransitions.css';
 import './styles/workspace-frame.css';
 
@@ -55,6 +55,29 @@ export default function App() {
   const workspaceAppearance = useWorkspaceStore((state) => state.workspaceBrowserAppearance);
   const isWorkspace = activeTab === 'workspace';
   const workspaceTitle = currentWorkspace?.nome || currentWorkspace?.descricao_necessidade || 'Workspace';
+  const [referentialWorkspaceId, setReferentialWorkspaceId] = useState(null);
+  const referentialOpen = isWorkspace && !isLoadingWorkspace && referentialWorkspaceId !== null && referentialWorkspaceId === currentWorkspace?.id;
+  useEffect(() => {
+    setReferentialWorkspaceId(null);
+  }, [activeTab, currentWorkspace?.id, isLoadingWorkspace]);
+  const referentialTriggerRef = useRef(null);
+  const restoreReferentialFocus = useRef(false);
+  const openReferential = (event) => {
+    referentialTriggerRef.current = event?.currentTarget || document.activeElement;
+    restoreReferentialFocus.current = false;
+    setReferentialWorkspaceId(currentWorkspace?.id ?? null);
+  };
+  const closeReferential = () => {
+    restoreReferentialFocus.current = true;
+    setReferentialWorkspaceId(null);
+  };
+  useLayoutEffect(() => {
+    if (referentialOpen || !restoreReferentialFocus.current) return;
+    restoreReferentialFocus.current = false;
+    const trigger = referentialTriggerRef.current;
+    if (trigger?.isConnected && isWorkspace && !isLoadingWorkspace) trigger.focus({ preventScroll: true });
+    referentialTriggerRef.current = null;
+  }, [referentialOpen, isWorkspace, isLoadingWorkspace]);
 
   return (
     <div data-page={activeTab} className={`app-container ${isWorkspace ? `workspace-app view-${workspaceAppearance === 'normal' ? 'normal' : 'clean'}` : ''}`}>
@@ -77,6 +100,17 @@ export default function App() {
         {isWorkspace && currentWorkspace && (
           <div className="header-workspace-context">
             <h1 className="header-workspace-title" title={workspaceTitle}>{workspaceTitle}</h1>
+            <button
+              type="button"
+              className="header-referential-button"
+              aria-label="Consultar referencial"
+              title="Consultar referencial"
+              aria-haspopup="dialog"
+              disabled={isLoadingWorkspace}
+              onClick={openReferential}
+            >
+              <FileText size={16} aria-hidden="true" />
+            </button>
           </div>
         )}
 
@@ -120,7 +154,7 @@ export default function App() {
           {activeTab === 'home' && <HomePage />}
           {activeTab === 'workspace' && (isLoadingWorkspace
             ? <div className="workspace-loading" role="status">Carregando Workspace…</div>
-            : <WorkspacePage key={currentWorkspace?.id} />)}
+            : <WorkspacePage key={currentWorkspace?.id} referentialOpen={referentialOpen} onOpenReferential={openReferential} onCloseReferential={closeReferential} />)}
           {activeTab === 'config' && <ConfigPage />}
         </ErrorBoundary>
       </main>

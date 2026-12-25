@@ -3,6 +3,7 @@ import React from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { WorkspaceResearchPanel } from './WorkspaceResearchPanel';
+import { WorkspaceReferentialDialog } from './WorkspaceReferentialDialog';
 
 const workspace = { id: 'ws-1', active_referential_revision: 'rev-2' };
 const projection = {
@@ -54,8 +55,8 @@ it('shows the confirmed items, quantity, exclusions and specifications without u
   render(<WorkspaceResearchPanel workspace={{ ...workspace, criterios_json: JSON.stringify({ entry_reference: { itens: [{ descricao: 'Rascunho antigo' }] } }) }} browserQuery="Filtro local" />);
   expect(await screen.findByText('Notebook 16 GB')).toBeDefined();
   expect(fetch.mock.calls[0][0]).toBe('/api/workspace/ws-1/entry-reference');
-  expect(screen.getByText(/Qtd\. 4/)).toBeDefined();
-  expect(screen.getByText(/Quantidade não informada/)).toBeDefined();
+  expect(screen.getByRole('gridcell', { name: '4', exact: true })).toBeDefined();
+  expect(screen.getByLabelText('Quantidade não informada')).toBeDefined();
   expect(screen.getByText('Fora da pesquisa')).toBeDefined();
   expect(screen.getByText('SSD de 512 GB')).toBeDefined();
   expect(screen.getByText('notebook corporativo')).toBeDefined();
@@ -100,4 +101,85 @@ it('aborts an old Workspace read and ignores its late response after the keyed p
   expect(fetch.mock.calls[0][1].signal.aborted).toBe(true);
   await act(async () => { resolveFirst(response()); await first; });
   expect(screen.queryByText('Notebook 16 GB')).toBeNull();
+});
+
+it.each(['pesquisa_precos', 'benchmarking'])('shows sources, confirmed items and initial question together in %s', async (modo_operacao) => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response({
+    ...projection, objeto: 'Compra de notebooks',
+    sources: [{ source_id: 'tr/1', name: 'TR.pdf', type: 'pdf' }],
+    entry_reference: { ...projection.entry_reference, intencao_inicial: 'Quais garantias os órgãos exigem?' },
+  })));
+  render(<WorkspaceResearchPanel workspace={{ ...workspace, modo_operacao }} />);
+  expect(await screen.findByText('Compra de notebooks')).toBeDefined();
+  const source = screen.getByRole('link', { name: 'TR.pdf' });
+  expect(source.getAttribute('href')).toBe('/api/workspace/ws-1/entry-sources/tr%2F1');
+  const table = screen.getByRole('grid', { name: 'Itens do referencial' });
+  const question = screen.getByText('Quais garantias os órgãos exigem?');
+  expect(table.textContent).toContain('Notebook 16 GB');
+  expect(table.textContent).toContain('SSD de 512 GB');
+  expect(table.textContent).toContain('Fora da pesquisa');
+  expect(source.compareDocumentPosition(table) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(table.compareDocumentPosition(question) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(screen.queryByRole('heading', { name: 'Critérios de análise' })).toBeNull();
+});
+
+ it('provides a read-only referential grid with its revision and item range', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response()));
+  render(<WorkspaceResearchPanel workspace={workspace} />);
+  const grid = await screen.findByRole('grid', { name: 'Itens do referencial' });
+  expect(grid.getAttribute('aria-colcount')).toBe('4');
+  expect(screen.getByText('Referencial rev-2')).toBeDefined();
+  expect(screen.getByText('1–2 de 2')).toBeDefined();
+  expect(screen.queryByRole('textbox')).toBeNull();
+});
+
+it('keeps complete descriptions, units and quantities legible on a narrow screen', async () => {
+  vi.stubGlobal('matchMedia', vi.fn().mockImplementation(query => ({ matches: query === '(max-width: 560px)', media: query, addEventListener() {}, removeEventListener() {} })));
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response()));
+  render(<WorkspaceResearchPanel workspace={workspace} />);
+  const grid = await screen.findByRole('grid', { name: 'Itens do referencial' });
+  expect(grid.getAttribute('aria-colcount')).toBe('2');
+  expect(screen.getByText('Notebook 16 GB')).toBeDefined();
+  expect(screen.getAllByText('Unid.: UN')).toHaveLength(2);
+  expect(screen.getByText('Qtd.: 4')).toBeDefined();
+  expect(screen.getByLabelText('Quantidade não informada')).toBeDefined();
+});
+
+it('places explicitly supplied analysis criteria after items and before investigation questions, without editing the text', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response({ ...projection, entry_reference: { ...projection.entry_reference, intencao_inicial: 'Qual prazo de garantia?' } })));
+  render(<WorkspaceResearchPanel workspace={workspace} analysisCriteriaText={'Aceitar referências comparáveis.\nPriorizar editais homologados.'} />);
+  const grid = await screen.findByRole('grid', { name: 'Itens do referencial' });
+  const criteria = screen.getByRole('region', { name: 'Critérios de análise' });
+  const question = screen.getByText('Qual prazo de garantia?');
+  expect(criteria.textContent).toContain('Aceitar referências comparáveis.');
+  expect(criteria.textContent).toContain('Priorizar editais homologados.');
+  expect(grid.compareDocumentPosition(criteria) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(criteria.compareDocumentPosition(question) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(screen.queryByRole('textbox')).toBeNull();
+});
+
+
+it('renders the three referential accordions with the requested defaults', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response({
+    ...projection, entry_reference: { ...projection.entry_reference, intencao_inicial: 'Qual garantia?' },
+  })));
+  render(<WorkspaceReferentialDialog workspace={workspace} onClose={() => {}} analysisCriteriaText={'Aceitar itens comparáveis.\nExcluir valores sem mão de obra.'} />);
+  const criterion = await screen.findByText('Aceitar itens comparáveis.');
+  const criteria = criterion.closest('details');
+  const question = screen.getByText('Qual garantia?').closest('details');
+  const items = screen.getByRole('grid', { name: 'Itens do referencial' }).closest('details');
+  expect(criteria.open).toBe(false);
+  expect(question.open).toBe(true);
+  expect(items.open).toBe(true);
+  expect(screen.getByText('Excluir valores sem mão de obra.')).toBeDefined();
+  expect(criterion.compareDocumentPosition(screen.getByText('Qual garantia?')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+});
+
+it('omits accordions without content', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response({
+    ...projection, entry_reference: { itens: [], intencao_inicial: '  ' },
+  })));
+  const { container } = render(<WorkspaceResearchPanel workspace={workspace} analysisCriteriaText={' \n '} />);
+  await screen.findByText('Nenhum item estruturado neste referencial.');
+  expect(container.querySelector('details')).toBeNull();
 });

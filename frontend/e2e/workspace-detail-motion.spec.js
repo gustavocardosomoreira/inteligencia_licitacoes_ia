@@ -259,12 +259,12 @@ test('Workspace rail retains its content while animating closed', async ({ page 
       browserRows: [],
   });
 
-  const trigger = page.getByRole('button', { name: 'Abrir painel Itens e consultas' });
+  const trigger = page.getByRole('button', { name: 'Abrir painel Estatísticas' });
   await trigger.click();
-  const panel = page.locator('.workspace-rail-left .workspace-rail-panel');
+  const panel = page.locator('.workspace-rail-right .workspace-rail-panel');
   await expect(panel).toBeVisible();
-  const exitAnimation = captureAnimationOnAttribute(page, '.workspace-rail-left .workspace-rail-panel', 'data-phase', 'exiting');
-  await panel.getByRole('button', { name: 'Fechar painel Itens e consultas' }).click();
+  const exitAnimation = captureAnimationOnAttribute(page, '.workspace-rail-right .workspace-rail-panel', 'data-phase', 'exiting');
+  await panel.getByRole('button', { name: 'Fechar painel Estatísticas' }).click();
   expect(await exitAnimation).toContain('workspace-rail-panel-out');
   await expect(panel).toBeHidden();
 });

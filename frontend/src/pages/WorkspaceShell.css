@@ -294,11 +294,6 @@
   border-radius: 6px;
 }
 
-.workspace-rail-stack {
-  display: grid;
-  gap: 8px;
-}
-
 .workspace-rail-action {
   display: inline-flex;
   align-items: center;
@@ -557,10 +552,6 @@
     max-width: min(86vw, 320px);
   }
 
-  .workspace-rail-left {
-    left: 0;
-  }
-
   .workspace-rail-right {
     right: 0;
   }
@@ -619,7 +610,6 @@
 /* Final approved Clean shell. Card appearance only styles the cards themselves.
    References: prototype styles.css 3919+, 4080+, 4188+ and app.js panel geometry. */
 .workspace-shell {
-  --workspace-left-panel-width: clamp(220px, calc((100vw - 540px) / 2), 320px);
   --workspace-right-panel-width: clamp(180px, calc((100vw - 540px) / 2), 280px);
   --workspace-content-inset: max(40px, calc((100vw - 1240px) / 2 + 40px));
   max-width: 1240px;
@@ -864,9 +854,7 @@
   background: transparent;
   z-index: 32;
 }
-.workspace-shell .workspace-rail-left { left: 5px; flex-direction: row-reverse; }
 .workspace-shell .workspace-rail-right { right: 14px; flex-direction: row; }
-.workspace-shell .workspace-rail-left.is-expanded { width: calc(var(--workspace-left-panel-width) + 20px); }
 .workspace-shell .workspace-rail-right.is-expanded { width: calc(var(--workspace-right-panel-width) + 20px); }
 .workspace-shell .workspace-rail.is-expanded { box-shadow: 0 5px 18px rgba(15,23,42,.09); }
 .workspace-shell .workspace-rail-spine {
@@ -902,9 +890,6 @@
 .workspace-shell .workspace-rail-query strong { font-size: 13px; }
 .workspace-shell .workspace-rail-query span { font-size: 11px; }
 .workspace-shell .workspace-rail-scrim { display: none; }
-.workspace-shell .workspace-main:has(.workspace-rail-left.is-expanded) .workspace-browser-body {
-  margin-left: max(0px, calc(30px + var(--workspace-left-panel-width) - var(--workspace-content-inset)));
-}
 .workspace-shell .workspace-main:has(.workspace-rail-right.is-expanded) .workspace-browser-body {
   margin-right: max(0px, calc(39px + var(--workspace-right-panel-width) - var(--workspace-content-inset)));
 }
@@ -916,7 +901,6 @@
   }
   .workspace-shell .workspace-browser-body.detail-preference-side.has-detail {
     display: flex;
-    margin-left: 18px;
     margin-right: 27px;
   }
   .workspace-shell .workspace-browser-body.detail-preference-side.has-detail .workspace-browser-list {
@@ -943,7 +927,6 @@
 @media (min-width: 561px) and (max-width: 899px) {
   .workspace-shell { padding-inline: 30px; }
   .workspace-shell .workspace-rail { top: 147px; bottom: 58px; }
-  .workspace-shell .workspace-rail-left.is-expanded,
   .workspace-shell .workspace-rail-right.is-expanded { width: min(300px, calc(100vw - 36px)); }
   .workspace-shell .workspace-main .workspace-browser-body { margin-inline: 0; }
   .workspace-shell .workspace-rail-scrim { display: block; position: fixed; inset: 92px 0 0; }
@@ -993,10 +976,8 @@
   .workspace-shell .workspace-filter-close { width: 44px; height: 44px; }
   .workspace-shell .workspace-main .workspace-browser-body { margin-inline: 0; }
   .workspace-shell .workspace-rail { top: auto; bottom: 72px; height: 44px; width: 44px; min-width: 44px; overflow: visible; }
-  .workspace-shell .workspace-rail-left { left: 0; }
   .workspace-shell .workspace-rail-right { right: 0; }
   .workspace-shell .workspace-rail-spine { min-width: 44px; width: 44px; height: 44px; border: 0; border-radius: 0; background: #fff; }
-  .workspace-shell .workspace-rail-left.is-expanded,
   .workspace-shell .workspace-rail-right.is-expanded { top: 92px; bottom: 0; height: auto; width: min(86vw, 320px); overflow: hidden; }
   .workspace-shell .workspace-rail.is-expanded .workspace-rail-spine { display: none; }
   .workspace-shell .workspace-rail.is-expanded { box-shadow: 0 12px 34px rgba(15,23,42,.18); }

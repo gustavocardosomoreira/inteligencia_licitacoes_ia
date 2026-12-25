@@ -10,13 +10,14 @@ import { Archive, MoreHorizontal, RefreshCw, Sparkles, X } from 'lucide-react';
 import { WorkspaceRail } from '../components/workspace-shell/WorkspaceRail';
 import { WorkspaceStatisticsPanel } from '../components/workspace-shell/WorkspaceStatisticsPanel';
 import { WorkspaceResearchPanel } from '../components/workspace-shell/WorkspaceResearchPanel';
+import { WorkspaceReferentialDialog } from '../components/workspace-shell/WorkspaceReferentialDialog';
 import './WorkspaceShell.css';
 import '../styles/workspace-normal.css';
 
 
 
 
-export function WorkspacePage() {
+export function WorkspacePage({ referentialOpen = false, onOpenReferential, onCloseReferential } = {}) {
   useCandidateHydrationFocus();
   const currentWorkspace = useWorkspaceStore((state) => state.currentWorkspace);
   const loadWorkspace = useWorkspaceStore((state) => state.loadWorkspace);
@@ -67,15 +68,11 @@ export function WorkspacePage() {
   }, [isActionsClosing, isActionsOpen]);
   const [capabilityUi, setCapabilityUi] = useState({
     pesquisa_precos: {
-      leftOpen: false,
-      leftPinned: false,
       rightOpen: false,
       rightPinned: false,
       readerOpen: false,
     },
     benchmarking: {
-      leftOpen: false,
-      leftPinned: false,
       rightOpen: false,
       rightPinned: false,
       readerOpen: false,
@@ -358,49 +355,6 @@ export function WorkspacePage() {
         data-capability={capability}
         data-capability-transition={isCapabilityTransitioning ? 'true' : 'false'}
       >
-        <WorkspaceRail
-          key={`${capability}-left`}
-          side="left"
-          title={capability === 'benchmarking' ? 'Perguntas' : 'Itens e consultas'}
-          open={activeCapabilityUi.leftOpen}
-          pinned={activeCapabilityUi.leftPinned}
-          onOpenChange={(leftOpen) => updateCapabilityUi({ leftOpen })}
-          onPinnedChange={(leftPinned) => updateCapabilityUi({ leftPinned })}
-        >
-          {capability === 'benchmarking' ? (
-            <div className="workspace-rail-stack">
-              <WorkspaceResearchPanel
-                key={`${currentWorkspace.id}:${currentWorkspace.active_referential_revision || ''}`}
-                workspace={currentWorkspace}
-                browserQuery={browserQuery}
-              />
-              {/* #100 still owns the investigation ledger and published answers.
-                  The initial question above is confirmed input, not an analysis result.
-                  See docs/architecture/benchmarking_question_mvp.md. */}
-              <button
-                type="button"
-                className="workspace-rail-action"
-                disabled={analysisStatus === 'analisando' || analysisStatus === 'iniciando'}
-                onClick={() => {
-                  const question = window.prompt(
-                    'O que você quer perguntar ao Maestro sobre este Workspace?',
-                    '',
-                  );
-                  if (question && question.trim()) startDeepAnalysis(null, question.trim());
-                }}
-              >
-                <Sparkles size={13} aria-hidden="true" /> Perguntar ao Maestro
-              </button>
-            </div>
-          ) : (
-            <WorkspaceResearchPanel
-              key={`${currentWorkspace.id}:${currentWorkspace.active_referential_revision || ''}`}
-              workspace={currentWorkspace}
-              browserQuery={browserQuery}
-            />
-          )}
-        </WorkspaceRail>
-
         {/* Right: Batch Controls + Candidate Queue (Full vertical space) */}
         <div className="workspace-content">
           {capability === 'benchmarking' && activeCapabilityUi.readerOpen && (
@@ -428,27 +382,43 @@ export function WorkspacePage() {
           />
         </div>
 
-        {capability === 'pesquisa_precos' && (
-          <WorkspaceRail
-            side="right"
-            title="Estatísticas"
-            open={activeCapabilityUi.rightOpen}
-            pinned={activeCapabilityUi.rightPinned}
-            onOpenChange={(rightOpen) => updateCapabilityUi({ rightOpen })}
-            onPinnedChange={(rightPinned) => updateCapabilityUi({ rightPinned })}
-          >
-            <WorkspaceStatisticsPanel
-              view={browserView}
-              rows={statisticsRows}
-              loading={isLoadingBrowser}
-            />
-          </WorkspaceRail>
-        )}
+        <WorkspaceRail
+          side="right"
+          title="Estatísticas"
+          open={activeCapabilityUi.rightOpen}
+          pinned={activeCapabilityUi.rightPinned}
+          onOpenChange={(rightOpen) => updateCapabilityUi({ rightOpen })}
+          onPinnedChange={(rightPinned) => updateCapabilityUi({ rightPinned })}
+        >
+          <WorkspaceStatisticsPanel
+            view={browserView}
+            rows={statisticsRows}
+            loading={isLoadingBrowser}
+          />
+        </WorkspaceRail>
 
       </div>
 
       {/* Floating or Overlay Drawer Agent Chat Window */}
-      <AgentChatWindow />
+      <AgentChatWindow onOpenReferential={onOpenReferential} referentialOpen={referentialOpen} />
+      {referentialOpen && (
+        <WorkspaceReferentialDialog
+          workspace={currentWorkspace}
+          browserQuery={browserQuery}
+          onClose={onCloseReferential}
+          onAskMaestro={() => {
+            const question = window.prompt(
+              'O que você quer perguntar ao Maestro sobre este Workspace?',
+              '',
+            );
+            if (question?.trim()) {
+              onCloseReferential();
+              startDeepAnalysis(null, question.trim());
+            }
+          }}
+          askDisabled={analysisStatus === 'analisando' || analysisStatus === 'iniciando'}
+        />
+      )}
 
       {/* Modal de Fechamento de Pesquisa de Mercado (Art. 23) */}
       <ReportModal />

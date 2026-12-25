@@ -8,7 +8,11 @@ for (const appearance of ['normal', 'clean']) {
         route.request().url().includes('/entry-reference') ? {
           workspace_id: 'benchmark-panel', referential_revision: 'rev-1',
           objeto: 'Compra de notebooks para a equipe', sinonimos_tecnicos: ['notebook corporativo'],
-          entry_reference: { itens: [], intencao_inicial: 'Quais condições de garantia são exigidas pelos órgãos?' },
+          sources: [{ source_id: 'tr-1', name: 'TR_notebooks.pdf', type: 'pdf' }],
+          entry_reference: {
+            itens: [{ item_key: 'nb-1', numero: 1, descricao: 'Notebook corporativo 16 GB', unidade: 'UN', quantidade: 8 }],
+            intencao_inicial: 'Quais condições de garantia são exigidas pelos órgãos?',
+          },
         } : [],
       }));
       await page.goto('/');
@@ -23,16 +27,20 @@ for (const appearance of ['normal', 'clean']) {
           workspaceBrowserAppearance: appearance,
         });
       }, appearance);
-      await page.getByRole('button', { name: 'Abrir painel Perguntas' }).click();
+      await page.getByRole('button', { name: 'Consultar referencial' }).click();
       const panel = page.getByRole('region', { name: 'Base do Benchmarking', exact: true });
       await expect(panel.getByText('Compra de notebooks para a equipe', { exact: true })).toBeVisible();
       await expect(panel.getByText('Quais condições de garantia são exigidas pelos órgãos?', { exact: true })).toBeVisible();
-      await expect(panel.getByText('notebook corporativo')).toBeVisible();
+      await expect(panel.getByText('notebook corporativo', { exact: true })).toBeVisible();
+      await expect(panel.getByRole('link', { name: 'TR_notebooks.pdf' })).toBeVisible();
+      await expect(panel.getByRole('grid', { name: 'Itens do referencial' })).toBeVisible();
+      await expect(page.getByRole('dialog').filter({ has: page.getByRole('button', { name: 'Fechar referencial', exact: true }) })).toBeVisible();
       expect(await panel.evaluate(node => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);
       await page.screenshot({ path: testInfo.outputPath('benchmark-question.png') });
-      await page.locator('.workspace-rail-header').getByRole('button', { name: 'Fechar painel Perguntas', exact: true }).click();
+      await page.getByRole('button', { name: 'Fechar referencial', exact: true }).click();
       await page.getByRole('button', { name: 'Mais ações do Workspace' }).click();
       await page.getByRole('menuitem', { name: 'Abrir leitor de Benchmarking' }).click();
+      await expect(page.getByRole('button', { name: 'Abrir painel Estatísticas' })).toBeVisible();
       await expect(page.getByTestId('benchmark-reader').getByText('Quais condições de garantia são exigidas pelos órgãos?', { exact: true })).toBeVisible();
     });
 
@@ -66,24 +74,48 @@ for (const appearance of ['normal', 'clean']) {
       await page.getByRole('button', { name: 'Mais ações do Workspace' }).click();
       await expect(page.getByRole('menuitemradio')).toHaveCount(0);
       await page.keyboard.press('Escape');
-      await page.getByRole('button', { name: 'Abrir painel Itens e consultas' }).click();
+      await page.getByRole('button', { name: 'Consultar referencial' }).click();
       const panel = page.getByRole('region', { name: 'Itens da pesquisa', exact: true });
-      const item = panel.locator('summary').filter({ hasText: 'Notebook corporativo' });
+      if (width <= 767) {
+        const referential = page.getByRole('dialog').filter({ has: page.getByRole('button', { name: 'Fechar referencial', exact: true }) });
+        const bounds = await referential.boundingBox();
+        expect(bounds.x).toBe(0);
+        expect(bounds.y).toBe(0);
+        expect(bounds.width).toBe(width);
+        expect(bounds.height).toBe(900);
+      }
+      const item = panel.getByRole('row').filter({ hasText: 'Notebook corporativo 16 GB' });
       await expect(item).toBeVisible();
       await expect(panel.getByText('Fora da pesquisa')).toBeVisible();
-      await expect(panel.getByText(/Quantidade não informada/)).toBeVisible();
-      const rect = await item.boundingBox();
-      expect(rect.height).toBeGreaterThanOrEqual(44);
-      await item.focus();
-      await page.keyboard.press('Enter');
+      await expect(panel.getByLabel('Quantidade não informada')).toBeVisible();
+      const firstCell = item.getByRole('gridcell').first();
+      await firstCell.focus();
+      await expect(firstCell).toBeFocused();
+      const grid = panel.getByRole('grid', { name: 'Itens do referencial' });
+      if (width <= 560) {
+        await expect(item.getByText('Unid.: UN', { exact: true })).toBeVisible();
+        await expect(item.getByText('Qtd.: 8', { exact: true })).toBeVisible();
+      } else {
+        const lastHeader = grid.getByRole('columnheader', { name: 'Qtd.' });
+        await expect(lastHeader).toBeVisible();
+        const gridBounds = await grid.boundingBox();
+        const lastBounds = await lastHeader.boundingBox();
+        expect(lastBounds.x + lastBounds.width).toBeLessThanOrEqual(gridBounds.x + gridBounds.width + 1);
+      }
       await expect(panel.getByText('SSD 512 GB e garantia de 36 meses')).toBeVisible();
       expect(await panel.evaluate(node => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);
       await page.screenshot({ path: testInfo.outputPath('research-items.png') });
 
-      await page.locator('.workspace-rail-header').getByRole('button', { name: 'Fechar painel Itens e consultas', exact: true }).click();
+      await page.getByRole('button', { name: 'Fechar referencial', exact: true }).click();
       await page.getByTestId('resting-chat-pill').click();
       await expect(page.getByTestId('active-chat-window')).toHaveAttribute('data-layout', width < 768 ? 'mobile' : 'drawer');
       await expect(page.getByRole('button', { name: /Fixar no Painel Lateral|Desafixar para Janela Central/ })).toHaveCount(0);
+      const maestroTrigger = page.getByTestId('active-chat-window').getByRole('button', { name: 'Consultar referencial' });
+      await maestroTrigger.click();
+      await expect(page.getByRole('dialog').filter({ has: page.getByRole('button', { name: 'Fechar referencial', exact: true }) })).toBeVisible();
+      await page.keyboard.press('Escape');
+      await expect(page.getByRole('dialog').filter({ has: page.getByRole('button', { name: 'Fechar referencial', exact: true }) })).toHaveCount(0);
+      await expect(maestroTrigger).toBeFocused();
     });
   }
 }

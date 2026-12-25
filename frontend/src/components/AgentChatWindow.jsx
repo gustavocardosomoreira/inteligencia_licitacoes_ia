@@ -14,7 +14,7 @@ import { useMaestroUiVariant, useVisualViewportKeyboard } from '../hooks/useMaes
 import {
   Loader2, Sparkles,
   X, Minimize2,
-  HelpCircle, Search
+  HelpCircle, Search, FileText
 } from 'lucide-react';
 import styles from './AgentChatWindow.module.css';
 
@@ -29,16 +29,16 @@ const MaestroDefaultThread = lazy(() => import('./MaestroDefaultThread'));
  * @param {boolean} isOpen - Whether the chat window is visible
  * @param {Function} onClose - Callback when window is closed
  */
-export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
+export function AgentChatWindow({ displayMode, isOpen = true, onClose, onOpenReferential, referentialOpen = false }) {
   const workspaceId = useWorkspaceStore((state) => state.currentWorkspace?.id);
   return (
     <MaestroWorkspaceRuntimes workspaceId={workspaceId}>
-      {adapter => <AgentChatWindowBody adapter={adapter} displayMode={displayMode} isOpen={isOpen} onClose={onClose} />}
+      {adapter => <AgentChatWindowBody adapter={adapter} displayMode={displayMode} isOpen={isOpen} onClose={onClose} onOpenReferential={onOpenReferential} referentialOpen={referentialOpen} />}
     </MaestroWorkspaceRuntimes>
   );
 }
 
-function AgentChatWindowBody({ adapter, displayMode, isOpen, onClose }) {
+function AgentChatWindowBody({ adapter, displayMode, isOpen, onClose, onOpenReferential, referentialOpen = false }) {
   const currentWorkspace = useWorkspaceStore((state) => state.currentWorkspace);
   const pendingMaestroIntent = useWorkspaceStore((state) => state.pendingMaestroIntent);
   const consumeMaestroIntent = useWorkspaceStore((state) => state.consumeMaestroIntent);
@@ -115,18 +115,22 @@ function AgentChatWindowBody({ adapter, displayMode, isOpen, onClose }) {
     const opening = panelVisible && !wasVisibleRef.current;
     if (opening) {
       setHasPresented(true);
-      if (!isQuestionModalOpen) {
+      if (!isQuestionModalOpen && !referentialOpen) {
         const previous = lastPanelFocusRef.current;
         const target = previous?.isConnected && panelRef.current?.contains(previous)
           ? previous
           : panelRef.current?.querySelector('[data-testid="chat-composer-input"]');
         target?.focus({ preventScroll: true });
       }
-    } else if (wasVisibleRef.current && isOpen) {
+    } else if (!panelVisible && wasVisibleRef.current && isOpen && !referentialOpen) {
       launcherRef.current?.focus({ preventScroll: true });
     }
     wasVisibleRef.current = panelVisible;
-  }, [panelVisible, isOpen, isQuestionModalOpen]);
+  }, [panelVisible, isOpen, isQuestionModalOpen, referentialOpen]);
+
+  const canFocusComposer = useCallback(() => (
+    document.activeElement === document.body || document.activeElement === launcherRef.current
+  ), []);
 
   useEffect(() => () => {
     if (touchFrameRef.current !== null) window.cancelAnimationFrame(touchFrameRef.current);
@@ -211,7 +215,7 @@ function AgentChatWindowBody({ adapter, displayMode, isOpen, onClose }) {
   // Keyboard shortcut: Escape to minimize/close
   useEffect(() => {
     const handleKeyDown = (e) => {
-      if (!panelVisible || e.defaultPrevented) return;
+      if (!panelVisible || e.defaultPrevented || referentialOpen) return;
       // Nested menus/composer suggestions consume the first Escape.
       if (e.target?.closest?.('[aria-expanded="true"]')) return;
       if (e.key === 'Escape') {
@@ -228,7 +232,7 @@ function AgentChatWindowBody({ adapter, displayMode, isOpen, onClose }) {
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [artifactInvestigationId, isInvestigationIndexOpen, isQuestionModalOpen, isMinimized, panelVisible]);
+  }, [artifactInvestigationId, isInvestigationIndexOpen, isQuestionModalOpen, isMinimized, panelVisible, referentialOpen]);
 
   const isDrawer = layoutMode === 'drawer' && !isMobile;
   if (!currentWorkspace) return null;
@@ -462,6 +466,18 @@ function AgentChatWindowBody({ adapter, displayMode, isOpen, onClose }) {
           </div>
 
           <div className="maestro-header-actions" style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+            {onOpenReferential && (
+              <button
+                type="button"
+                className="interactive-btn maestro-referential-button"
+                title="Consultar referencial"
+                aria-label="Consultar referencial"
+                aria-haspopup="dialog"
+                onClick={onOpenReferential}
+              >
+                <FileText size={15} aria-hidden="true" />
+              </button>
+            )}
             <button
               type="button"
               onClick={() => {
@@ -517,7 +533,8 @@ function AgentChatWindowBody({ adapter, displayMode, isOpen, onClose }) {
         {useDefaultThread ? (
           <Suspense fallback={<div role="status">Carregando conversa…</div>}>
             <MaestroDefaultThread
-              autoFocus={panelVisible && !isQuestionModalOpen}
+              autoFocus={panelVisible && !isQuestionModalOpen && !referentialOpen}
+              canFocusComposer={canFocusComposer}
               isRunning={isRunning}
               awaitingInput={analysisStatus === 'checkpoint'}
               onSend={handleSendMessage}

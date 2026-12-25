@@ -4,8 +4,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { useExternalStoreRuntime } from '@assistant-ui/react';
 import { WorkspacePage } from './WorkspacePage';
+import App from '../App';
 import { useWorkspaceStore } from '../store/workspaceStore';
 
+vi.mock('./HomePage', () => ({ HomePage: () => null }));
+vi.mock('./ConfigPage', () => ({ ConfigPage: () => null }));
+vi.mock('../components/LLMStatusBar', () => ({ LLMStatusBar: () => null }));
 vi.mock('../components/CriteriaPanel', () => ({ CriteriaPanel: () => null }));
 vi.mock('../components/BatchControls', () => ({ BatchControls: () => null }));
 vi.mock('../components/CandidateQueue', () => ({
@@ -329,6 +333,7 @@ describe('Workspace capability shell', () => {
     cleanup();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+    useWorkspaceStore.setState({ activeTab: 'home' });
   });
 
   it('switches capability on the same shell without remounting the candidate queue', async () => {
@@ -392,7 +397,7 @@ describe('Workspace capability shell', () => {
   it('projects the approved price and benchmarking shell surfaces without inventing domain data', () => {
     render(<WorkspacePage />);
 
-    expect(screen.getByRole('button', { name: 'Abrir painel Itens e consultas' })).toBeDefined();
+    expect(screen.queryByRole('button', { name: 'Abrir painel Itens e consultas' })).toBeNull();
     expect(screen.getByRole('button', { name: 'Abrir painel Estatísticas' })).toBeDefined();
     expect(screen.queryByRole('button', { name: 'Abrir leitor de Benchmarking' })).toBeNull();
 
@@ -403,11 +408,74 @@ describe('Workspace capability shell', () => {
       },
     }));
 
-    expect(screen.getByRole('button', { name: 'Abrir painel Perguntas' })).toBeDefined();
-    expect(screen.queryByRole('button', { name: 'Abrir painel Estatísticas' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Abrir painel Perguntas' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Abrir painel Estatísticas' })).toBeDefined();
     openWorkspaceActions();
     expect(screen.getByRole('menuitem', { name: 'Abrir leitor de Benchmarking' })).toBeDefined();
     expect(screen.queryByTestId('benchmark-reader')).toBeNull();
+  });
+
+  it('opens one confirmed referential from the header or Maestro and restores focus on close', async () => {
+    useWorkspaceStore.setState({
+      activeTab: 'workspace', isLoadingWorkspace: false,
+      currentWorkspace: { ...useWorkspaceStore.getState().currentWorkspace, active_referential_revision: 'rev-1' },
+    });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        workspace_id: 'ws-capability', referential_revision: 'rev-1',
+        objeto: 'Objeto confirmado', entry_reference: { itens: [] },
+        sources: [], sinonimos_tecnicos: [],
+      }),
+    }));
+    render(<App />);
+    const headerTrigger = screen.getByRole('button', { name: 'Consultar referencial' });
+    headerTrigger.focus();
+    fireEvent.click(headerTrigger);
+    expect(await screen.findByText('Objeto confirmado')).toBeDefined();
+    expect(screen.getAllByRole('dialog', { name: 'Notebooks' })).toHaveLength(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Fechar referencial' }));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Notebooks' })).toBeNull());
+    expect(document.activeElement).toBe(headerTrigger);
+
+    const chat = openChat();
+    const maestroTrigger = chat.querySelector('[aria-label="Consultar referencial"]');
+    expect(maestroTrigger).not.toBeNull();
+    maestroTrigger.focus();
+    fireEvent.click(maestroTrigger);
+    expect(await screen.findByText('Objeto confirmado')).toBeDefined();
+    expect(screen.getAllByRole('dialog', { name: 'Notebooks' })).toHaveLength(1);
+    fireEvent.keyDown(screen.getByRole('button', { name: 'Fechar referencial' }), { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Notebooks' })).toBeNull());
+    expect(document.activeElement).toBe(maestroTrigger);
+  });
+
+  it('closes the referential when switching Workspace and ignores its pending read', async () => {
+    useWorkspaceStore.setState({ activeTab: 'workspace', isLoadingWorkspace: false });
+    let resolveOld;
+    const oldRead = new Promise(resolve => { resolveOld = resolve; });
+    const fetch = vi.fn((url) => String(url).includes('/ws-capability/entry-reference') ? oldRead : Promise.resolve({
+      ok: true,
+      json: async () => ({
+        workspace_id: 'ws-new', referential_revision: 'rev-new', objeto: 'Objeto novo',
+        entry_reference: { itens: [] }, sources: [], sinonimos_tecnicos: [],
+      }),
+    }));
+    vi.stubGlobal('fetch', fetch);
+    render(<App />);
+    fireEvent.click(screen.getByRole('button', { name: 'Consultar referencial' }));
+    expect(screen.getByRole('dialog')).toBeDefined();
+    act(() => useWorkspaceStore.setState({
+      currentWorkspace: { id: 'ws-new', nome: 'Novo Workspace', active_referential_revision: 'rev-new' },
+    }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    await act(async () => resolveOld({
+      ok: true,
+      json: async () => ({ workspace_id: 'ws-capability', objeto: 'Objeto antigo', entry_reference: { itens: [] } }),
+    }));
+    fireEvent.click(screen.getByRole('button', { name: 'Consultar referencial' }));
+    expect(await screen.findByText('Objeto novo')).toBeDefined();
+    expect(screen.queryByText('Objeto antigo')).toBeNull();
   });
 
   it('renders real statistics for the currently visible Editais page', () => {
@@ -474,8 +542,8 @@ describe('Workspace capability shell', () => {
   it('keeps independent rail and reader state when moving between capabilities', () => {
     render(<WorkspacePage />);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Abrir painel Itens e consultas' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Fixar painel Itens e consultas' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Abrir painel Estatísticas' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Fixar painel Estatísticas' }));
 
     act(() => useWorkspaceStore.setState({
       currentWorkspace: {
@@ -483,7 +551,7 @@ describe('Workspace capability shell', () => {
         modo_operacao: 'benchmarking',
       },
     }));
-    fireEvent.click(screen.getByRole('button', { name: 'Abrir painel Perguntas' }));
+    expect(screen.getByRole('button', { name: 'Abrir painel Estatísticas' })).toBeDefined();
     openWorkspaceActions();
     fireEvent.click(screen.getByRole('menuitem', { name: 'Abrir leitor de Benchmarking' }));
     expect(screen.getByTestId('benchmark-reader')).toBeDefined();
@@ -494,7 +562,7 @@ describe('Workspace capability shell', () => {
         modo_operacao: 'pesquisa_precos',
       },
     }));
-    expect(screen.getByRole('button', { name: 'Desafixar painel Itens e consultas' }).getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByRole('button', { name: 'Desafixar painel Estatísticas' }).getAttribute('aria-pressed')).toBe('true');
 
     act(() => useWorkspaceStore.setState({
       currentWorkspace: {
@@ -508,12 +576,12 @@ describe('Workspace capability shell', () => {
   it('does not open a rail on hover or carry transient rail state into another capability', () => {
     window.innerWidth = 1440;
     render(<WorkspacePage />);
-    fireEvent.mouseEnter(document.querySelector('.workspace-rail-left'));
-    expect(document.querySelector('.workspace-rail-left').classList.contains('is-collapsed')).toBe(true);
+    fireEvent.mouseEnter(document.querySelector('.workspace-rail-right'));
+    expect(document.querySelector('.workspace-rail-right').classList.contains('is-collapsed')).toBe(true);
     act(() => useWorkspaceStore.setState({ currentWorkspace: {
       ...useWorkspaceStore.getState().currentWorkspace, modo_operacao: 'benchmarking',
     } }));
-    expect(document.querySelector('.workspace-rail-left').classList.contains('is-collapsed')).toBe(true);
+    expect(document.querySelector('.workspace-rail-right').classList.contains('is-collapsed')).toBe(true);
   });
 
   it('surfaces a capability-switch error without changing the active capability or queue', async () => {
@@ -544,8 +612,9 @@ describe('Workspace capability shell', () => {
     });
     vi.spyOn(window, 'prompt').mockReturnValue('Compare as garantias contratuais.');
 
-    render(<WorkspacePage />);
-    fireEvent.click(screen.getByRole('button', { name: 'Abrir painel Perguntas' }));
+    useWorkspaceStore.setState({ activeTab: 'workspace', isLoadingWorkspace: false });
+    render(<App />);
+    fireEvent.click(screen.getByRole('button', { name: 'Consultar referencial' }));
     fireEvent.click(screen.getByRole('button', { name: 'Perguntar ao Maestro' }));
 
     expect(startDeepAnalysis).toHaveBeenCalledWith(null, 'Compare as garantias contratuais.');

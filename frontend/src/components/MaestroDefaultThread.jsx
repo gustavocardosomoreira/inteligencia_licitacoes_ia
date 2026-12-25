@@ -200,12 +200,19 @@ function Composer({ autoFocus }) {
 }
 
 function ComposerWithTriggers({ autoFocus }) {
-  const { isRunning, awaitingInput, onCancel, onSend, searchReferences, workspaceId, conversationId } = useContext(Presentation);
+  const { isRunning, awaitingInput, onCancel, onSend, searchReferences, workspaceId, conversationId, canFocusComposer } = useContext(Presentation);
   const composer = useAui().composer;
   const draft = useAuiState(s => s.composer.text);
   const sendDisabled = useAuiState(s => s.thread.isSendDisabled);
   const queueLength = useAuiState(s => s.composer.queue?.length || 0);
   const inputRef = useRef(null);
+  useEffect(() => {
+    if (!autoFocus || (canFocusComposer && !canFocusComposer())) return;
+    const input = inputRef.current;
+    if (!input || input.disabled) return;
+    input.focus({ preventScroll: true });
+    input.setSelectionRange(input.value.length, input.value.length);
+  }, [autoFocus, canFocusComposer]);
   const triggerRoot = unstable_useTriggerPopoverRootContext();
   const extensions = useMaestroComposerExtensions({
     draft, setDraft: text => composer.setText(text), isRunning,
@@ -263,7 +270,7 @@ function ComposerWithTriggers({ autoFocus }) {
         ...slash.action,
         formatter: PLAIN_TEXT_FORMATTER,
       }} />
-    <ThreadComposer autoFocus={autoFocus} controls={controls} />
+    <ThreadComposer autoFocus={false} controls={controls} />
   </div>;
 }
 
@@ -278,7 +285,7 @@ const MAESTRO_COMPONENTS = {
 
 export default function MaestroDefaultThread({
   isRunning, awaitingInput = false, onSend, onCancel, status, view,
-  searchReferences, autoFocus = false,
+  searchReferences, autoFocus = false, canFocusComposer,
 }) {
   const storeSearch = useWorkspaceStore(s => s.searchBrowserReferences);
   const workspaceId = useWorkspaceStore(s => s.currentWorkspace?.id);
@@ -288,7 +295,7 @@ export default function MaestroDefaultThread({
   return (
     <div className="maestro-kit maestro-kit-thread">
       <TooltipProvider delayDuration={250} container={tooltipContainer}>
-        <Presentation.Provider value={{ isRunning, awaitingInput, onSend, onCancel, status, view,
+        <Presentation.Provider value={{ isRunning, awaitingInput, onSend, onCancel, status, view, canFocusComposer,
           workspaceId, conversationId, activityOpen, setActivityOpen, searchReferences: searchReferences ?? storeSearch }}>
           <MaestroActivityPresentation.Provider value={{ compact: true, TaskCard }}>
             <Thread autoFocus={autoFocus} components={MAESTRO_COMPONENTS} />
