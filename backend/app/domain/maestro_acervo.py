@@ -266,13 +266,16 @@ def create_acervo_tools(
         referencias: list[str] | None,
         pagina: Paginacao,
         incluir_orientacoes: bool = True,
+        revisao: str | None = None,
     ) -> dict[str, Any]:
         """Consulta itens confirmados da necessidade, inclusive os fora da pesquisa.
 
         Disponível nos dois modos. Omita busca e referências para listar todos os
         itens. Informe busca textual ou referências somente para limitar a consulta,
         página com limite de 1 a 50 e continuação da mesma consulta.
-        As orientações confirmadas são incluídas quando solicitadas.
+        As orientações confirmadas são incluídas quando solicitadas. Informe revisao
+        para consultar uma versão confirmada anterior do mesmo Workspace, sem alterar
+        a revisão vinculada ao turno. O cursor pertence à revisão consultada.
         """
         policy.authorize(context, action="workspace.referential.read", workspace_id=workspace_id)
         try:
@@ -295,10 +298,10 @@ def create_acervo_tools(
         except ValueError as exc:
             return falha("entrada_invalida", str(exc), ["busca", "referencias", "pagina"])
 
-        revision_id = referential_revision or referentials.active_revision_id(db, workspace_id)
+        revision_id = revisao or referential_revision or referentials.active_revision_id(db, workspace_id)
         revision = referentials.get_revision(db, workspace_id, revision_id) if revision_id else None
         if revision is None:
-            return falha("referencial_indisponivel", "A necessidade não possui revisão confirmada.", [])
+            return falha("referencial_indisponivel", "Revisão confirmada não encontrada no Workspace.", ["revisao"])
         criteria = json.loads(revision.criterios_json)
         reference = criteria.get("entry_reference") or {}
         targets = referentials.targets(db, workspace_id, revision_id)
@@ -360,7 +363,7 @@ def create_acervo_tools(
             }
         return {
             "estado": "sucesso" if page else "vazio",
-            "dados": {"itens": page, "colecao": resposta_colecao(page, len(rows), continuation),
+            "dados": {"revisao": revision_id, "itens": page, "colecao": resposta_colecao(page, len(rows), continuation),
                       "orientacoes": orientations},
             "impedimentos": [], "recibo": None,
         }

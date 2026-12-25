@@ -129,3 +129,29 @@ def test_ephemeral_migration_preserves_confirmed_rows_and_refuses_pending_drafts
             assert connection.execute(text("SELECT * FROM workspaces")).all() == original
     finally:
         engine.dispose()
+
+
+def test_conversation_revision_marker_migration_leaves_existing_history_unknown(tmp_path, monkeypatch):
+    backend = Path(__file__).resolve().parents[1]
+    config = Config()
+    config.set_main_option("script_location", str(backend / "alembic").replace("%", "%%"))
+    url = f"sqlite:///{(tmp_path / 'conversation-revision.db').as_posix()}"
+    monkeypatch.setattr(settings, "DATABASE_URL", url)
+    command.upgrade(config, EPHEMERAL_HEAD)
+    engine = create_engine(url)
+    try:
+        with engine.begin() as connection:
+            connection.execute(text("INSERT INTO workspaces (id, descricao_necessidade, criterios_json, active_referential_revision) VALUES ('existing', 'Banco', '{}', 'rev-2')"))
+            connection.execute(text("INSERT INTO workspace_conversations (id, workspace_id, title, sdk_conversation_id) VALUES ('existing-c', 'existing', 'Existing', 'known-sdk')"))
+            before = connection.execute(text("SELECT id, workspace_id, title, sdk_conversation_id FROM workspace_conversations WHERE id='existing-c'")).one()
+        command.upgrade(config, "f191c6d0e1f2")
+        with engine.connect() as connection:
+            row = connection.execute(text("SELECT id, workspace_id, title, sdk_conversation_id, last_referential_revision FROM workspace_conversations WHERE id='existing-c'")).one()
+            assert tuple(row) == (*tuple(before), None)
+        command.downgrade(config, EPHEMERAL_HEAD)
+        assert "last_referential_revision" not in {col["name"] for col in inspect(engine).get_columns("workspace_conversations")}
+        command.upgrade(config, "f191c6d0e1f2")
+        with engine.connect() as connection:
+            assert connection.execute(text("SELECT last_referential_revision FROM workspace_conversations WHERE id='existing-c'")).scalar_one() is None
+    finally:
+        engine.dispose()

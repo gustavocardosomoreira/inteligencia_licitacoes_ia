@@ -30,6 +30,7 @@ class MaestroAguiAgent(AntigravityAgent):
         app_data_dir: str,
         product_hooks: Sequence = (),
         skills_paths: Sequence[str] = (),
+        admitted_referential_revision: str | None = None,
         **config,
     ):
         state = binding.load()
@@ -37,6 +38,7 @@ class MaestroAguiAgent(AntigravityAgent):
             raise ValueError("A scoped conversation and storage binding are required")
         self.thread_id = state.conversation_record_id
         self._binding = binding
+        self._admitted_referential_revision = admitted_referential_revision
         self._app_data_dir = app_data_dir
         self._product_hooks = tuple(product_hooks)
         self._skills_paths = list(skills_paths)
@@ -246,6 +248,12 @@ class MaestroAguiAgent(AntigravityAgent):
                     raise RuntimeError('Cannot persist AGY conversation identity')
                 saved_id = identity
 
+        # New root admission only. Native continuation messages contain tool results,
+        # not users; they keep the original snapshot and must not update the marker.
+        revision = self._admitted_referential_revision
+        if revision and any(message.role == "user" for message in input_data.messages):
+            if not self._binding.remember_referential_revision(revision):
+                raise RuntimeError("Cannot record admitted referential revision")
         self._arm_subagent_translator(session)
         try:
             async for event in super()._run_locked(session, input_data):

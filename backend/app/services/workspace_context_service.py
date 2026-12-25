@@ -136,11 +136,12 @@ class WorkspaceContextService:
         referenced_candidate_ids: Sequence[int] = (),
         investigation_id: Optional[str] = None,
         price_collection_goals: Optional[Mapping[str, int]] = None,
+        previous_conversation_revision: Optional[str] = None,
     ) -> dict[str, Any]:
         """Read the current domain projection once, with no dossier hydration."""
         from app.services.workspace_context import MaestroSnapshotAssembler
 
-        return MaestroSnapshotAssembler(
+        snapshot = MaestroSnapshotAssembler(
             self._decision_service, authorization_policy or self._policy,
         ).build(
             db, workspace_id, message=message,
@@ -152,6 +153,13 @@ class WorkspaceContextService:
             price_collection_goals=price_collection_goals or {},
             resolve_candidates=self.resolve_candidate_ids,
         )
+        revision = snapshot["referential"]["revision"]
+        snapshot["referential"]["previous_conversation_revision"] = previous_conversation_revision
+        snapshot["referential"]["changed_since_previous_turn"] = (
+            revision != previous_conversation_revision
+            if revision and previous_conversation_revision else None
+        )
+        return snapshot
 
     def build_workspace_turn_context(
         self,

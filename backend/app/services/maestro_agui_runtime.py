@@ -234,6 +234,7 @@ class MaestroAguiRuntime:
                 turn_snapshot=context.metadata.get("maestro_turn_snapshot"))] if deep else []
             agent, provider = self._build(scope, service,
                 system_instructions=service.build_system_prompt(context), tools=tools, subagents=children,
+                admitted_referential_revision=context.metadata["maestro_turn_snapshot"]["referential"]["revision"],
                 capabilities=CapabilitiesConfig(enable_subagents=deep, agent_behavior=types.AgentBehavior.INTERACTIVE,
                     enabled_tools=[types.BuiltinTools.ASK_QUESTION] + ([types.BuiltinTools.INVOKE_SUBAGENT] if deep else [])),
             )

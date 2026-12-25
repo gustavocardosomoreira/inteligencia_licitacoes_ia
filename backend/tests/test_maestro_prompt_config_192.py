@@ -51,6 +51,12 @@ def test_public_root_snapshot_is_fixed_during_tools_and_replaced_next_turn(produ
     assert "item_key" in common and "catalogo_edicao" in common
     assert "Não use ask_question como confirmação paralela" in common
     assert "próximo turno" in common
+    assert "itens_referencia_listar com revisao" in common
+    assert "origem.revisao" in common
+    assert "não copie automaticamente avaliações" in common
+    assert "changed_since_previous_turn" in common
+    assert "previous_conversation_revision" in common
+    assert "precos_consultar com revisao" in common
     assert first_system.index("<MaestroCommon>") < first_system.index("<PriceResearch>") < first_system.index("<MaestroTurnSnapshot>")
     assert first_system.strip().endswith("</MaestroTurnSnapshot>")
     price_guidance = _section(first_system, "MaestroCommon")

@@ -1058,3 +1058,111 @@ def test_evaluation_capture_uses_cold_native_history_without_replaying_prompt(pr
         assert capture_evaluation_packet_payload(db, **common)["final_answer"] == "second answer"
         assert capture_evaluation_packet_payload(db, **common, turn_id=first_user_id)["final_answer"] == "first answer"
     assert len(router.calls) == 2
+
+
+def test_conversations_signal_confirmed_revision_changes_without_rebinding_parked_turns(product):
+    from collections import defaultdict
+    from jsonschema import Draft202012Validator
+    from app.domain.maestro_tool_schema import tool_schema
+    from app.services.candidate_decision_service import CandidateDecisionService
+    from app.workspace_core.referential import ReferentialRevisionService
+    from tests.test_maestro_agui_bridge import SubagentRouter
+
+    client, router, _, sessions = product
+    workspace = "/api/workspace/w"
+    with sessions() as db:
+        db.get(Workspace, "w").descricao_necessidade = "Banco antigo"
+        ReferentialRevisionService(CandidateDecisionService()).confirm_initial(db, "w", actor="fixture")
+    created = client.post(workspace + "/conversations", json={"title": "Conversa B"})
+    assert created.status_code == 201, created.text
+    b = created.json()["id"]
+    b_url = f"{workspace}/conversations/{b}/agui"
+    seen = defaultdict(list)
+
+    def request(text, message_id, conversation="c"):
+        data = payload(text, message_id, conversation_id=conversation)
+        data["threadId"] = conversation
+        return data
+
+    async def model(messages, **kwargs):
+        system = next(message.content for message in messages if message.type == "system")
+        snapshot = json.loads(system.split("<MaestroTurnSnapshot>", 1)[1].split("</MaestroTurnSnapshot>", 1)[0])
+        # AGY may wrap the literal user request; keep the fixture keyed to the
+        # original request rather than the SDK's serialization details.
+        prompts = ("B espera", "A propõe", "A continua", "B consulta anterior", "B continua")
+        text = next(prompt for message in reversed(messages) if message.type == "human"
+                    for prompt in prompts if prompt in str(message.content))
+        seen[text].append(snapshot["referential"])
+        count = len(seen[text])
+        if text == "B espera" and count == 1:
+            yield SubagentRouter.tool("ask_question", {"Questions": [{"Question": "Continuar?",
+                "Options": ["Sim", "Não"], "IsMultiSelect": False}]}, "b-wait")
+        elif text == "A propõe" and count == 1:
+            yield SubagentRouter.tool("interface_navegar", {"destino": {"acao": "propor_revisao_referencial",
+                "base_revision": "rev-1", "descricao_necessidade": "Banco novo"}}, "a-propose")
+        elif (text == "B espera" and count == 2) or (text == "B consulta anterior" and count == 1):
+            args = {"busca": None, "referencias": None, "pagina": {"limite": 5, "continuacao": None}}
+            if text == "B consulta anterior":
+                args["revisao"] = "rev-1"
+            yield SubagentRouter.tool("itens_referencia_listar", args, f"read-{count}-{text[0]}")
+        else:
+            yield {"choices": [{"delta": {"role": "assistant", "content": "Concluído"}, "finish_reason": "stop"}]}
+
+    def read_result(stream):
+        start = next(event for event in stream if event.get("toolCallName") == "itens_referencia_listar")
+        result = json.loads(next(event["content"] for event in stream if event["type"] == "TOOL_CALL_RESULT"
+                                 and event["toolCallId"] == start["toolCallId"]))
+        Draft202012Validator(tool_schema("itens_referencia_listar", "output")).validate(result)
+        return result["dados"]
+
+    router.astream_raw = model
+    hold = request("B espera", "b1", b)
+    parked = events(client.post(b_url + "/run", json=hold))
+    interrupt = parked[-1]["outcome"]["interrupts"][0]
+    assert interrupt["reason"] == "ask_question"
+    propose = request("A propõe", "a1")
+    propose["tools"] = [{"name": "interface_navegar", "description": "Editar referencial",
+                         "parameters": tool_schema("interface_navegar")}]
+    proposed = events(client.post(BASE + "/run", json=propose))
+    call = next(event for event in proposed if event.get("toolCallName") == "interface_navegar")
+    edit = client.get(workspace + "/referential-edit").json()
+    assert edit["base_revision"] == "rev-1"
+    confirmed = client.post(workspace + "/referential-revisions/confirm", json={"base_revision": "rev-1",
+        "command_id": "confirm-agui-a", "descricao_necessidade": "Banco novo", "criterios": edit["criterios"]})
+    assert confirmed.status_code == 200, confirmed.text
+    assert confirmed.json() == {"revision_id": "rev-2", "changed": True}
+    receipt = {"estado": "sucesso", "dados": {"entrega": "aplicada", "mensagem": None,
+        "resultado_revisao": "confirmada", "revisao_confirmada": confirmed.json()}, "impedimentos": [], "recibo": None}
+    Draft202012Validator(tool_schema("interface_navegar", "output")).validate(receipt)
+    resume_a = {**propose, "runId": "a-resume", "messages": [*propose["messages"],
+        {"id": "confirmed-a", "role": "tool", "toolCallId": call["toolCallId"], "content": json.dumps(receipt)}]}
+    assert events(client.post(BASE + "/run", json=resume_a))[-1]["type"] == "RUN_FINISHED"
+    resume_b = {**hold, "runId": "b-resume", "resume": [
+        {"interruptId": interrupt["id"], "status": "resolved", "payload": "Sim"}]}
+    resumed = events(client.post(b_url + "/run", json=resume_b))
+    assert resumed[-1]["type"] == "RUN_FINISHED", resumed
+    old = read_result(resumed)
+    assert old["revisao"] == "rev-1" and old["orientacoes"]["objeto"] == "Banco antigo"
+    # Both parked turns, including the one that confirmed the successor, remain on rev-1.
+    for message in ("A propõe", "B espera"):
+        assert len(seen[message]) >= 2
+        assert all(snapshot == seen[message][0] for snapshot in seen[message])
+        assert seen[message][0]["revision"] == "rev-1"
+        assert seen[message][0]["previous_conversation_revision"] is None
+        assert seen[message][0]["changed_since_previous_turn"] is None
+
+    # Only send the new message; the comparison signal does not come from chat text.
+    assert events(client.post(BASE + "/run", json=request("A continua", "a2")))[-1]["type"] == "RUN_FINISHED"
+    history = events(client.post(b_url + "/run", json=request("B consulta anterior", "b2", b)))
+    assert history[-1]["type"] == "RUN_FINISHED", history
+    assert read_result(history)["orientacoes"]["objeto"] == "Banco antigo"
+    for message in ("A continua", "B consulta anterior"):
+        for snapshot in seen[message]:
+            assert snapshot["revision"] == "rev-2" and snapshot["summary"] == "Banco novo"
+            assert snapshot["previous_conversation_revision"] == "rev-1"
+            assert snapshot["changed_since_previous_turn"] is True
+    assert events(client.post(b_url + "/run", json=request("B continua", "b3", b)))[-1]["type"] == "RUN_FINISHED"
+    assert seen["B continua"][0]["previous_conversation_revision"] == "rev-2"
+    assert seen["B continua"][0]["changed_since_previous_turn"] is False
+    assert [m["content"] for m in client.get(b_url + "/history").json()["messages"] if m["role"] == "user"] == [
+        "B espera", "B consulta anterior", "B continua"]

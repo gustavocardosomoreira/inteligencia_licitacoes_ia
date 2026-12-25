@@ -443,6 +443,8 @@ class WorkspaceConversation(Base):
     title = Column(String(120), nullable=False, default="Conversa Principal")
     sdk_conversation_id = Column(String, nullable=True)
     sdk_storage_path = Column(String, nullable=True)
+    # Last confirmed revision admitted to a root turn; legacy conversations remain unknown.
+    last_referential_revision = Column(String, nullable=True)
     created_at = Column(DateTime(timezone=True), default=_utcnow)
     updated_at = Column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
 

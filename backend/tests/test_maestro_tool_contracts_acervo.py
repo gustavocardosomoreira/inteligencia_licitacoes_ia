@@ -894,3 +894,120 @@ def test_expansion_authorization_precedes_external_acquisition(monkeypatch):
     with factory() as db:
         assert db.query(WorkspaceCandidate).count() == 0
         assert db.query(WorkspaceExpansionReceipt).count() == 0
+
+
+def test_historical_reference_items_are_explicit_and_do_not_rebind_the_turn():
+    factory = sessionmaker(bind=create_engine("sqlite:///:memory:"), expire_on_commit=False)
+    Base.metadata.create_all(factory.kw["bind"])
+    with factory() as db:
+        db.add_all([
+            Workspace(id="history", descricao_necessidade="Banco novo", criterios_json="{}", active_referential_revision="rev-2"),
+            Workspace(id="foreign", descricao_necessidade="Outro", criterios_json="{}"),
+        ])
+        for sequence, description, quantity in ((1, "Banco antigo", 2), (2, "Banco novo", 5)):
+            criteria = {"entry_reference": {"itens": [
+                {"item_key": "stable-a", "numero": "1", "descricao": description, "unidade": "UN", "quantidade": quantity},
+                {"item_key": "stable-b", "numero": "2", "descricao": "Suporte", "unidade": "UN", "quantidade": 1},
+            ]}}
+            db.add(ResearchReferentialRevision(workspace_id="history", revision_id=f"rev-{sequence}", sequence=sequence,
+                descricao_necessidade=description, criterios_json=json.dumps(criteria), confirmed_by="test"))
+        db.add(ResearchReferentialRevision(workspace_id="foreign", revision_id="foreign-only", sequence=1,
+            descricao_necessidade="Segredo", criterios_json="{}", confirmed_by="test"))
+        db.commit()
+    read = next(tool for tool in create_scoped_domain_tools(factory, "history", referential_revision="rev-2")
+                if tool.__name__ == "itens_referencia_listar")
+    page = {"limite": 1, "continuacao": None}
+    previous = read(None, None, page, revisao="rev-1")
+    assert previous["estado"] == "sucesso", previous
+    assert previous["dados"]["revisao"] == "rev-1"
+    assert previous["dados"]["orientacoes"]["objeto"] == "Banco antigo"
+    old_item = previous["dados"]["itens"][0]
+    assert (old_item["item_key"], old_item["descricao"], old_item["quantidade"]) == ("stable-a", "Banco antigo", 2)
+    cursor = previous["dados"]["colecao"]["continuacao"]
+    assert read(None, None, {**page, "continuacao": cursor}, revisao="rev-1")["dados"]["itens"][0]["descricao"] == "Suporte"
+    assert read(None, None, {**page, "continuacao": cursor})["estado"] == "rejeitado"
+    current = read(None, None, page)
+    assert current["dados"]["revisao"] == "rev-2"
+    assert current["dados"]["itens"][0]["quantidade"] == 5
+    assert current["dados"]["itens"][0]["referencia"] != old_item["referencia"]
+    assert read(None, None, page, revisao="foreign-only")["estado"] == "rejeitado"
+
+
+def test_historical_referential_sources_can_be_listed_and_read_without_rebinding(monkeypatch, tmp_path):
+    from hashlib import sha256
+    from app.db.workspace_models import EntryConfirmationReceipt
+    from app.procurement.document_sources import DocumentSourceStore
+
+    factory = sessionmaker(bind=create_engine(f"sqlite:///{tmp_path / 'history-sources.sqlite'}"), expire_on_commit=False)
+    Base.metadata.create_all(factory.kw["bind"])
+    storage = tmp_path / "entry"
+    folder = storage / "history-sources"
+    folder.mkdir(parents=True)
+    manifest = []
+    for key, content in (("old", "Objeto antigo: banco com encosto."), ("new", "Objeto novo: banco sem encosto.")):
+        path = folder / f"{key}.txt"
+        path.write_text(content, encoding="utf-8")
+        manifest.append({"source_id": key, "name": path.name, "type": "text", "role": "reference",
+                         "relative_path": f"history-sources/{path.name}", "sha256": sha256(path.read_bytes()).hexdigest()})
+    monkeypatch.setattr("app.workspace_core.referential_sources.ENTRY_REFERENCE_STORAGE_ROOT", storage)
+    with factory() as db:
+        db.add(Workspace(id="history-sources", descricao_necessidade="Novo", criterios_json="{}", active_referential_revision="rev-2"))
+        for sequence, selected in ((1, "old"), (2, "new")):
+            criteria = {"entry_reference": {"source_hashes": {row["source_id"]: row["sha256"] for row in manifest},
+                                            "selected_source_ids": [selected]}}
+            db.add(ResearchReferentialRevision(workspace_id="history-sources", revision_id=f"rev-{sequence}", sequence=sequence,
+                descricao_necessidade=selected, criterios_json=json.dumps(criteria), confirmed_by="test"))
+        db.add(EntryConfirmationReceipt(workspace_id="history-sources", referential_revision="rev-1",
+            preparation_id="prep-history", idempotency_key_hash="idem-history", token_hash="token-history",
+            command_hash="command-history", snapshot_hash="snapshot-history", source_manifest_json=json.dumps(manifest), discovery_plan_json="{}"))
+        db.commit()
+    tools = {tool.__name__: tool for tool in create_scoped_domain_tools(factory, "history-sources", referential_revision="rev-2",
+                 document_source_store=DocumentSourceStore(tmp_path / "versions"))}
+    page = {"limite": 50, "continuacao": None}
+    old = tools["documentos_listar"]({"tipo": "referencia", "revisao": "rev-1"}, None, None, page)
+    assert old["estado"] == "sucesso", old
+    assert old["dados"]["revisao"] == "rev-1"
+    assert [row["nome"] for row in old["dados"]["documentos"]] == ["old.txt"]
+    ref = old["dados"]["documentos"][0]["referencia"]
+    current = tools["documentos_listar"]({"tipo": "referencia"}, None, None, page)
+    assert current["dados"]["revisao"] == "rev-2"
+    assert [row["nome"] for row in current["dados"]["documentos"]] == ["new.txt"]
+    assert tools["documento_ler"](ref, {"tipo": "inicio"})["estado"] == "rejeitado"
+    historical = tools["documento_ler"](ref, {"tipo": "inicio"}, revisao="rev-1")
+    assert historical["estado"] == "sucesso", historical
+    assert historical["dados"]["trechos"][0]["texto"] == "Objeto antigo: banco com encosto."
+    version = historical["dados"]["documento_lido"]
+    assert tools["documento_ler"](version, {"tipo": "inicio"})["estado"] == "sucesso"
+    assert tools["documento_ler"](version, {"tipo": "inicio"}, revisao="rev-2")["estado"] == "rejeitado"
+    assert tools["documento_ler"](current["dados"]["documentos"][0]["referencia"], {"tipo": "inicio"}, revisao="rev-1")["estado"] == "rejeitado"
+    assert tools["documentos_listar"]({"tipo": "referencia", "revisao": "unknown"}, None, None, page)["estado"] == "rejeitado"
+    assert tools["documentos_listar"]({"tipo": "referencia", "revisao": "rev-1", "catalogo_edicao": True}, None, None, page)["estado"] == "rejeitado"
+
+
+def test_price_read_remains_bound_to_admitted_revision_after_confirmation():
+    from app.domain.maestro_acervo import reference_item_id
+
+    factory = sessionmaker(bind=create_engine("sqlite:///:memory:"), expire_on_commit=False)
+    Base.metadata.create_all(factory.kw["bind"])
+    with factory() as db:
+        db.add(Workspace(id="price-history", descricao_necessidade="Banco novo", criterios_json="{}", active_referential_revision="rev-2"))
+        for sequence, quantity in ((1, 2), (2, 5)):
+            criteria = {"entry_reference": {"itens": [{"item_key": "stable-a", "numero": "1", "descricao": "Banco",
+                "unidade": "UN", "quantidade": quantity, "incluir_na_pesquisa": True}]}}
+            db.add(ResearchReferentialRevision(workspace_id="price-history", revision_id=f"rev-{sequence}", sequence=sequence,
+                descricao_necessidade="Banco", criterios_json=json.dumps(criteria), confirmed_by="test"))
+        db.commit()
+    old = {tool.__name__: tool for tool in create_scoped_domain_tools(factory, "price-history", referential_revision="rev-1")}
+    current = {tool.__name__: tool for tool in create_scoped_domain_tools(factory, "price-history", referential_revision="rev-2")}
+    query = dict(visao="relatorio", alvos=None, contratacao=None, observacao=None,
+                 pagina={"limite": 50, "continuacao": None}, transformacao=None, incluir_historico=True)
+    previous = old["precos_consultar"](**query)
+    assert previous["estado"] != "rejeitado", previous
+    assert previous["dados"]["revisao"] == "rev-1"
+    assert previous["dados"]["relatorios"][0]["quantidade_confirmada"] == 2
+    assert previous["dados"]["alvos"][0]["alvo"] == reference_item_id("price-history", "rev-1:item:1")
+    assert any("rev-2" in warning for warning in previous["dados"]["avisos"])
+    fresh = current["precos_consultar"](**query)
+    assert fresh["dados"]["revisao"] == "rev-2"
+    assert fresh["dados"]["relatorios"][0]["quantidade_confirmada"] == 5
+    assert old["precos_consultar"](**{**query, "alvos": [reference_item_id("price-history", "rev-2:item:1")]})["estado"] == "rejeitado"

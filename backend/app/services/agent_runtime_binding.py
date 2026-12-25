@@ -61,3 +61,10 @@ class ScopedAgentRuntimeBinding:
                 sdk_conversation_id,
                 self._conversation_record_id,
             )
+
+
+    def remember_referential_revision(self, revision: str) -> bool:
+        with self._session_factory() as db:
+            return self._cases.remember_referential_revision(
+                db, self._context, self._workspace_id, self._conversation_record_id, revision,
+            )

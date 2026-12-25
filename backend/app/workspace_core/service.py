@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session
 
 from app.db.workspace_models import (
     CandidateDiscoveryOccurrence,
+    ResearchReferentialRevision,
     Workspace,
     WorkspaceCandidate,
     WorkspaceChat,
@@ -1213,6 +1214,19 @@ class WorkspaceCoreService:
         if conversation is None:
             return False
         conversation.sdk_conversation_id = sdk_conversation_id
+        db.commit()
+        return True
+
+    def remember_conversation_referential_revision(
+        self, db: Session, workspace_id: str, conversation_id: str, revision: str,
+    ) -> bool:
+        """Record an admitted root turn, never a proposal or a historical tool lookup."""
+        conversation = self._conversation_for_update(db, workspace_id, conversation_id)
+        if conversation is None or db.query(ResearchReferentialRevision.id).filter_by(
+            workspace_id=workspace_id, revision_id=revision,
+        ).first() is None:
+            return False
+        conversation.last_referential_revision = revision
         db.commit()
         return True
 

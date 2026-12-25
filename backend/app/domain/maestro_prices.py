@@ -197,11 +197,14 @@ def create_price_contract_tools(
     price_collection_goals=None, turn_criteria=None,
 ):
     goals = dict(price_collection_goals or {})
-    def revision_and_targets():
+    def revision_and_targets(*, for_write=True, read_revision=None):
         cases.authorize_scope(context, workspace_id, action="price_research.revision.read")
-        revision = referentials.active_revision_id(db, workspace_id)
-        if not revision or (requested_revision and requested_revision != revision):
+        active = referentials.active_revision_id(db, workspace_id)
+        revision = read_revision or requested_revision or active
+        if not revision or (for_write and revision != active):
             raise ValueError("A pesquisa exige uma revisão confirmada e vigente.")
+        if referentials.get_revision(db, workspace_id, revision) is None:
+            raise ValueError("Revisão confirmada não encontrada no Workspace.")
         targets = price_research_targets(workspace_id, referentials.targets(db, workspace_id, revision))
         return revision, targets
 
@@ -358,7 +361,7 @@ def create_price_contract_tools(
     def precos_consultar(
         visao: str, alvos: list[str] | None, contratacao: str | None,
         observacao: str | None, pagina: dict, transformacao: str | None,
-        incluir_historico: bool,
+        incluir_historico: bool, revisao: str | None = None,
     ) -> dict:
         """Consulta escala, observações, avaliações, amostra e relatório por alvo.
         Use visao=resumo para escala e situação da coleta, visao=observacoes para
@@ -367,13 +370,17 @@ def create_price_contract_tools(
         Alvos restringem avaliações e relatórios; fatos de fonte são independentes.
         A estatística usa toda a seleção principal registrada. A paginação e filtros
         documentais limitam a leitura de evidências, sem mudar a população de cálculo.
-        O histórico, quando solicitado, inclui avaliações qualitativas de outras revisões.
+        O histórico, quando solicitado sem revisao, inclui avaliações qualitativas de outras revisões.
+        Informe revisao para consultar os alvos e avaliações dessa versão confirmada,
+        sem mudar a base do turno nem autorizar gravação nela.
+        A consulta usa a revisão vinculada ao turno, mesmo se uma sucessora for
+        confirmada durante a conversa. Não apresente esse cálculo como vigente.
         """
         try:
-            revision, targets = revision_and_targets()
+            revision, targets = revision_and_targets(for_write=False, read_revision=revisao)
             if alvos is not None:
                 if not set(alvos).issubset(targets):
-                    raise ValueError("Alvo não pertence à revisão ativa.")
+                    raise ValueError("Alvo não pertence à revisão vinculada ao turno.")
                 targets = {key: value for key, value in targets.items() if key in alvos}
             candidate_id = None
             if contratacao is not None:
@@ -398,7 +405,7 @@ def create_price_contract_tools(
                 source_rows = [row for row in source_rows if row["id"] == transform_row["observation_id"]]
             observations = [row for row in source_rows if _proof(row)]
             query_key = _digest([workspace_id, revision, visao, alvos, contratacao,
-                                 observacao, transformacao, incluir_historico,
+                                 observacao, transformacao, incluir_historico, revisao,
                                  [row["id"] for row in observations]])
             offset = 0
             if pagina["continuacao"]:
@@ -415,6 +422,7 @@ def create_price_contract_tools(
                 row for row in all_assessments
                 if row.get("qualitative") and row["observation_id"] in page_ids
                 and (incluir_historico or row in current.values())
+                and (revisao is None or row["referential_revision"] == revision)
                 and (alvos is None or row["reference_target_key"] in target_keys)
             ]
             assessment_by_id = {row["id"]: row for row in assessment_rows}
@@ -445,11 +453,14 @@ def create_price_contract_tools(
                     reports.append(_report(target, reference, proj, [
                         row for row in current.values() if row["reference_target_key"] == target["key"]
                     ]))
+            active = referentials.active_revision_id(db, workspace_id)
+            warnings = ([f"Consulta vinculada à revisão {revision}; revisão vigente: {active}. Não é um cálculo vigente."]
+                        if revision != active else [])
             return _response({
-                "alvos": states, "observacoes": [_observation(row) for row in page if _proof(row)],
+                "revisao": revision, "alvos": states, "observacoes": [_observation(row) for row in page if _proof(row)],
                 "avaliacoes": [_evaluation(row) for row in assessment_rows],
                 "relatorios": reports, "colecao": resposta_colecao(page, len(observations), continuation),
-                "avisos": [], "transformacoes": transforms,
+                "avisos": warnings, "transformacoes": transforms,
                 "escala_ativa": referentials.comparability_scale(db, workspace_id, revision),
             }, blockers=blockers, empty=not page and not states)
         except ValueError as exc:

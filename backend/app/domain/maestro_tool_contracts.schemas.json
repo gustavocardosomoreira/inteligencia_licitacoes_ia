@@ -2292,6 +2292,18 @@
         "incluir_orientacoes": {
           "type": "boolean",
           "default": true
+        },
+        "revisao": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Identificador confirmado no mesmo Workspace; omita para usar a revisão vinculada ao turno."
         }
       },
       "required": [
@@ -2377,12 +2389,17 @@
                       "type": "null"
                     }
                   ]
+                },
+                "revisao": {
+                  "type": "string",
+                  "minLength": 1
                 }
               },
               "required": [
                 "itens",
                 "colecao",
-                "orientacoes"
+                "orientacoes",
+                "revisao"
               ],
               "additionalProperties": false
             },
@@ -2431,6 +2448,11 @@
                 "catalogo_edicao": {
                   "type": "boolean",
                   "description": "true lista metadados das fontes disponíveis para edição, inclusive não selecionadas; não amplia autorização de leitura."
+                },
+                "revisao": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "Revisão confirmada histórica do mesmo Workspace; não combinar com catalogo_edicao=true."
                 }
               },
               "required": [
@@ -2516,6 +2538,12 @@
                 },
                 "colecao": {
                   "$ref": "#/$defs/Colecao"
+                },
+                "revisao": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
                 }
               },
               "required": [
@@ -2632,6 +2660,18 @@
               "additionalProperties": false
             }
           ]
+        },
+        "revisao": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Identificador confirmado no mesmo Workspace; omita para usar a revisão vinculada ao turno."
         }
       },
       "required": [
@@ -4022,6 +4062,18 @@
         "incluir_historico": {
           "type": "boolean",
           "default": true
+        },
+        "revisao": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Revisão confirmada no mesmo Workspace; omita para usar a revisão do turno. Consulta somente leitura."
         }
       },
       "required": [
@@ -4121,6 +4173,10 @@
                 },
                 "escala_ativa": {
                   "$ref": "#/$defs/Escala"
+                },
+                "revisao": {
+                  "type": "string",
+                  "minLength": 1
                 }
               },
               "required": [
@@ -4131,7 +4187,8 @@
                 "colecao",
                 "avisos",
                 "transformacoes",
-                "escala_ativa"
+                "escala_ativa",
+                "revisao"
               ],
               "additionalProperties": false
             },

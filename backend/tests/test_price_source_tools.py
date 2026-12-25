@@ -738,3 +738,66 @@ async def test_unified_price_save_multiple_targets_and_correction(
     assert {row["alvo"]: row["estatisticas"]["mediana"] for row in final["relatorios"]} == {
         first: 3300, second: 1650,
     }
+
+
+def test_historical_price_target_can_be_read_and_fact_reused_without_copying_judgment(admitted_document, source_workspace):
+    from jsonschema import Draft202012Validator
+    from app.domain.maestro_tool_schema import tool_schema
+    from app.services.candidate_decision_service import CandidateDecisionService
+    from app.workspace_core.referential import ReferentialRevisionService
+    from app.workspace_core.referential_confirmation import ReferentialConfirmationService
+
+    store, document, proposal, tools_for, _ = admitted_document
+    old = tools_for()
+    query = dict(visao="relatorio", alvos=None, contratacao=None, observacao=None,
+                 pagina={"limite": 50, "continuacao": None}, transformacao=None, incluir_historico=True)
+    previous_target = old["precos_consultar"](**query)["dados"]["alvos"][0]["alvo"]
+    fact = dict(documento=document, trechos=proposal["passage_ids"], item_fonte=proposal["item_key"],
+                nivel="lote", descricao=proposal["description"], base_preco="homologado",
+                unidade="conjunto/mês", quantidade=None, preco_unitario=3200, preco_total=None, data_preco=None)
+    recorded = old["precos_salvar"](registro=dict(operacao="registrar", observacao=fact))
+    observation = recorded["dados"]["observacao"]["referencia"]
+    evaluation = dict(alvo=previous_target, grau="Alta", justificativa="Mesma manutenção mensal comprovada.",
+                      uso="principal", unidade_compreendida=True, relacao_base="mesma_base",
+                      escala="qualitativa-v1", substitui=None)
+    saved = old["precos_salvar"](registro=dict(operacao="avaliar", referencia=observation, avaliacoes=[evaluation]))
+    assert saved["estado"] == "parcial", saved  # Source quantity and date remain unknown.
+    assert saved["dados"]["avaliacoes"][0]["apta_ao_calculo"] is True
+    previous = old["precos_consultar"](**{**query, "alvos": [previous_target]})["dados"]
+    assert previous["relatorios"][0]["estatisticas"]["mediana"] == 3200
+    service = ReferentialConfirmationService(ReferentialRevisionService(CandidateDecisionService()))
+    with source_workspace() as db:
+        base = service.edit_context(db, "source-tools")
+        description = "Manutenção mensal de elevadores com atendimento emergencial"
+        receipt = service.confirm(db, "source-tools", command_id="history-price-confirm", expected_base_revision="rev-source",
+            descricao_necessidade=description, criterios={**base["criterios"], "objeto": description}, actor="fixture")
+    assert receipt["changed"] is True
+    revision = receipt["revision_id"]
+    current = {tool.__name__: tool for tool in create_scoped_domain_tools(
+        source_workspace, "source-tools", referential_revision=revision, document_source_store=store)}
+    fresh = current["precos_consultar"](**{**query, "incluir_historico": False})["dados"]
+    target = fresh["alvos"][0]["alvo"]
+    assert target != previous_target
+    assert fresh["observacoes"] == previous["observacoes"] and fresh["avaliacoes"] == []
+    assert fresh["relatorios"][0]["estatisticas"]["mediana"] is None
+    historical = current["precos_consultar"](**{**query, "alvos": [previous_target], "revisao": "rev-source"})
+    Draft202012Validator(tool_schema("precos_consultar", "output")).validate(historical)
+    assert historical["estado"] == "sucesso", historical
+    assert historical["dados"]["avaliacoes"] == previous["avaliacoes"]
+    assert historical["dados"]["revisao"] == "rev-source"
+    assert any(revision in warning for warning in historical["dados"]["avisos"])
+    assert current["precos_consultar"](**{**query, "alvos": [previous_target]})["estado"] == "rejeitado"
+    assert current["precos_consultar"](**{**query, "revisao": "unknown"})["estado"] == "rejeitado"
+    assert old["precos_salvar"](registro=dict(operacao="avaliar", referencia=observation, avaliacoes=[evaluation]))["estado"] == "rejeitado"
+    # The factual evidence is still usable; a new judgment belongs only to the new target.
+    saved_new = current["precos_salvar"](registro=dict(operacao="avaliar", referencia=observation, avaliacoes=[{
+        **evaluation, "alvo": target, "grau": "Incerta", "uso": "complementar",
+        "justificativa": "Atendimento emergencial não demonstrado no documento.",
+    }]))
+    assert saved_new["estado"] == "parcial", saved_new
+    assert saved_new["dados"]["avaliacoes"][0]["apta_ao_calculo"] is False
+    after = current["precos_consultar"](**{**query, "alvos": [target], "incluir_historico": False})["dados"]
+    assert after["observacoes"] == previous["observacoes"]
+    assert after["avaliacoes"][0]["avaliacao"]["grau"] == "Incerta"
+    assert after["relatorios"][0]["estatisticas"]["mediana"] is None
+    assert current["precos_consultar"](**{**query, "alvos": [previous_target], "revisao": "rev-source"})["dados"]["avaliacoes"] == previous["avaliacoes"]

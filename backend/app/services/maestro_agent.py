@@ -1917,6 +1917,7 @@ class MaestroAgentService:
                     referenced_candidate_ids=context.metadata.get("referenced_candidate_ids", ()),
                     investigation_id=plan.investigation_id,
                     price_collection_goals=context.metadata.get("price_collection_goals"),
+                    previous_conversation_revision=snapshot["referential"].get("previous_conversation_revision"),
                 )
                 if rebound["referential"]["revision"] != plan.referential_revision:
                     raise ValueError("Referencial alterado durante a preparação do turno.")
@@ -2128,6 +2129,10 @@ class MaestroAgentService:
                 context.workspace_id,
                 context.metadata.get("conversation_id"),
             )
+            snapshot = context.metadata.get("maestro_turn_snapshot") or {}
+            revision = snapshot.get("referential", {}).get("revision")
+            if revision and not persistence.remember_referential_revision(revision):
+                raise RuntimeError("Cannot record admitted referential revision")
             system_prompt = self.build_system_prompt(context)
 
             def stream_runtime_once() -> AsyncGenerator[AgentEvent, None]:

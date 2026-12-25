@@ -1472,6 +1472,18 @@ class AgentTurnCases(_ScopedCases):
             conversation_id,
         )
 
+    def remember_referential_revision(
+        self, db: Session, context: ExecutionContext, workspace_id: str,
+        conversation_id: str, revision: str,
+    ) -> bool:
+        self._authorize(
+            context, action="agent_turn.begin", workspace_id=workspace_id,
+            resource_kind="conversation", resource_id=conversation_id,
+        )
+        return self._service.remember_conversation_referential_revision(
+            db, workspace_id, conversation_id, revision,
+        )
+
     def turn_snapshot(
         self,
         db: Session,

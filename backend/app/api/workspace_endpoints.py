@@ -2080,6 +2080,7 @@ def _workspace_turn_context(
             ),
             investigation_id=investigation_id,
             price_collection_goals=price_collection_goals,
+            previous_conversation_revision=getattr(conversation, "last_referential_revision", None),
         )
         metadata["maestro_turn_snapshot"] = snapshot
         canonical_refs = snapshot["turn"]["explicit_candidate_refs"]
