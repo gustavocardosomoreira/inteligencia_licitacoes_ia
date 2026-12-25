@@ -34,6 +34,7 @@ from app.services.candidate_decision_service import CandidateDecisionService
 from .errors import CandidateNavigationNotFound
 from .execution import AuthorizationPolicy, ExecutionContext
 from .referential import ReferentialRevisionService
+from .referential_drafts import ReferentialDraftService
 from .retention import ConversationRetentionPort
 from .service import WorkspaceCoreService
 
@@ -80,6 +81,7 @@ class WorkspaceLifecycleCases(_ScopedCases):
         super().__init__(policy)
         self._service = service
         self._referentials = referentials
+        self._referential_drafts = ReferentialDraftService(referentials)
         self._discovery = discovery
         self._procurement = procurement_acquisition
 
@@ -378,6 +380,55 @@ class WorkspaceLifecycleCases(_ScopedCases):
         self._authorize(context, action="workspace.criteria.update", workspace_id=workspace_id)
         workspace = self._service.update_criteria(db, workspace_id, criterios)
         return workspace
+
+    def get_referential_draft(
+        self, db: Session, context: ExecutionContext, workspace_id: str
+    ) -> Optional[dict[str, Any]]:
+        self._authorize(context, action="workspace.referential.read", workspace_id=workspace_id)
+        return self._referential_drafts.get(db, workspace_id)
+
+    def stage_referential_draft(
+        self,
+        db: Session,
+        context: ExecutionContext,
+        workspace_id: str,
+        *,
+        expected_base_revision: str,
+        expected_draft_id: str | None,
+        expected_draft_version: int | None,
+        descricao_necessidade: str,
+        criterios: dict[str, Any],
+    ) -> Optional[dict[str, Any]]:
+        self._authorize(context, action="workspace.referential.edit", workspace_id=workspace_id)
+        return self._referential_drafts.stage(
+            db,
+            workspace_id,
+            expected_base_revision=expected_base_revision,
+            expected_draft_id=expected_draft_id,
+            expected_draft_version=expected_draft_version,
+            descricao_necessidade=descricao_necessidade,
+            criterios=criterios,
+            actor=context.audit_actor(),
+        )
+
+    def discard_referential_draft(
+        self,
+        db: Session,
+        context: ExecutionContext,
+        workspace_id: str,
+        *,
+        expected_base_revision: str,
+        expected_draft_id: str,
+        expected_draft_version: int,
+    ) -> Optional[dict[str, Any]]:
+        self._authorize(context, action="workspace.referential.edit", workspace_id=workspace_id)
+        return self._referential_drafts.discard(
+            db,
+            workspace_id,
+            expected_base_revision=expected_base_revision,
+            expected_draft_id=expected_draft_id,
+            expected_draft_version=expected_draft_version,
+        )
 
     def confirm_referential_successor(
         self,

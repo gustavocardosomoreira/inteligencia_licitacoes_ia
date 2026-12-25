@@ -48,7 +48,12 @@ from app.services.workspace_trajectory import (
     event_sdk_trajectory_id,
     event_trajectory_relation,
 )
-from app.workspace_core.errors import AnalysisCriteriaConflict, AnalysisCriteriaNotFound, CandidateNavigationNotFound
+from app.workspace_core.errors import (
+    AnalysisCriteriaConflict,
+    AnalysisCriteriaNotFound,
+    CandidateNavigationNotFound,
+    ReferentialDraftConflict,
+)
 from app.workspace_core.execution import (
     AuthorizationDenied,
     AuthorizationPolicy,
@@ -165,6 +170,20 @@ class CreateWorkspaceRequest(BaseModel):
 
 class UpdateCriteriaRequest(BaseModel):
     criterios: Dict[str, Any]
+
+
+class ReferentialDraftRequest(BaseModel):
+    base_revision: str = Field(min_length=1)
+    draft_id: str | None = Field(default=None, min_length=1)
+    draft_version: int | None = Field(ge=1, strict=True)
+    descricao_necessidade: str
+    criterios: Dict[str, Any]
+
+
+class ReferentialDraftIdentityRequest(BaseModel):
+    base_revision: str = Field(min_length=1)
+    draft_id: str = Field(min_length=1)
+    draft_version: int = Field(ge=1, strict=True)
 
 
 class SaveAnalysisCriteriaRequest(BaseModel):
@@ -1614,6 +1633,76 @@ def update_criteria(
     if not ws:
         raise HTTPException(status_code=404, detail="Workspace não encontrado")
     return jsonable_encoder(ws, exclude={"sdk_conversation_id", "sdk_storage_path", "hitl_state_json"})
+
+
+@router.get("/{workspace_id}/referential-draft", summary="Consultar rascunho do referencial")
+def get_referential_draft(
+    workspace_id: str,
+    db: Session = Depends(get_db),
+    context: ExecutionContext = Depends(get_execution_context),
+    cases: WorkspaceLifecycleCases = Depends(get_workspace_cases),
+):
+    try:
+        result = cases.get_referential_draft(db, context, workspace_id)
+    except (AuthorizationDenied, ValueError) as exc:
+        _raise_case_error(exc)
+    if result is None:
+        raise HTTPException(status_code=404, detail="Workspace não encontrado")
+    return result
+
+
+@router.put("/{workspace_id}/referential-draft", summary="Preparar rascunho do referencial")
+def stage_referential_draft(
+    workspace_id: str,
+    req: ReferentialDraftRequest,
+    db: Session = Depends(get_db),
+    context: ExecutionContext = Depends(get_execution_context),
+    cases: WorkspaceLifecycleCases = Depends(get_workspace_cases),
+):
+    try:
+        result = cases.stage_referential_draft(
+            db,
+            context,
+            workspace_id,
+            expected_base_revision=req.base_revision,
+            expected_draft_id=req.draft_id,
+            expected_draft_version=req.draft_version,
+            descricao_necessidade=req.descricao_necessidade,
+            criterios=req.criterios,
+        )
+    except ReferentialDraftConflict as exc:
+        raise HTTPException(status_code=409, detail={"code": exc.code}) from exc
+    except (AuthorizationDenied, ValueError) as exc:
+        _raise_case_error(exc)
+    if result is None:
+        raise HTTPException(status_code=404, detail="Workspace não encontrado")
+    return result
+
+
+@router.post("/{workspace_id}/referential-draft/discard", summary="Descartar rascunho do referencial")
+def discard_referential_draft(
+    workspace_id: str,
+    req: ReferentialDraftIdentityRequest,
+    db: Session = Depends(get_db),
+    context: ExecutionContext = Depends(get_execution_context),
+    cases: WorkspaceLifecycleCases = Depends(get_workspace_cases),
+):
+    try:
+        result = cases.discard_referential_draft(
+            db,
+            context,
+            workspace_id,
+            expected_base_revision=req.base_revision,
+            expected_draft_id=req.draft_id,
+            expected_draft_version=req.draft_version,
+        )
+    except ReferentialDraftConflict as exc:
+        raise HTTPException(status_code=409, detail={"code": exc.code}) from exc
+    except (AuthorizationDenied, ValueError) as exc:
+        _raise_case_error(exc)
+    if result is None:
+        raise HTTPException(status_code=404, detail="Workspace não encontrado")
+    return result
 
 
 @router.patch(

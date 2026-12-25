@@ -93,6 +93,12 @@ class Workspace(Base):
         cascade="all, delete-orphan",
         order_by="ResearchReferentialRevision.sequence",
     )
+    referential_draft = relationship(
+        "ResearchReferentialDraft",
+        back_populates="workspace",
+        cascade="all, delete-orphan",
+        uselist=False,
+    )
     entry_confirmation = relationship(
         "EntryConfirmationReceipt",
         back_populates="workspace",
@@ -184,6 +190,26 @@ class ResearchReferentialRevision(Base):
     confirmed_at = Column(DateTime(timezone=True), nullable=False, default=_utcnow)
 
     workspace = relationship("Workspace", back_populates="referential_revisions")
+
+
+class ResearchReferentialDraft(Base):
+    """Mutable proposal owned by a Workspace, separate from confirmed revisions."""
+
+    __tablename__ = "research_referential_drafts"
+
+    workspace_id = Column(
+        String, ForeignKey("workspaces.id", ondelete="CASCADE"), primary_key=True
+    )
+    draft_id = Column(String, nullable=False, unique=True, default=lambda: str(uuid.uuid4()))
+    base_revision_id = Column(String, nullable=False)
+    version = Column(Integer, nullable=False, default=1)
+    descricao_necessidade = Column(Text, nullable=False)
+    criterios_json = Column(Text, nullable=False)
+    updated_by = Column(String, nullable=False)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=_utcnow)
+    updated_at = Column(DateTime(timezone=True), nullable=False, default=_utcnow, onupdate=_utcnow)
+
+    workspace = relationship("Workspace", back_populates="referential_draft")
 
 
 class EntryConfirmationReceipt(Base):
