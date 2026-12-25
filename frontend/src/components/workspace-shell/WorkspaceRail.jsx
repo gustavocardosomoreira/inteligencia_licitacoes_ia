@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, Pin, PinOff, X } from 'lucide-react';
 
 export function WorkspaceRail({
@@ -14,6 +14,7 @@ export function WorkspaceRail({
   const exitTimeoutRef = useRef(null);
   const railRef = useRef(null);
   const spineRef = useRef(null);
+  const restoreFocusAfterExit = useRef(false);
   const swipeRef = useRef(null);
   const suppressClickRef = useRef(false);
   const expanded = open;
@@ -29,7 +30,10 @@ export function WorkspaceRail({
 
   const closeRail = useCallback(({ restoreFocus = false } = {}) => {
     if (!open) return;
-    if (restoreFocus) spineRef.current?.focus({ preventScroll: true });
+    if (restoreFocus) {
+      spineRef.current?.focus({ preventScroll: true });
+      restoreFocusAfterExit.current = document.activeElement !== spineRef.current;
+    }
     clearExitTimeout();
     if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
       setIsExiting(false);
@@ -63,6 +67,7 @@ export function WorkspaceRail({
     } else {
       clearExitTimeout();
       setIsExiting(false);
+      restoreFocusAfterExit.current = false;
     }
     onOpenChange(nextOpen);
   };
@@ -76,7 +81,7 @@ export function WorkspaceRail({
   const handlePointerDown = event => {
     suppressClickRef.current = false;
     if (!open || !['touch', 'pen'].includes(event.pointerType)) return;
-    if (event.target?.closest?.('button, a, input, textarea, select, summary, [role="button"], [role="link"], [contenteditable="true"]')) return;
+    if (event.target?.closest?.('button, a, input, textarea, select, summary, [role="button"], [role="link"], [contenteditable="true"], [data-rail-interactive]')) return;
     swipeRef.current = {
       pointerId: event.pointerId,
       startX: event.clientX,
@@ -114,6 +119,14 @@ export function WorkspaceRail({
   };
 
   useEffect(() => () => clearExitTimeout(), [clearExitTimeout]);
+
+  useLayoutEffect(() => {
+    if (visuallyExpanded || !restoreFocusAfterExit.current) return;
+    restoreFocusAfterExit.current = false;
+    if (document.activeElement === document.body || railRef.current?.contains(document.activeElement)) {
+      spineRef.current?.focus({ preventScroll: true });
+    }
+  }, [visuallyExpanded]);
 
   useEffect(() => {
     if (!expanded) return undefined;

@@ -493,14 +493,15 @@ describe('Workspace capability shell', () => {
 
     const panel = screen.getByRole('region', { name: 'Estatísticas da lista visível' });
     expect(panel.textContent).toContain('LISTA VISÍVEL');
-    expect(panel.textContent).toContain('Amostra n = 2');
-    expect(panel.textContent).toContain('1 valor homologado · 1 valor estimado');
-    expect(panel.textContent).toContain('1 linha sigilosa excluída');
-    expect(panel.textContent).toContain('1 linha sem valor');
+    expect(panel.textContent).toContain('2 editais com valor');
+    expect(panel.textContent).toContain('Homologados1 (50%)');
+    expect(panel.textContent).toContain('Estimados1 (50%)');
+    expect(panel.textContent).toContain('Valor sigiloso1');
+    expect(panel.textContent).toContain('Sem valor1');
     expect(panel.textContent).toMatch(/MédiaR\$\s*200,00/);
     expect(panel.textContent).toMatch(/MedianaR\$\s*200,00/);
-    expect(panel.textContent).toMatch(/MenorR\$\s*100,00/);
-    expect(panel.textContent).toMatch(/MaiorR\$\s*300,00/);
+    expect(panel.textContent).toMatch(/Menor valorR\$\s*100,00/);
+    expect(panel.textContent).toMatch(/Maior valorR\$\s*300,00/);
   });
 
   it('keeps statistics scoped to the Editais that CandidateQueue actually renders', () => {
@@ -516,7 +517,7 @@ describe('Workspace capability shell', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Abrir painel Estatísticas' }));
 
     const panel = screen.getByRole('region', { name: 'Estatísticas da lista visível' });
-    expect(panel.textContent).toContain('Amostra n = 1');
+    expect(panel.textContent).toContain('1 edital com valor');
     expect(panel.textContent).toMatch(/MédiaR\$\s*300,00/);
     expect(panel.textContent).not.toMatch(/R\$\s*100,00/);
   });
@@ -534,7 +535,7 @@ describe('Workspace capability shell', () => {
 
     const panel = screen.getByRole('region', { name: 'Estatísticas da lista visível' });
     expect(panel.textContent).toContain('Sem estatística de valor para Atas.');
-    expect(panel.textContent).toContain('O valor da contratação vinculada não é misturado aqui.');
+    expect(panel.textContent).toContain('As linhas de Ata não têm uma base de preço própria');
     expect(panel.textContent).not.toContain('900.000');
     expect(panel.textContent).not.toContain('950.000');
   });

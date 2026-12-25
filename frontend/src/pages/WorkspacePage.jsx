@@ -10,6 +10,7 @@ import { ReportModal } from '../components/ReportModal';
 import { Archive, MoreHorizontal, RefreshCw, Sparkles, X } from 'lucide-react';
 import { WorkspaceRail } from '../components/workspace-shell/WorkspaceRail';
 import { WorkspaceStatisticsPanel } from '../components/workspace-shell/WorkspaceStatisticsPanel';
+import { EDITAL_PRICE_RANGES, editalPriceRange } from '../components/workspace-shell/workspaceStatistics';
 import { WorkspaceResearchPanel } from '../components/workspace-shell/WorkspaceResearchPanel';
 import { WorkspaceReferentialDialog } from '../components/workspace-shell/WorkspaceReferentialDialog';
 import './WorkspaceShell.css';
@@ -30,6 +31,9 @@ export function WorkspacePage({ referentialOpen = false, referentialTarget, onOp
   const browserQuery = useWorkspaceStore((state) => state.browserQuery);
   const browserView = useWorkspaceStore((state) => state.browserView);
   const browserRows = useWorkspaceStore((state) => state.browserRows);
+  const browserOffset = useWorkspaceStore((state) => state.browserOffset);
+  const browserPageSize = useWorkspaceStore((state) => state.browserPageSize);
+  const browserNavigationRequestId = useWorkspaceStore((state) => state.browserNavigationRequestId);
   const isLoadingBrowser = useWorkspaceStore((state) => state.isLoadingBrowser);
   const downloadAnalyzedFilesZip = useWorkspaceStore((state) => state.downloadAnalyzedFilesZip);
   const isDownloadingAnalyzedZip = useWorkspaceStore((state) => state.isDownloadingAnalyzedZip);
@@ -54,6 +58,7 @@ export function WorkspacePage({ referentialOpen = false, referentialTarget, onOp
   const [isActionsOpen, setIsActionsOpen] = useState(false);
   const [isActionsClosing, setIsActionsClosing] = useState(false);
   const [visibleEditalIds, setVisibleEditalIds] = useState(null);
+  const [priceRangeSelection, setPriceRangeSelection] = useState(null);
   const actionsRef = useRef(null);
   const actionsTriggerRef = useRef(null);
   const filtersRef = useRef(null);
@@ -197,6 +202,23 @@ export function WorkspacePage({ referentialOpen = false, referentialTarget, onOp
     items[nextIndex]?.focus({ preventScroll: true });
   };
 
+  const statisticsRows = browserView === 'editais' && visibleEditalIds !== null
+    ? (browserRows || []).filter((row) => visibleEditalIds.includes(String(row?.candidate_id)))
+    : browserRows;
+  const statisticsScope = JSON.stringify([
+    currentWorkspace?.id, capability, currentWorkspace?.active_referential_revision,
+    browserView, browserQuery, browserOffset, browserPageSize, browserNavigationRequestId,
+  ]);
+  const requestedRange = !isLoadingBrowser && browserView === 'editais' && priceRangeSelection?.scope === statisticsScope
+    ? priceRangeSelection.id : null;
+  const matchingRows = requestedRange
+    ? (statisticsRows || []).filter(row => editalPriceRange(row) === requestedRange)
+    : [];
+  const activeRange = matchingRows.length ? requestedRange : null;
+  useEffect(() => {
+    if (priceRangeSelection && !activeRange) setPriceRangeSelection(null);
+  }, [priceRangeSelection, activeRange]);
+  const changePriceRange = id => setPriceRangeSelection(id && id !== activeRange ? { id, scope: statisticsScope } : null);
   if (!currentWorkspace) {
     return (
       <div style={{ padding: '60px', textAlign: 'center', color: 'var(--color-text-muted)' }}>
@@ -228,9 +250,6 @@ export function WorkspacePage({ referentialOpen = false, referentialTarget, onOp
       analyzedUnavailableReason = 'Nenhuma análise concluída.';
     }
   }
-  const statisticsRows = browserView === 'editais' && visibleEditalIds !== null
-    ? (browserRows || []).filter((row) => visibleEditalIds.includes(String(row?.candidate_id)))
-    : browserRows;
   const updateCapabilityUi = (patch) => {
     setCapabilityUi((current) => ({
       ...current,
@@ -386,6 +405,11 @@ export function WorkspacePage({ referentialOpen = false, referentialTarget, onOp
             filtersOpen={!isPanelsCollapsed}
             onToggleFilters={() => setIsPanelsCollapsed((collapsed) => !collapsed)}
             onVisibleCandidateIdsChange={handleVisibleCandidateIdsChange}
+            priceRangeFilter={activeRange ? {
+              label: EDITAL_PRICE_RANGES.find(range => range.id === activeRange).description,
+              candidateIds: new Set(matchingRows.map(row => String(row.candidate_id))),
+              onClear: () => changePriceRange(null),
+            } : null}
           />
         </div>
 
@@ -401,6 +425,8 @@ export function WorkspacePage({ referentialOpen = false, referentialTarget, onOp
             view={browserView}
             rows={statisticsRows}
             loading={isLoadingBrowser}
+            activeRange={activeRange}
+            onPriceRangeChange={changePriceRange}
           />
         </WorkspaceRail>
 

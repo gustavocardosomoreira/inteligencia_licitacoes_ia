@@ -26,6 +26,7 @@ export function CandidateQueue({
   filtersOpen = false,
   onToggleFilters,
   onVisibleCandidateIdsChange,
+  priceRangeFilter,
 } = {}) {
   const currentWorkspace = useWorkspaceStore((state) => state.currentWorkspace);
   const candidates = useWorkspaceStore((state) => state.candidates);
@@ -65,6 +66,7 @@ export function CandidateQueue({
   const [isBrowserViewEntering, setIsBrowserViewEntering] = useState(false);
   const tabIsActive = useTabActivity();
   const listContainerRef = useRef(null);
+  const searchInputRef = useRef(null);
   const toolbarRef = useRef(null);
   const highlightTimerRef = useRef(null);
   const lastScrollTopRef = useRef(browserScrollPositions?.[browserView] || 0);
@@ -81,7 +83,9 @@ export function CandidateQueue({
       ))
       : candidates
   ), [candidates, recentlyAddedCandidateIds, recentlyAddedOnly]);
-  const rows = browserView === 'atas' ? (browserRows || []) : editalRows;
+  const rows = browserView === 'atas' ? (browserRows || []) : priceRangeFilter
+    ? editalRows.filter(candidate => priceRangeFilter.candidateIds.has(String(candidate.id)))
+    : editalRows;
   const totalForView = browserView === 'atas'
     ? Number(browserTotals?.atas || 0)
     : Number(browserTotals?.editais || currentWorkspace?.total_candidates || candidates.length || 0);
@@ -89,7 +93,7 @@ export function CandidateQueue({
   const currentPage = Math.floor((Number(browserOffset) || 0) / (browserPageSize || 50)) + 1;
   const totalPages = Math.max(1, Math.ceil(filteredTotal / (browserPageSize || 50)));
   const hasPreviousPage = browserOffset > 0;
-  const hasNextPage = browserOffset + rows.length < filteredTotal;
+  const hasNextPage = currentPage < totalPages;
   const detailIndex = browserView === 'editais'
     ? rows.findIndex((candidate) => String(candidate.id) === String(selectedCandidateDetail?.candidate?.id))
     : -1;
@@ -304,6 +308,7 @@ export function CandidateQueue({
           <div className="candidate-search-wrap">
             <Search size={13} aria-hidden="true" />
             <input
+              ref={searchInputRef}
               type="search"
               role="searchbox"
               aria-label="Buscar no Workspace"
@@ -390,6 +395,16 @@ export function CandidateQueue({
         <div className="workspace-browser-reveal" role="status">
           <span>Contratação revelada temporariamente fora do filtro “{browserRevealLens.query}”.</span>
           <button type="button" onClick={restoreBrowserFilter}>Restaurar filtro</button>
+        </div>
+      )}
+
+      {browserView === 'editais' && priceRangeFilter && (
+        <div className="workspace-browser-reveal workspace-browser-price-range" role="status">
+          <span>{priceRangeFilter.label} · {rows.length} {rows.length === 1 ? 'edital' : 'editais'} nesta página</span>
+          <button type="button" onClick={() => {
+            searchInputRef.current?.focus({ preventScroll: true });
+            priceRangeFilter.onClear();
+          }}>Limpar faixa de valor</button>
         </div>
       )}
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { computeVisibleEditalStatistics } from './workspaceStatistics';
+import { computeVisibleEditalStatistics, countEditalPriceRanges, editalPriceRange } from './workspaceStatistics';
 
 describe('computeVisibleEditalStatistics', () => {
   it('uses homologated value first and falls back to estimated value', () => {
@@ -57,5 +57,30 @@ describe('computeVisibleEditalStatistics', () => {
       min: null,
       max: null,
     });
+  });
+
+  it('keeps summary values finite for equal extreme values', () => {
+    const value = Number.MAX_VALUE;
+    expect(computeVisibleEditalStatistics([{ valor_homologado: value }, { valor_homologado: value }]))
+      .toMatchObject({ n: 2, mean: value, median: value, min: value, max: value });
+  });
+});
+
+describe('edital price ranges', () => {
+  it.each([
+    [-0.01, 'negative'], [0, 'zero'], [0.01, '10k'], [10_000, '10k'], [10_000.01, '100k'],
+    [100_000, '100k'], [100_000.01, '1m'], [1_000_000, '1m'], [1_000_000.01, 'over-1m'],
+  ])('allocates %s to exactly one range', (amount, expected) => {
+    expect(editalPriceRange({ valor_homologado: amount })).toBe(expected);
+  });
+
+  it('uses the same admissible value as the statistics for range counts', () => {
+    const rows = [
+      { valor_homologado: 0, valor_estimado: 200_000 },
+      { valor_homologado: Infinity, valor_estimado: 200_000 },
+      { valor_homologado: 200_000, sigiloso: true },
+      { valor_homologado: null },
+    ];
+    expect(countEditalPriceRanges(rows).map(range => range.count)).toEqual([0, 1, 0, 0, 1, 0]);
   });
 });
