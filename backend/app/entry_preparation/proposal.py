@@ -113,7 +113,12 @@ class EntryProposal(BaseModel):
     schema_version: Literal[1]
     modo_operacao: Literal["pesquisa_precos", "benchmarking"]
     titulo_workspace: str
-    objeto: str
+    objeto: str = Field(description=(
+        "Redação original do objeto formal expressamente declarado e aplicável, inclusive "
+        "em texto livre. Corrija apenas artefatos inequívocos de extração e espaços. "
+        "Não resuma nem acrescente itens, quantidades, justificativas ou condições. "
+        "Formule um objeto somente quando não houver definição expressa."
+    ))
     fontes: list[str] = Field(default_factory=list)
     itens: list[EntryProposalItem] = Field(default_factory=list)
     intencao_inicial: str | None = None

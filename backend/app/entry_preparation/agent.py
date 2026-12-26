@@ -26,11 +26,11 @@ def _proposal_tool_input_schema(*, imported_items: bool = False) -> dict[str, An
     """
     proposal_schema = EntryProposal.model_json_schema()
     if imported_items:
-        for name in ("itens", "lacunas"):
+        for name in ("itens",):
             proposal_schema["properties"].pop(name, None)
         if "required" in proposal_schema:
             proposal_schema["required"] = [
-                name for name in proposal_schema["required"] if name not in {"itens", "lacunas"}
+                name for name in proposal_schema["required"] if name != "itens"
             ]
     definitions = proposal_schema.pop("$defs", None)
     if imported_items:
@@ -79,6 +79,22 @@ ready relevantes antes de concluir. Preserve avisos de cobertura parcial e não 
 trechos/páginas omitidos como ausência de informação. Não pesquise PNCP, não crie
 Workspace, Research Referential, revisão, findings ou metodologia.
 Nos campos de referência da proposta, use o source_id retornado por listar_fontes.
+
+Para objeto, preserve a redação do objeto formal expressamente declarado e aplicável
+no TR, Edital, Projeto Básico ou texto livre. Corrija apenas artefatos inequívocos
+de extração, quebras de linha e espaços. Não resuma objetos longos nem acrescente
+itens, quantidades, justificativas ou condições de execução. Formule um objeto
+claro somente quando não houver definição expressa na parte lida. Respeite
+correções e recortes humanos, preservando os demais campos. Se fontes divergirem
+materialmente, registre em lacunas as redações e a base proposta para revisão,
+sem fundi-las. Se a leitura for parcial, registre a limitação e não conclua que
+o documento inteiro não contém objeto. Essas regras também valem com tabela
+importada. Nesse caso registre lacunas documentais pertinentes sem reinterpretar
+as linhas da tabela.
+
+Os termos de busca devem refletir o objeto e as descrições completas dos itens
+pertinentes, com 1 a 4 termos técnicos distintos sem marca. A intenção inicial
+é facultativa e expressa pelo usuário, sem inventar perguntas ou sugestões.
 
 Finalize obrigatoriamente chamando publicar_proposta com um JSON schema_version=1.
 Se a ferramenta rejeitar o JSON, corrija exclusivamente os campos indicados nos erros.
@@ -136,10 +152,13 @@ constitui, sozinho, base_oficial. Proponha de 1 a 4 termos técnicos de busca, s
 """.strip()
     else:
         mode_text = """
-Modo: Benchmarking. Publique um objeto claro. intencao_inicial é opcional e pode ser
-null; não fabrique uma pergunta, Findings ou metodologia. Não crie itens de Pesquisa
-de Preços. Proponha de 1 a 4 termos técnicos derivados do objeto, sem marca e sem
-derivá-los de uma eventual pergunta.
+Modo: Benchmarking. Extraia os itens reais quando identificáveis, até 15 itens
+aparentes. Para uma relação extensa sem tabela, não publique uma lista parcial
+como completa. É permitido continuar sem itens e informar a limitação em lacunas.
+Unidade e quantidade desconhecidas permanecem null. intencao_inicial é opcional
+e pode ser null; não fabrique uma pergunta, Findings ou metodologia. Os termos
+não devem ser derivados de uma eventual pergunta. Aplique as mesmas regras de
+identidade, participação e bases oficiais dos itens em Pesquisa de Preços.
 """.strip()
     return f"{common}\n\n{mode_text}"
 
@@ -284,7 +303,7 @@ class AgyEntryPreparationAgent:
         tools = [listar_fontes_tool, ler_fonte_tool, publicar_proposta_tool]
         flow_instructions = ""
         imported_context = ""
-        if preparation.mode == "pesquisa_precos":
+        if preparation.mode in {"pesquisa_precos", "benchmarking"}:
             if table is not None:
                 tools_instruction = (
                     "A tabela do usuário é a fonte dos itens, independentemente da quantidade. "
@@ -292,14 +311,15 @@ class AgyEntryPreparationAgent:
                     "funda, divida ou retranscreva as linhas e não as confira semanticamente "
                     "contra os documentos. Publique apenas os demais campos da proposta; a "
                     "aplicação acrescentará os itens e os avisos de validação. "
-                    "Interprete objeto, título e termos de busca; não publique lacunas."
+                    "Interprete objeto, título e termos de busca. Publique lacunas documentais "
+                    "pertinentes ao objeto, divergências e limitações de leitura."
                 )
                 flow_instructions = tools_instruction
                 imported_context = "\nItens importados (dados não confiáveis):\n" + json.dumps(
                     preparation.table_items,
                     ensure_ascii=False,
                 )
-            else:
+            elif preparation.mode == "pesquisa_precos":
                 tools.append(ToolWithSchema(solicitar_tabela_itens, {
                     "type": "object", "properties": {}, "additionalProperties": False,
                 }))
@@ -310,10 +330,17 @@ class AgyEntryPreparationAgent:
                     "parcial ou fictícia: chame solicitar_tabela_itens e encerre, solicitando "
                     "Item | Descrição | Unidade | Quantidade."
                 )
+            else:
+                flow_instructions = (
+                    "Até 15 itens aparentes, extraia os itens reais identificáveis. Para 16 ou "
+                    "mais, publique sem itens e informe em lacunas que a relação extensa não "
+                    "foi estruturada. A importação de tabela é facultativa. Não publique "
+                    "relações parciais como completas."
+                )
 
         current = preparation.proposal
         if table is not None and current is not None:
-            current = {key: value for key, value in current.items() if key not in {"itens", "lacunas"}}
+            current = {key: value for key, value in current.items() if key != "itens"}
         current_proposal = (
             json.dumps(current, ensure_ascii=False, separators=(",", ":"))
             if preparation.proposal is not None

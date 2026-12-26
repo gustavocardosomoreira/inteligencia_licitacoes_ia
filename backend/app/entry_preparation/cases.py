@@ -421,7 +421,6 @@ class EntryPreparationCases:
             # The model publishes metadata only. The application owns the rows.
             payload = dict(payload)
             payload["itens"] = deepcopy(claim.agent_preparation.table_items)
-            payload["lacunas"] = []
             if isinstance(payload.get("fontes", []), list):
                 payload["fontes"] = [*payload.get("fontes", []), table.source_id]
                 # Keep malformed source entries for the schema validator to report.
