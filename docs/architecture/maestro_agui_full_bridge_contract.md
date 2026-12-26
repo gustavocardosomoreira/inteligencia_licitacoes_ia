@@ -42,6 +42,9 @@ The productive bridge is tested at these seams:
   references in native history and keep UI selection metadata turn-local. Canonical
   reads and tool receipts convey new facts. The bounded projection and coverage
   contract is defined by [ADR-011](../adr/ADR-011-directory-focus-packet-context-assembly.md).
+- A referential proposal sent through `interface_navegar` can edit the active item
+  sequence and propose new manual items. The shared editor preserves inactive items
+  from the confirmed base and reserves participation changes for the user.
 
 ## Explicit non-requirements
 

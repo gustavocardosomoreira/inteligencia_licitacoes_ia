@@ -1045,7 +1045,7 @@ def test_maestro_snapshot_caps_refs_and_isolates_confirmed_revision():
         "intencao_inicial": "Compare confirmed contract terms",
         "itens": [
             {"descricao": f"Confirmed {i}", "unidade": "un", "quantidade": i,
-             "periodo": "mensal", "incluir_na_pesquisa": True}
+             "periodo": "mensal", "incluir_na_pesquisa": i != 6}
             for i in range(1, 8)
         ],
         "condicoes_confirmadas": ["confirmed condition"],
@@ -1092,10 +1092,11 @@ def test_maestro_snapshot_caps_refs_and_isolates_confirmed_revision():
     service.build_workspace_turn_context = no_hydration
     service._dossier_cases.focus_packet = no_hydration
     targets = [reference_item_id(workspace.id, f"rev-current:item:{i}") for i in range(1, 8)]
+    inactive = targets.pop(5)
     historical = reference_item_id(workspace.id, "rev-old:scope")
     questions = [f"question-{i}" for i in range(1, 8)]
     message = " ".join([*(f"@candidate-{i}" for i in range(1, 6)),
-                        *questions, "foreign-question", *reversed(targets), historical])
+                        *questions, "foreign-question", inactive, *reversed(targets), historical])
     conversation = WorkspaceCoreService().list_conversations(db, workspace.id)[0]
     context = _workspace_turn_context(
         workspace, message, candidate_id=6, conversation=conversation, db=db,
@@ -1107,7 +1108,7 @@ def test_maestro_snapshot_caps_refs_and_isolates_confirmed_revision():
     assert context.metadata["active_referential_revision"] == "rev-current"
     assert snapshot["focus"] == {"candidate_ref": "@candidate-6", "origin": "ui"}
     assert snapshot["counts"] == {
-        "candidates_total": 6, "other_open_questions": 6, "referential_targets": 7,
+        "candidates_total": 6, "other_open_questions": 6, "referential_targets": 6,
     }
     assert snapshot["turn"]["explicit_candidate_refs"] == [f"@candidate-{i}" for i in range(1, 6)]
     assert snapshot["candidate_coverage"] == {"included": 3, "total": 6, "truncated": True}
@@ -1129,8 +1130,49 @@ def test_maestro_snapshot_caps_refs_and_isolates_confirmed_revision():
     serialized = json.dumps(snapshot)
     for excluded in ("unconfirmed proposal", "unconfirmed intent", "unconfirmed gap",
                      "Historical confirmed intent", "historical question",
-                     "foreign question", "dossier detail", historical):
+                     "foreign question", "dossier detail", historical, inactive):
         assert excluded not in serialized
+
+    integrated_criteria = json.dumps({"entry_reference": {
+        "comparison_scope": "integrated_scope", "itens": criteria["entry_reference"]["itens"],
+    }})
+    integrated = Workspace(id="snapshot-integrated", descricao_necessidade="Escopo integrado",
+                           criterios_json=integrated_criteria, modo_operacao="benchmarking",
+                           active_referential_revision="rev-1")
+    db.add(integrated)
+    db.add(ResearchReferentialRevision(workspace_id=integrated.id, revision_id="rev-1", sequence=1,
+        descricao_necessidade="Escopo integrado", confirmed_by="test",
+        criterios_json=integrated_criteria))
+    db.commit()
+    child = reference_item_id(integrated.id, "rev-1:item:1")
+    hidden_child = reference_item_id(integrated.id, "rev-1:item:6")
+    scope = reference_item_id(integrated.id, "rev-1:scope")
+    integrated_conversation = WorkspaceCoreService().list_conversations(db, integrated.id)[0]
+    integrated_context = _workspace_turn_context(
+        integrated, f"{child} {hidden_child}", conversation=integrated_conversation, db=db, context_service=service,
+    )
+    integrated_snapshot = integrated_context.metadata["maestro_turn_snapshot"]
+    assert integrated_snapshot["counts"]["referential_targets"] == 7
+    assert integrated_snapshot["turn"]["explicit_target_refs"] == [child]
+    assert [target["id"] for target in integrated_snapshot["referential"]["targets"]] == [
+        child, scope, *(reference_item_id(integrated.id, f"rev-1:item:{i}") for i in (2, 3, 4)),
+    ]
+    assert hidden_child not in json.dumps(integrated_snapshot)
+    assert "active_price_research" not in integrated_snapshot["progress"]
+
+    # Specific price projection retains only the integrated target even when
+    # the general cards prioritize its individual components.
+    integrated.modo_operacao = "pesquisa_precos"
+    db.commit()
+    price_snapshot = service.build_maestro_turn_snapshot(
+        db, integrated.id, message=" ".join(
+            reference_item_id(integrated.id, f"rev-1:item:{i}") for i in (1, 2, 3, 4, 5)
+        ), price_collection_goals={scope: 5},
+    )
+    assert [target["id"] for target in price_snapshot["referential"]["targets"]] == [
+        reference_item_id(integrated.id, f"rev-1:item:{i}") for i in (1, 2, 3, 4, 5)
+    ]
+    assert [target["id"] for target in price_snapshot["progress"]["active_price_research"]["targets"]] == [scope]
 
     with pytest.raises(ValueError, match="Investigation não encontrada"):
         _workspace_turn_context(

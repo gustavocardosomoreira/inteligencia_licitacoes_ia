@@ -16,7 +16,6 @@ from sqlalchemy.orm import Session
 
 from app.db.workspace_models import (
     CandidateDiscoveryOccurrence,
-    ResearchReferentialRevision,
     Workspace,
     WorkspaceCandidate,
 )
@@ -410,24 +409,6 @@ class WorkspaceLifecycleCases(_ScopedCases):
             actor=context.audit_actor(),
         )
 
-    def confirm_referential_successor(
-        self,
-        db: Session,
-        context: ExecutionContext,
-        workspace_id: str,
-    ) -> Optional[ResearchReferentialRevision]:
-        self._authorize(
-            context,
-            action="workspace.referential.confirm",
-            workspace_id=workspace_id,
-        )
-        workspace = self._service.get_workspace(db, workspace_id)
-        if workspace is None:
-            return None
-        if self._referentials.active_revision_id(db, workspace_id) is None:
-            raise ValueError("Referencial ainda não possui revisão ativa")
-        raise ReferentialDraftConflict("formal_draft_required")
-
     def switch_capability(
         self,
         db: Session,
@@ -439,7 +420,7 @@ class WorkspaceLifecycleCases(_ScopedCases):
         normalized = str(capability or "").strip().lower()
         if normalized not in self.SUPPORTED_CAPABILITIES:
             raise ValueError(f"Capacidade de pesquisa inválida: {capability}")
-        workspace = self._service.get_workspace(db, workspace_id)
+        workspace = self._referentials.lock_workspace(db, workspace_id)
         if workspace is None:
             return None
         workspace.modo_operacao = normalized

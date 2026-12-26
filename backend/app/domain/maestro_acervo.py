@@ -79,6 +79,24 @@ def price_research_targets(workspace_id: str, targets: list[dict]) -> dict[str, 
     }
 
 
+def active_reference_items(targets: list[dict]):
+    for target in targets:
+        for item in [target, *target.get("items", [])]:
+            if item["included"]:
+                yield item
+
+
+def active_reference_targets(workspace_id: str, targets: list[dict]) -> dict[str, dict]:
+    """General active references, including components of an integrated scope.
+
+    Price consumers must keep using price_research_targets.
+    """
+    return {
+        reference_item_id(workspace_id, item["key"]): item
+        for item in active_reference_items(targets)
+    }
+
+
 def _contract_reference(row: dict) -> str:
     return f'@candidate-{row["candidate_id"]}'
 
@@ -268,10 +286,10 @@ def create_acervo_tools(
         incluir_orientacoes: bool = True,
         revisao: str | None = None,
     ) -> dict[str, Any]:
-        """Consulta itens confirmados da necessidade, inclusive os fora da pesquisa.
+        """Consulta os itens ativos na revisão confirmada da necessidade.
 
         Disponível nos dois modos. Omita busca e referências para listar todos os
-        itens. Informe busca textual ou referências somente para limitar a consulta,
+        itens ativos. Informe busca textual ou referências somente para limitar a consulta,
         página com limite de 1 a 50 e continuação da mesma consulta.
         As orientações confirmadas são incluídas quando solicitadas. Informe revisao
         para consultar uma versão confirmada anterior do mesmo Workspace, sem alterar
@@ -308,19 +326,18 @@ def create_acervo_tools(
         rows = []
         edit_keys = {f"{revision_id}:item:{index}": row.get("item_key")
                      for index, row in enumerate(reference.get("itens") or [], 1)}
-        for target in targets:
-            for item in [target, *target.get("items", [])]:
-                stable_key = edit_keys.get(item["key"])
-                rows.append({
-                    **({"item_key": stable_key} if isinstance(stable_key, str) and stable_key.strip() else {}),
-                    "referencia": reference_item_id(workspace_id, item["key"]),
-                    "identificador_original": _text(item.get("numero")),
-                    "descricao": item["description"] or revision.descricao_necessidade,
-                    "unidade": _text(item.get("unit")),
-                    "quantidade": _positive_number(item.get("quantity")),
-                    "incluido_na_pesquisa": item["included"],
-                    "natureza": "conjunto_integrado" if item["kind"] == "integrated_scope" else "item",
-                })
+        for item in active_reference_items(targets):
+            stable_key = edit_keys.get(item["key"])
+            rows.append({
+                **({"item_key": stable_key} if isinstance(stable_key, str) and stable_key.strip() else {}),
+                "referencia": reference_item_id(workspace_id, item["key"]),
+                "identificador_original": _text(item.get("numero")),
+                "descricao": item["description"] or revision.descricao_necessidade,
+                "unidade": _text(item.get("unit")),
+                "quantidade": _positive_number(item.get("quantity")),
+                "incluido_na_pesquisa": item["included"],
+                "natureza": "conjunto_integrado" if item["kind"] == "integrated_scope" else "item",
+            })
         if referencias is not None:
             if not set(referencias).issubset({row["referencia"] for row in rows}):
                 return falha("referencia_invalida", "Item não pertence à revisão confirmada.", ["referencias"])

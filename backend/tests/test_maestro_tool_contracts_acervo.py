@@ -132,7 +132,10 @@ def test_local_collection_uses_browser_population_and_scoped_frozen_continuation
 
 
 
-def test_reference_items_preserve_confirmed_rows_in_both_modes():
+def test_reference_items_page_only_active_rows_in_both_modes():
+    from copy import deepcopy
+    from app.domain.maestro_acervo import reference_item_id
+
     factory = sessionmaker(bind=create_engine("sqlite:///:memory:"), expire_on_commit=False)
     Base.metadata.create_all(factory.kw["bind"])
     criteria = {
@@ -141,13 +144,17 @@ def test_reference_items_preserve_confirmed_rows_in_both_modes():
             "itens": [
                 {"item_key": "stable-elevator-1", "numero": "1", "descricao": "Elevador", "especificacao": "com peças",
                  "unidade": "mês", "quantidade": 12},
-                {"numero": "2", "descricao": "Elevador", "especificacao": "com peças",
+                {"numero": "2", "descricao": "Elevador oficial oculto", "especificacao": "com peças",
                  "unidade": "mês", "quantidade": 12, "incluir_na_pesquisa": False},
+                {"numero": "3", "descricao": "Elevador", "especificacao": "com peças",
+                 "unidade": "mês", "quantidade": 12},
             ],
         },
         "sinonimos_tecnicos": ["manutenção"],
         "lacunas": ["Verificar peças"],
     }
+    previous = deepcopy(criteria)
+    previous["entry_reference"]["itens"][1]["incluir_na_pesquisa"] = True
     with factory() as db:
         for mode in ("benchmarking", "pesquisa_precos"):
             db.add(Workspace(
@@ -155,11 +162,12 @@ def test_reference_items_preserve_confirmed_rows_in_both_modes():
                 criterios_json=json.dumps(criteria), modo_operacao=mode,
                 active_referential_revision="rev-1",
             ))
-            db.add(ResearchReferentialRevision(
-                workspace_id=mode, revision_id="rev-1", sequence=1,
-                descricao_necessidade="Manutenção de elevadores",
-                criterios_json=json.dumps(criteria), confirmed_by="test",
-            ))
+            for revision_id, sequence, payload in [("rev-old", 1, previous), ("rev-1", 2, criteria)]:
+                db.add(ResearchReferentialRevision(
+                    workspace_id=mode, revision_id=revision_id, sequence=sequence,
+                    descricao_necessidade="Manutenção de elevadores",
+                    criterios_json=json.dumps(payload), confirmed_by="test",
+                ))
         db.commit()
 
     def tool(workspace):
@@ -186,14 +194,71 @@ def test_reference_items_preserve_confirmed_rows_in_both_modes():
     assert second_row["descricao"] == row["descricao"]
     assert "item_key" not in second_row  # a historical row without stable identity is not editable
     assert second_row["referencia"] != row["referencia"]
-    assert second_row["incluido_na_pesquisa"] is False
+    assert second_row["identificador_original"] == "3"
+    assert second_row["incluido_na_pesquisa"] is True
+    assert second["dados"]["colecao"]["continuacao"] is None
     assert tool("pesquisa_precos")("elevador", None, {"limite": 1, "continuacao": continuation})["estado"] == "rejeitado"
     assert tool("pesquisa_precos")(None, [row["referencia"]], page)["estado"] == "rejeitado"
     prices = tool("pesquisa_precos")(None, None, {"limite": 50, "continuacao": None}, False)
     assert prices["dados"]["colecao"]["total"] == 2
     assert prices["dados"]["orientacoes"] is None
+    assert tool("benchmarking")("oficial oculto", None, page)["dados"]["colecao"]["total"] == 0
+    hidden_ref = reference_item_id("benchmarking", "rev-1:item:2")
+    assert tool("benchmarking")(None, [hidden_ref], page)["estado"] == "rejeitado"
+    historical_ref = reference_item_id("benchmarking", "rev-old:item:2")
+    historical = tool("benchmarking")(None, [historical_ref], page, revisao="rev-old")
+    assert historical["estado"] == "sucesso"
+    assert historical["dados"]["itens"][0]["referencia"] == historical_ref
+    assert historical["dados"]["itens"][0]["incluido_na_pesquisa"] is True
     assert tool("benchmarking")(None, [second_row["referencia"]], page)["dados"]["itens"] == [second_row]
 
+
+
+def test_integrated_active_components_are_valid_qualitative_references_not_individual_price_targets():
+    from app.domain.maestro_acervo import reference_item_id
+
+    factory = sessionmaker(bind=create_engine("sqlite:///:memory:"), expire_on_commit=False)
+    Base.metadata.create_all(factory.kw["bind"])
+    workspace_id = "integrated-references"
+    revision = "rev-1"
+    criteria = {"entry_reference": {"comparison_scope": "integrated_scope", "itens": [
+        {"numero": "1", "descricao": "Manutenção preventiva", "unidade": "UN", "quantidade": 1},
+        {"numero": "2", "descricao": "Peças", "unidade": "UN", "quantidade": 1,
+         "incluir_na_pesquisa": False},
+        {"numero": "3", "descricao": "Atendimento emergencial", "unidade": "UN", "quantidade": 1},
+    ]}}
+    with factory() as db:
+        db.add(Workspace(
+            id=workspace_id, descricao_necessidade="Manutenção integrada", modo_operacao="benchmarking",
+            criterios_json=json.dumps(criteria), active_referential_revision=revision,
+        ))
+        db.add(ResearchReferentialRevision(
+            workspace_id=workspace_id, revision_id=revision, sequence=1,
+            descricao_necessidade="Manutenção integrada", criterios_json=json.dumps(criteria),
+            confirmed_by="test",
+        ))
+        db.commit()
+
+    tools = {tool.__name__: tool for tool in create_scoped_domain_tools(
+        factory, workspace_id, referential_revision=revision,
+    )}
+    scope = reference_item_id(workspace_id, f"{revision}:scope")
+    active_a, hidden_b, active_c = [
+        reference_item_id(workspace_id, f"{revision}:item:{i}") for i in (1, 2, 3)
+    ]
+    listing = tools["itens_referencia_listar"](None, None, {"limite": 50, "continuacao": None})
+    assert listing["estado"] == "sucesso", listing
+    assert listing["dados"]["colecao"]["total"] == 3
+    assert {item["referencia"] for item in listing["dados"]["itens"]} == {scope, active_a, active_c}
+    iniciar = tools["pergunta_iniciar"]
+    rejected = iniciar("Peças desativadas", "benchmarking", [], [hidden_b])
+    assert rejected["estado"] == "rejeitado"
+    assert rejected["impedimentos"][0]["codigo"] == "alvo_invalido"
+    rejected_price = iniciar("Preço individual do componente", "pesquisa_precos", [], [active_c])
+    assert rejected_price["estado"] == "rejeitado"
+    assert rejected_price["impedimentos"][0]["codigo"] == "alvo_invalido"
+    admitted = iniciar("Como os órgãos estruturam o atendimento?", "benchmarking", [], [active_a, active_c])
+    assert admitted["estado"] == "sucesso", admitted
 
 
 def test_details_and_document_index_share_references_and_paginate_beyond_dossier_limit(monkeypatch):

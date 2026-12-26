@@ -60,7 +60,11 @@ observação de uma contratação a partir de documento versionado, mantendo o I
 na correção. Avaliações afetadas são substituídas explicitamente por alvo na
 revisão vigente, sem reaproveitamento de transformações incompatíveis.
 `precos_observacao_excluir_registro_indevido` exige referência exata e justificativa
-para uma observação errada ou duplicada. Alterar o referencial cria nova revisão.
+para uma observação errada ou duplicada. A confirmação de uma mudança material
+do referencial no editor compartilhado cria uma revisão sucessora. A participação
+é decidida pelo usuário nesse editor. O Maestro recebe os alvos ativos da revisão
+do turno e pode consultar revisões anteriores para recuperar evidências. A
+emenda da ADR-007 define a relação entre essa confirmação e o HITL de pesquisa.
 Conversões fundamentadas preservam o preço original, o convertido, fórmula,
 operandos e justificativa, e seguem a elegibilidade da amostra, sem aceite
 específico. O HITL nativo geral permanece. O histórico de PDFs emitidos (ID, data,

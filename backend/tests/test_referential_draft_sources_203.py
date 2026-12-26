@@ -155,3 +155,59 @@ def test_source_selection_cannot_replace_original_hash_binding(client):
     draft = {"base_revision": "rev-1", "descricao_necessidade": ORIGINAL, "criterios": proposal}
     assert _confirm(client, draft).status_code == 422
     assert _get(client, "/referential-revisions") == before
+
+def test_reads_selected_historical_entry_projection_without_rebinding_workspace(client):
+    original = _get(client, "/entry-reference")
+    proposal = _stage_selection(client, ["source-b"])
+    proposal["descricao_necessidade"] = "Aquisição de água mineral sem gás"
+    proposal["criterios"]["objeto"] = proposal["descricao_necessidade"]
+    assert _confirm(client, proposal).status_code == 200
+    current = _get(client, "/entry-reference")
+    assert current["referential_revision"] == "rev-2"
+    assert current["objeto"] == "Aquisição de água mineral sem gás"
+    assert [source["source_id"] for source in current["sources"]] == ["source-b"]
+    historical = _get(client, "/entry-reference?referential_revision=rev-1")
+    assert historical == original
+    catalog = _get(client, "/referential-edit/sources?referential_revision=rev-1")
+    assert catalog["referential_revision"] == "rev-1"
+    assert [(source["source_id"], source["selected"]) for source in catalog["sources"]] == [("source-a", True), ("source-b", True)]
+    assert client.get(ROOT + "/entry-reference?referential_revision=unknown").status_code == 404
+    assert client.get(ROOT + "/entry-sources/source-a?referential_revision=rev-1").content == DOCUMENTS["source-a"]
+    assert client.get(ROOT + "/entry-sources/source-a").status_code == 404
+    assert _get(client, "/entry-reference") == current
+
+def test_historical_projection_preserves_items_when_source_binding_is_unknown(tmp_path):
+    from app.db.workspace_models import ResearchReferentialRevision
+
+    engine = create_engine(f"sqlite:///{tmp_path / 'historical.db'}")
+    sessions = sessionmaker(bind=engine)
+    criteria = deepcopy(CRITERIA)
+    criteria["entry_reference"].pop("source_hashes", None)
+    criteria["entry_reference"].pop("selected_source_ids", None)
+    criteria["entry_reference"]["itens"] = [{
+        "item_key": "historical-item", "numero": "1", "descricao": "Água mineral",
+        "unidade": "GL", "quantidade": 2, "source_refs": [], "base_oficial": None,
+        "incluir_na_pesquisa": True, "confirmacao_excepcional": False,
+    }]
+    try:
+        Base.metadata.create_all(engine)
+        with sessions() as db:
+            _seed_confirmed_workspace(db, "ws-confirm", ORIGINAL, json.dumps(criteria))
+            _seed_entry_receipt(db, "ws-confirm")
+            db.add(ResearchReferentialRevision(workspace_id="ws-confirm", revision_id="rev-2", sequence=2,
+                descricao_necessidade=ORIGINAL, criterios_json=json.dumps(criteria), confirmed_by="fixture"))
+            db.commit()
+        with TestClient(_make_app(sessions)) as http:
+            before = _get(http, "/referential-revisions")
+            response = http.get(ROOT + "/entry-reference", params={"referential_revision": "rev-2"})
+            assert response.status_code == 200, response.text
+            result = response.json()
+            assert result["referential_revision"] == "rev-2"
+            assert result["objeto"] == ORIGINAL
+            assert result["entry_reference"]["itens"][0]["item_key"] == criteria["entry_reference"]["itens"][0]["item_key"]
+            assert result["sources"] == []
+            assert result["sources_unavailable"] is True
+            assert _get(http, "/referential-revisions") == before
+            assert _get(http, "/entry-reference")["referential_revision"] == "rev-1"
+    finally:
+        engine.dispose()

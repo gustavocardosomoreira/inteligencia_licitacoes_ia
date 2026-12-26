@@ -43,6 +43,12 @@
   públicas. O acesso a essas fontes dispensa permissões por documento. O acesso
   aos achados salvos segue o escopo do Workspace.
 
+## 2026-12-25 — participação de itens no referencial
+
+- **DECIDIDO / #203 e #204 (2026-12-25)** — a grade preserva identidade e ordem dos itens. Um ícone alterna a visibilidade de desativados, ocultos por padrão e novamente após confirmação. Desativados revelados podem ser editados. Mudanças materiais de participação sempre aparecem no diff.
+- **DECIDIDO / #203 e #204 (2026-12-25)** — durante toda a vida do Workspace, o usuário pode usar Ativar ou Desativar no menu e efetivar a proposta pela confirmação normal da revisão. Em item vinculado a base oficial, Ativar concede autorização excepcional na revisão confirmada, Desativar a revoga e uma reativação posterior exige nova manifestação explícita. Pesquisa de Preços estruturada exige pelo menos um ativo. Benchmarking aceita zero.
+- **DECIDIDO / #203 e #204 (2026-12-25)** — o Maestro consulta os alvos ativos da revisão pertinente e preserva os itens ocultos ao propor alterações. A participação de itens existentes é administrada pelo usuário. Evidências e avaliações permanecem consultáveis na revisão histórica sem reativar itens, modificar a revisão do turno ou autorizar nova pesquisa.
+
 ## 2026-12-11 — comparabilidade após mudança de referencial
 
 - **DECIDIDO** — após confirmar uma edição do referencial pela interface, o
@@ -668,6 +674,8 @@ Concluídas e mantidas aqui por rastreabilidade: [#99](https://github.com/gustav
 
 ## 8. Registro de evolução
 
+- **2026-12-25 — DECIDIDO / #204 (D8)** — decisão visual posterior aprovada pelo usuário: Itens do referencial, Critérios de análise e Perguntas de investigação são acordeões na mesma janela compartilhada. Omitir seções vazias sem eliminar ações de inclusão permitidas. Itens e Perguntas iniciam expandidos; Critérios pode iniciar recolhido (abrir quando solicitado ou em edição). Preservar ordem Arquivos referenciais → Itens → Critérios → Perguntas e diff inline do Stitch. Esta decisão substitui exclusivamente a orientação anterior de exibir critérios sem acordeão. Não altera a independência dos critérios de análise (#189), nem autoriza persistência de propostas ou recuperação legada.
+
 - **2026-12-25 — DECIDIDO / #203 e #204-D** — o rascunho da edição formal do referencial existe exclusivamente em memória no frontend, isolado por Workspace, enquanto a aplicação está aberta. Manual e Maestro usam o mesmo editor; cancelar descarta localmente e recarregar/fechar encerra a edição. Em falha ou conflito, conservar a proposta durante a sessão aberta. Não há CRUD, autosave remoto ou armazenamento persistente de rascunhos. A confirmação explícita envia proposta completa, revisão-base e comando idempotente; somente revisões confirmadas e seus recibos são persistidos. Preservar histórico, fontes e evidências conforme ADR-010; dados legados pendentes não são descartados silenciosamente. Esta decisão substitui a persistência de rascunhos intermediária de D1–D3, sem alterar critérios de análise (#189) ou os aceites visuais de #204.
 
 - **2026-11-10 — CONCLUÍDO / #183** — fluxo final aprovado integrado à `main` no merge `6292e07`; issue encerrada. A conclusão inclui importação determinística CSV/XLSX, limite de 15 itens para interpretação simples, tabela fora das fontes referenciais do Maestro, revisão no mesmo formulário e atualização contextual dos termos. Registros anteriores marcados como substituídos permanecem somente como histórico de decisão.
@@ -737,3 +745,12 @@ Concluídas e mantidas aqui por rastreabilidade: [#99](https://github.com/gustav
 - **2026-09-10** — auditado o backlog histórico `planned_features.md`; itens atuais foram ligados a trackers, quatro lacunas receberam #133–#136 e a migração RouterLLM → LiteLLM Proxy foi classificada como superada pela ADR-009.
 
 - **2026-12-25 — DECIDIDO / #203 e #204-D** — não incorporar um migrador ou fluxo de recuperação de dados antigos à interface de edição do referencial. Inventariar os dados existentes do Railway DEV antes de qualquer regularização; se houver necessidade comprovada, fazer tratamento pontual e auditável fora do produto, preservando o conteúdo original e sem transformar edição não confirmada em revisão confirmada automaticamente. Descartar a rotina temporária após uso. Manter as migrações de esquema versionadas, a integridade das revisões históricas e a proteção contra sobrescrita de projeções divergentes.
+
+### 2026-12-25 — DECIDIDO: refinamento desktop da janela compartilhada (#203/#204)
+
+- Consulta, edição, diff e histórico são estados da mesma composição Stitch (760 px, cabeçalho compacto, chips de arquivos, DataGrid e ações próximas aos itens); não há formulário separado para a necessidade nem rodapé global de confirmação.
+- O título da janela representa a necessidade integral da revisão selecionada e inicia a edição; o título curto do Workspace (`display_title`) continua independente. Não exibir identificadores de revisão no modo normal, nem aviso permanente do rascunho. Preservar a proteção de saída, confirmação explícita e conflitos.
+- Histórico acessível pelo ícone do cabeçalho, com sequência e data quando disponíveis; consulta histórica somente leitura e ação discreta para retornar à vigente.
+- Chips idênticos para fontes; remover da seleção não apaga arquivos. Menu compacto por item para movimentação, inclusão na pesquisa e remoção. Critérios e perguntas permanecem disponíveis durante a edição formal, sem misturar seus comandos.
+- A decisão posterior substitui a orientação anterior de fundo transparente no diff: trechos alterados usam fundos suaves arredondados estilo GitHub, vermelho `#ffd7d5` e verde `#ccf2d4`, mantendo texto anterior riscado `#a94442`, texto novo `#166534`, conteúdo comum uma única vez e nenhuma célula integralmente colorida.
+- Desktop primeiro; a revisão mobile e sua aprovação visual são uma etapa separada.

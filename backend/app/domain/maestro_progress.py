@@ -12,7 +12,7 @@ from app.domain.evidence_support import semantic_support_error
 from app.domain.research_capability import is_price_research
 from app.domain.maestro_acervo import (
     _freeze_population, _json, _project_row, falha, load_population,
-    reference_item_id, resposta_colecao,
+    active_reference_targets, price_research_targets, reference_item_id, resposta_colecao,
 )
 from app.investigation import (
     InvestigationCases, InvestigationFinishRequest, InvestigationLifecycleStatus,
@@ -154,16 +154,14 @@ class ProgressCases:
             ids.append(candidate_id)
         return tuple(ids)
 
-    def _target_refs(self, references, revision, allowed=None):
+    def _target_refs(self, references, revision, allowed=None, *, price_only=False):
         if not references:
             return
         if not revision:
             raise ProgressError("alvo_invalido", "Necessidade sem revisão confirmada.", ["alvos"])
         targets = self.referentials.targets(self.db, self.workspace_id, revision)
-        known = {
-            reference_item_id(self.workspace_id, item["key"])
-            for target in targets for item in [target, *target.get("items", [])]
-        }
+        projection = price_research_targets if price_only else active_reference_targets
+        known = projection(self.workspace_id, targets)
         if not set(references).issubset(known) or (allowed and not set(references).issubset(allowed)):
             raise ProgressError("alvo_invalido", "Alvo fora do escopo ou da revisão confirmada.", ["alvos"])
 
@@ -333,7 +331,7 @@ class ProgressCases:
         def effect(operation):
             revision = self._active_revision()
             ids = self._candidate_refs(contratacoes)
-            self._target_refs(alvos, revision)
+            self._target_refs(alvos, revision, price_only=is_price_research(finalidade))
             if not pergunta.strip():
                 raise ProgressError("pergunta_invalida", "Informe a pergunta principal.", ["pergunta"])
             question = self.investigations.start(
@@ -376,7 +374,7 @@ class ProgressCases:
             )
         allowed = self._allowed(question)
         ids = self._candidate_refs(finding["contratacoes"], allowed, "achados.contratacoes")
-        self._target_refs(finding["alvos"], revision, state["alvos"])
+        self._target_refs(finding["alvos"], revision, state["alvos"], price_only=True)
         evidence_candidates = set()
         quotes = []
         for support in finding["suporte"]:

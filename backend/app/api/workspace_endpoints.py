@@ -86,6 +86,7 @@ if TYPE_CHECKING:
         WorkspaceLifecycleCases,
     )
     from app.workspace_core.retention import ConversationRetentionPort
+    from app.workspace_core.referential_sources import ReferentialSourceCases
     from app.workspace_core.service import WorkspaceCoreService
 else:
     CandidateDossierCases = Any
@@ -111,6 +112,7 @@ else:
     WorkspaceCoreService = Any
     WorkspaceBrowserCases = Any
     WorkspaceLifecycleCases = Any
+    ReferentialSourceCases = Any
 
 logger = logging.getLogger(__name__)
 
@@ -430,11 +432,13 @@ class EntryReferenceProjectionSchema(BaseModel):
     schema_version: Literal[1]
     workspace_id: str
     referential_revision: str
+    descricao_necessidade: str
     objeto: str
     sinonimos_tecnicos: List[str]
     lacunas: List[str]
     entry_reference: EntryReferenceBaseSchema
     sources: List[EntrySourceManifestSchema]
+    sources_unavailable: bool = False
 
 
 
@@ -569,6 +573,15 @@ def get_entry_reference_service() -> EntryReferenceService:
     from app.workspace_core.referential_sources import EntryReferenceService as _EntryReferenceService
 
     return _EntryReferenceService(storage_root=ENTRY_REFERENCE_STORAGE_ROOT)
+
+
+def get_referential_source_cases(
+    policy: AuthorizationPolicy = Depends(get_authorization_policy),
+    service: EntryReferenceService = Depends(get_entry_reference_service),
+) -> ReferentialSourceCases:
+    from app.workspace_core.referential_sources import ReferentialSourceCases as _ReferentialSourceCases
+
+    return _ReferentialSourceCases(policy, service)
 
 
 def get_price_report_cases(
@@ -987,6 +1000,11 @@ def _authorize_entry_workspace(
         _raise_case_error(exc)
 
 
+def _require_entry_workspace(context: ExecutionContext, workspace_id: str) -> None:
+    if context.workspace_id != workspace_id:
+        _raise_case_error(ValueError("ExecutionContext não corresponde ao workspace solicitado"))
+
+
 @router.get(
     "/{workspace_id}/initial-discovery",
     summary="Consultar a descoberta inicial do Workspace",
@@ -1041,14 +1059,16 @@ def retry_initial_discovery(
 )
 def get_entry_reference(
     workspace_id: str,
+    referential_revision: str | None = None,
     db: Session = Depends(get_db),
-    service: EntryReferenceService = Depends(get_entry_reference_service),
+    cases: ReferentialSourceCases = Depends(get_referential_source_cases),
     context: ExecutionContext = Depends(get_execution_context),
-    policy: AuthorizationPolicy = Depends(get_authorization_policy),
 ):
-    _authorize_entry_workspace(context, policy, workspace_id, "workspace.referential.read")
+    _require_entry_workspace(context, workspace_id)
     try:
-        return service.projection(db, workspace_id)
+        return cases.projection(db, context, workspace_id, referential_revision)
+    except AuthorizationDenied as exc:
+        _raise_case_error(exc)
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
@@ -1065,14 +1085,16 @@ def get_entry_reference(
 @router.get("/{workspace_id}/referential-edit/sources", summary="Consultar fontes disponíveis para edição")
 def get_referential_edit_sources(
     workspace_id: str,
+    referential_revision: str | None = None,
     db: Session = Depends(get_db),
-    service: EntryReferenceService = Depends(get_entry_reference_service),
+    cases: ReferentialSourceCases = Depends(get_referential_source_cases),
     context: ExecutionContext = Depends(get_execution_context),
-    policy: AuthorizationPolicy = Depends(get_authorization_policy),
 ):
-    _authorize_entry_workspace(context, policy, workspace_id, "workspace.referential.read")
+    _require_entry_workspace(context, workspace_id)
     try:
-        return service.source_catalog(db, workspace_id)
+        return cases.catalog_for_edit(db, context, workspace_id, referential_revision)
+    except AuthorizationDenied as exc:
+        _raise_case_error(exc)
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
@@ -1088,15 +1110,14 @@ def get_entry_source(
     source_id: str,
     referential_revision: str | None = None,
     db: Session = Depends(get_db),
-    service: EntryReferenceService = Depends(get_entry_reference_service),
+    cases: ReferentialSourceCases = Depends(get_referential_source_cases),
     context: ExecutionContext = Depends(get_execution_context),
-    policy: AuthorizationPolicy = Depends(get_authorization_policy),
 ):
-    _authorize_entry_workspace(context, policy, workspace_id, "workspace.referential.read")
+    _require_entry_workspace(context, workspace_id)
     try:
-        path, manifest = service.source_file(
-            db, workspace_id, source_id, referential_revision=referential_revision,
-        )
+        _, path, manifest = cases.open_source(db, context, workspace_id, source_id, referential_revision)
+    except AuthorizationDenied as exc:
+        _raise_case_error(exc)
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
@@ -1738,32 +1759,30 @@ def list_referential_revisions(
 
 @router.post(
     "/{workspace_id}/referential-revisions/confirm-successor",
-    summary="Confirmar mudança material e criar a próxima revisão do referencial",
+    summary="Comando legado de confirmação de revisão aposentado",
 )
 def confirm_referential_successor(
     workspace_id: str,
     db: Session = Depends(get_db),
     context: ExecutionContext = Depends(get_execution_context),
-    cases: WorkspaceLifecycleCases = Depends(get_workspace_cases),
+    policy: AuthorizationPolicy = Depends(get_authorization_policy),
+    core: WorkspaceCoreService = Depends(get_workspace_core),
+    referentials: ReferentialRevisionService = Depends(get_referential_service),
 ):
+    # ADR-014: a retired command has only a transport tombstone.
     try:
-        revision = cases.confirm_referential_successor(
-            db,
-            context,
-            workspace_id,
-        )
+        if context.workspace_id not in (None, workspace_id):
+            raise ValueError("ExecutionContext não corresponde ao workspace solicitado")
+        policy.authorize(context, action="workspace.referential.confirm", workspace_id=workspace_id,
+                         resource_kind=None, resource_id=None)
+        if core.get_workspace(db, workspace_id) is None:
+            raise HTTPException(status_code=404, detail="Workspace não encontrado")
+        if referentials.active_revision_id(db, workspace_id) is None:
+            raise ValueError("Referencial ainda não possui revisão ativa")
+        raise ReferentialDraftConflict("formal_draft_required")
     except (AuthorizationDenied, ValueError) as exc:
         _raise_case_error(exc)
-    if revision is None:
-        raise HTTPException(status_code=404, detail="Workspace não encontrado")
-    return {
-        "revision_id": revision.revision_id,
-        "sequence": revision.sequence,
-        "descricao_necessidade": revision.descricao_necessidade,
-        "criterios": json.loads(revision.criterios_json),
-        "confirmed_by": revision.confirmed_by,
-        "confirmed_at": revision.confirmed_at,
-    }
+
 
 @router.post("/{workspace_id}/evaluate-batch", summary="Endpoint legado de avaliação em lote aposentado")
 def evaluate_batch(

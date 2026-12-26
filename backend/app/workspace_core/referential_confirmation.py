@@ -123,6 +123,14 @@ class ReferentialConfirmationService:
                     proposal["entry_reference"]["selected_source_ids"] = confirmed_sources
             changed = (description != base.descricao_necessidade
                        or proposal != base_criteria)
+            reference = proposal.get("entry_reference")
+            if (changed and workspace.modo_operacao == "pesquisa_precos"
+                and isinstance(reference, dict) and isinstance(reference.get("itens"), list)
+                and (reference["itens"] or (isinstance(base_reference, dict) and base_reference.get("itens")))
+                and not any(isinstance(item, dict) and
+                            item.get("incluir_na_pesquisa", item.get("pesquisar", True)) is True
+                            for item in reference["itens"])):
+                raise ValueError("Mantenha pelo menos um item ativo.")
             if changed and db.query(EntryConfirmationReceipt).filter_by(workspace_id=workspace_id).first() is not None:
                 reference = base_criteria.get("entry_reference")
                 if not isinstance(reference, dict) or not isinstance(reference.get("source_hashes"), dict):

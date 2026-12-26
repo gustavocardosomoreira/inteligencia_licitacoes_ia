@@ -302,6 +302,12 @@ doc = TipoDocumentoId(11)  # Ata de Registro de Preço
 > the Maestro Turn Snapshot and revision-sensitive tools to the current revision;
 > historical references retain their original revision.
 
+> **Referential item participation** — An item stays in the full referential even
+> when deactivated. Active items are eligible as research targets in their own
+> revision. A user may exceptionally activate an official-cost item through
+> explicit confirmation in the shared editor. Historical evidence keeps its
+> original item and revision.
+
 > **`domain:investigationConcern`** — Question or aspect that deserves extra benchmark
 > attention, such as whether technical qualification is overly restrictive. It affects
 > depth and emphasis but is neither an eligibility rule nor a conclusion.

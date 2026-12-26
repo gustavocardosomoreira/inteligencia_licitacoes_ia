@@ -60,6 +60,17 @@ it('advertises the exact canonical input schema', () => {
   expect(tool.description).toBe(contracts['x-tool-descriptions'].interface_navegar);
 });
 
+it.each(['incluir_na_pesquisa', 'confirmacao_excepcional', 'base_oficial', 'source_refs'])(
+  'rejects %s in an explicit Maestro item proposal',
+  async field => {
+    const result = await execute({ acao: 'propor_revisao_referencial', base_revision: 'rev-1', itens: [
+      { item_key: 'item-1', numero: '1', descricao: 'Elevador', unidade: 'UN', quantidade: 1, [field]: true },
+    ] });
+    expect(result.dados.entrega).toBe('indisponivel');
+    expect(fetch).not.toHaveBeenCalled();
+  },
+);
+
 it('highlights an off-page card and opens the actual preview', async () => {
   render(<CandidateQueue />);
   expect((await execute({ acao: 'destacar_contratacao', contratacao: '@candidate-4' })).dados.entrega).toBe('aplicada');

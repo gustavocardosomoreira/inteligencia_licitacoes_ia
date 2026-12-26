@@ -29,7 +29,9 @@ for (const appearance of ['normal', 'clean']) {
       }, appearance);
       await page.getByRole('button', { name: 'Consultar referencial' }).click();
       const panel = page.getByRole('region', { name: 'Base do Benchmarking', exact: true });
-      await expect(panel.getByText('Compra de notebooks para a equipe', { exact: true })).toBeVisible();
+      const dialog = page.getByRole('dialog').filter({ has: page.getByRole('button', { name: 'Fechar referencial', exact: true }) });
+      await expect(dialog.getByRole('heading', { name: 'Compra de notebooks para a equipe', exact: true })).toBeVisible();
+      await expect(panel.getByText('Compra de notebooks para a equipe', { exact: true })).toHaveCount(0);
       await expect(panel.getByText('Quais condições de garantia são exigidas pelos órgãos?', { exact: true })).toBeVisible();
       await expect(panel.getByText('notebook corporativo', { exact: true })).toBeVisible();
       await expect(panel.getByRole('link', { name: 'TR_notebooks.pdf' })).toBeVisible();
@@ -86,7 +88,9 @@ for (const appearance of ['normal', 'clean']) {
       }
       const item = panel.getByRole('row').filter({ hasText: 'Notebook corporativo 16 GB' });
       await expect(item).toBeVisible();
-      await expect(panel.getByText('Fora da pesquisa')).toBeVisible();
+      await expect(panel.getByText('Mesa auxiliar')).toHaveCount(0);
+      await panel.getByRole('button', { name: 'Mostrar itens desativados' }).click();
+      await expect(panel.getByText('Desativado', { exact: true })).toBeVisible();
       await expect(panel.getByLabel('Quantidade não informada')).toBeVisible();
       const firstCell = item.getByRole('gridcell').first();
       await firstCell.focus();

@@ -49,7 +49,7 @@ export function WorkspacePage({ referentialOpen = false, referentialTarget, onOp
   const analysisStatus = useWorkspaceStore((state) => state.threads.find((thread) => thread.id === state.activeThreadId)?.analysisStatus);
   const activeThreadId = useWorkspaceStore(state => state.activeThreadId);
   const startDeepAnalysis = useWorkspaceStore((state) => state.startDeepAnalysis);
-  const criteriaWorkspace = onOpenReferential && currentWorkspace?.modo_operacao !== 'benchmarking' ? currentWorkspace?.id : null;
+  const criteriaWorkspace = onOpenReferential ? currentWorkspace?.id : null;
   const analysisCriteria = useWorkspaceAnalysisCriteria(criteriaWorkspace, {
     refreshKey: `${referentialOpen}:${activeThreadId}:${currentWorkspace?.active_referential_revision}`,
     poll: true,
@@ -390,6 +390,7 @@ export function WorkspacePage({ referentialOpen = false, referentialTarget, onOp
               <WorkspaceResearchPanel
                 key={`${currentWorkspace.id}:${currentWorkspace.active_referential_revision || ''}:reader`}
                 workspace={currentWorkspace}
+                analysisCriteria={criteriaWorkspace ? analysisCriteria : undefined}
               />
               <p>Respostas e evidências publicadas ainda não estão disponíveis nesta versão.</p>
             </section>
@@ -439,10 +440,9 @@ export function WorkspacePage({ referentialOpen = false, referentialTarget, onOp
         onCriteriaRefresh={criteriaWorkspace ? analysisCriteria.reload : undefined} />
       {referentialOpen && (
         <WorkspaceReferentialDialog
-          workspace={referentialTarget?.revision
-            ? { ...currentWorkspace, active_referential_revision: referentialTarget.revision }
-            : currentWorkspace}
-          readOnly={Boolean(referentialTarget?.revision && referentialTarget.revision !== currentWorkspace.active_referential_revision)}
+          key={`${currentWorkspace.id}:${referentialTarget?.revision || ''}`}
+          workspace={currentWorkspace}
+          requestedRevision={referentialTarget?.revision}
           onConfirmed={refreshReferentialWorkspace}
           analysisCriteria={criteriaWorkspace ? analysisCriteria : undefined}
           targetSection={referentialTarget?.section}

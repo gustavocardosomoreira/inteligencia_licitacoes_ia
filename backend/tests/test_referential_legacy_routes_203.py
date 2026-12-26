@@ -177,3 +177,29 @@ def test_projection_change_after_edit_context_is_not_overwritten(client, tmp_pat
     assert rejected.json() == {"detail": {"code": "workspace_snapshot_changed"}}
     assert _read(client, ROOT, "/referential-edit")["projection_conflict"] is True
     assert _read(client, ROOT, "/referential-revisions") == history
+
+def test_retired_successor_transport_preserves_scope_and_public_errors(client):
+    from app.api.execution_dependencies import get_authorization_policy
+    from app.workspace_core import AuthorizationDenied
+
+    suffix = "/referential-revisions/confirm-successor"
+    assert client.post("/api/workspace/missing" + suffix).status_code == 404
+    initial = client.post(INITIAL + suffix)
+    assert initial.status_code == 422
+    assert initial.json() == {"detail": "Referencial ainda não possui revisão ativa"}
+    history = _read(client, ROOT, "/referential-revisions")
+    response = client.post(ROOT + suffix)
+    assert response.status_code == 409
+    assert response.json() == {"detail": {"code": "formal_draft_required"}}
+
+    class DenyConfirmation:
+        def authorize(self, context, *, action, workspace_id=None, **scope):
+            assert context.workspace_id == workspace_id == "ws-legacy"
+            if action == "workspace.referential.confirm":
+                raise AuthorizationDenied("Confirmação não autorizada")
+
+    client.app.dependency_overrides[get_authorization_policy] = lambda: DenyConfirmation()
+    denied = client.post(ROOT + suffix)
+    assert denied.status_code == 403
+    client.app.dependency_overrides.pop(get_authorization_policy)
+    assert _read(client, ROOT, "/referential-revisions") == history

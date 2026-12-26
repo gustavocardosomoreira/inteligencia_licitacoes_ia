@@ -7,6 +7,12 @@ import { WorkspacePage } from './WorkspacePage';
 import App from '../App';
 import { useWorkspaceStore } from '../store/workspaceStore';
 import { createInterfaceNavegarTool } from '../adapters/interfaceNavegar';
+const cancelReferentialEdit = () => {
+  const back = screen.queryByRole('button', { name: 'Voltar à edição' });
+  if (back) fireEvent.click(back);
+  fireEvent.click(screen.getByRole('button', { name: 'Cancelar' }));
+};
+
 
 vi.mock('./HomePage', () => ({ HomePage: () => null }));
 vi.mock('./ConfigPage', () => ({ ConfigPage: () => null }));
@@ -415,6 +421,37 @@ describe('Workspace capability shell', () => {
     expect(screen.queryByTestId('benchmark-reader')).toBeNull();
   });
 
+  it('reads and edits existing price analysis criteria in Benchmarking', async () => {
+    const id = 'ws-benchmark-criteria';
+    useWorkspaceStore.setState({ activeTab: 'workspace', isLoadingWorkspace: false,
+      currentWorkspace: { id, nome: 'Benchmarking', modo_operacao: 'benchmarking', active_referential_revision: 'rev-1' } });
+    let criteria = { version: 1, text: 'Priorizar contratos comparáveis.', referential_revision: 'rev-1' };
+    const writes = [];
+    vi.stubGlobal('fetch', vi.fn(async (url, options = {}) => {
+      const response = body => ({ ok: true, status: 200, json: async () => body });
+      if (url.endsWith('/analysis-criteria')) {
+        if (options.method === 'PUT') {
+          const command = JSON.parse(options.body);
+          writes.push(command);
+          criteria = { ...criteria, version: 2, text: command.text };
+        }
+        return response(criteria);
+      }
+      if (url.endsWith('/investigations') || url.endsWith('/candidate-decisions')) return response([]);
+      return response({ workspace_id: id, referential_revision: 'rev-1', descricao_necessidade: 'Compra',
+        entry_reference: { itens: [] }, sources: [] });
+    }));
+    render(<App />);
+    fireEvent.click(screen.getByRole('button', { name: 'Consultar referencial' }));
+    fireEvent.click(await screen.findByText('Critérios de análise', { selector: 'h3' }));
+    expect(await screen.findByText('Priorizar contratos comparáveis.')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Editar critérios' }));
+    fireEvent.change(screen.getByRole('textbox', { name: 'Texto dos critérios' }), { target: { value: 'Priorizar contratos recentes.' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Salvar critérios' }));
+    expect(await screen.findByText('Priorizar contratos recentes.')).toBeTruthy();
+    expect(writes).toEqual([{ text: 'Priorizar contratos recentes.', expected_version: 1 }]);
+  });
+
   it('opens one confirmed referential from the header or Maestro and restores focus on close', async () => {
     useWorkspaceStore.setState({
       activeTab: 'workspace', isLoadingWorkspace: false,
@@ -424,7 +461,7 @@ describe('Workspace capability shell', () => {
       ok: true,
       json: async () => ({
         workspace_id: 'ws-capability', referential_revision: 'rev-1',
-        objeto: 'Objeto confirmado', entry_reference: { itens: [] },
+        descricao_necessidade: 'Objeto confirmado', objeto: 'Objeto legado', entry_reference: { itens: [] },
         sources: [], sinonimos_tecnicos: [],
       }),
     }));
@@ -433,9 +470,9 @@ describe('Workspace capability shell', () => {
     headerTrigger.focus();
     fireEvent.click(headerTrigger);
     expect(await screen.findByText('Objeto confirmado')).toBeDefined();
-    expect(screen.getAllByRole('dialog', { name: 'Notebooks' })).toHaveLength(1);
+    expect(screen.getAllByRole('dialog', { name: 'Objeto confirmado' })).toHaveLength(1);
     fireEvent.click(screen.getByRole('button', { name: 'Fechar referencial' }));
-    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Notebooks' })).toBeNull());
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Objeto confirmado' })).toBeNull());
     expect(document.activeElement).toBe(headerTrigger);
 
     const chat = openChat();
@@ -444,15 +481,15 @@ describe('Workspace capability shell', () => {
     maestroTrigger.focus();
     fireEvent.click(maestroTrigger);
     expect(await screen.findByText('Objeto confirmado')).toBeDefined();
-    expect(screen.getAllByRole('dialog', { name: 'Notebooks' })).toHaveLength(1);
+    expect(screen.getAllByRole('dialog', { name: 'Objeto confirmado' })).toHaveLength(1);
     fireEvent.keyDown(screen.getByRole('button', { name: 'Fechar referencial' }), { key: 'Escape' });
-    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Notebooks' })).toBeNull());
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Objeto confirmado' })).toBeNull());
     expect(document.activeElement).toBe(maestroTrigger);
   });
 
   it('opens the shared editor from a Maestro proposal and reports only the explicit confirmation', async () => {
     const id = 'ws-maestro-proposal';
-    let revision = 'rev-1';
+    let revision = 'rev-2';
     let description = 'Aquisição de água';
     const commands = [];
     useWorkspaceStore.setState({ activeTab: 'workspace', isLoadingWorkspace: false,
@@ -466,34 +503,46 @@ describe('Workspace capability shell', () => {
       if (url.endsWith('/referential-revisions/confirm') && options.method === 'POST') {
         commands.push(JSON.parse(options.body));
         description = commands.at(-1).descricao_necessidade;
-        revision = 'rev-2';
+        revision = 'rev-3';
         return response({ revision_id: revision, changed: true });
       }
       if (url.endsWith(`/workspace/${id}`)) return response({ id, nome: 'Pesquisa', active_referential_revision: revision,
         descricao_necessidade: description, criterios_json: JSON.stringify({ objeto: description }) });
-      if (url.endsWith('/candidate-decisions')) return response([]);
+      if (url.endsWith('/candidate-decisions') || url.endsWith('/investigations')) return response([]);
+      if (url.endsWith('/referential-revisions')) return response([{ revision_id: 'rev-1', sequence: 1, descricao_necessidade: 'Objeto inicial', criterios: { objeto: 'Objeto inicial' } }, { revision_id: 'rev-2', sequence: 2, descricao_necessidade: description, criterios: { objeto: description } }]);
+      if (url.endsWith('/entry-reference?referential_revision=rev-1')) return response({ workspace_id: id, referential_revision: 'rev-1', objeto: 'Objeto inicial', entry_reference: { itens: [] }, sources: [] });
       return response({ workspace_id: id, referential_revision: revision, objeto: description, entry_reference: { itens: [] }, sources: [] });
     }));
     render(<App />);
+    fireEvent.click(screen.getByRole('button', { name: 'Consultar referencial' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Consultar revisões' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Revisão 1' }));
+    await screen.findByText('Objeto inicial');
+    expect(screen.getByRole('button', { name: 'Voltar à revisão vigente' })).toBeDefined();
+    expect(screen.queryByRole('button', { name: 'Editar referencial' })).toBeNull();
     const tool = createInterfaceNavegarTool(id);
     let outcome;
-    act(() => { void tool.execute({ destino: { acao: 'propor_revisao_referencial', base_revision: 'rev-1',
+    act(() => { void tool.execute({ destino: { acao: 'propor_revisao_referencial', base_revision: 'rev-2',
       descricao_necessidade: 'Aquisição de água sem gás' } }, { toolCallId: 'proposal-1' }).then(value => { outcome = value; }); });
-    const dialog = await screen.findByRole('dialog', { name: 'Pesquisa' });
-    expect(screen.getAllByRole('dialog', { name: 'Pesquisa' })).toHaveLength(1);
+    const dialog = await screen.findByRole('dialog');
+    expect(screen.getAllByRole('dialog')).toHaveLength(1);
     const diff = await screen.findByRole('region', { name: 'Objeto / necessidade — alterações' });
     expect(diff.querySelector('ins')?.textContent).toContain('sem gás');
     expect(commands).toHaveLength(0);
     expect(outcome).toBeUndefined();
-    fireEvent.click(screen.getByRole('button', { name: /1 alteração.*Ocultar/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Voltar à edição' }));
     fireEvent.change(await screen.findByRole('textbox', { name: 'Objeto / necessidade' }), { target: { value: 'Aquisição de água mineral sem gás' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Confirmar revisão' }));
-    await waitFor(() => expect(outcome?.dados?.revisao_confirmada).toEqual({ revision_id: 'rev-2', changed: true }));
+    fireEvent.click(screen.getByRole('button', { name: 'Salvar' }));
+    await screen.findByRole('region', { name: 'Objeto / necessidade — alterações' });
+    expect(commands).toHaveLength(0);
+    expect(outcome).toBeUndefined();
+    fireEvent.click(screen.getByRole('button', { name: 'Confirmar' }));
+    await waitFor(() => expect(outcome?.dados?.revisao_confirmada).toEqual({ revision_id: 'rev-3', changed: true }));
     expect(outcome.dados.resultado_revisao).toBe('confirmada');
-    expect(commands).toEqual([{ base_revision: 'rev-1', command_id: expect.any(String),
+    expect(commands).toEqual([{ base_revision: 'rev-2', command_id: expect.any(String),
       descricao_necessidade: 'Aquisição de água mineral sem gás',
       criterios: { objeto: 'Aquisição de água mineral sem gás', sinonimos_tecnicos: ['água mineral'] } }]);
-    await waitFor(() => expect(screen.getByRole('dialog', { name: 'Pesquisa' })).toBe(dialog));
+    await waitFor(() => expect(screen.getByRole('dialog')).toBe(dialog));
     await waitFor(() => expect(screen.getByText('Aquisição de água mineral sem gás')).toBeDefined());
   });
 
@@ -516,7 +565,7 @@ describe('Workspace capability shell', () => {
     let stale;
     await act(async () => { stale = await call('rev-1', 'Proposta antiga', 'stale'); });
     expect(stale.dados.entrega).toBe('indisponivel');
-    expect(screen.queryByRole('dialog', { name: 'Pesquisa' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Fechar referencial' })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Consultar referencial' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Editar referencial' }));
     fireEvent.change(await screen.findByRole('textbox', { name: 'Objeto / necessidade' }), { target: { value: 'Minha edição local' } });
@@ -524,12 +573,12 @@ describe('Workspace capability shell', () => {
     await act(async () => { blocked = await call('rev-2', 'Outra proposta', 'blocked'); });
     expect(blocked.dados.entrega).toBe('indisponivel');
     expect(screen.getByRole('textbox', { name: 'Objeto / necessidade' }).value).toBe('Minha edição local');
-    fireEvent.click(screen.getByRole('button', { name: 'Cancelar edição' }));
+    cancelReferentialEdit();
     let outcome;
     act(() => { void call('rev-2', 'Nova proposta', 'cancel').then(value => { outcome = value; }); });
     await screen.findByRole('region', { name: 'Objeto / necessidade — alterações' });
     expect(outcome).toBeUndefined();
-    fireEvent.click(screen.getByRole('button', { name: 'Cancelar edição' }));
+    cancelReferentialEdit();
     await waitFor(() => expect(outcome?.dados?.resultado_revisao).toBe('cancelada'));
     expect(outcome.dados.revisao_confirmada).toBeUndefined();
     expect(fetch.mock.calls.some(([, options]) => options?.method === 'POST')).toBe(false);
@@ -569,17 +618,17 @@ describe('Workspace capability shell', () => {
 
   it('proposes a complete item list without allowing Maestro to assign protected fields or identities', async () => {
     const { a, reference, criteria, commands, call } = structuredProposalFixture('ws-maestro-items');
-    const existing = { item_key: a.item_key, numero: '1', descricao: 'Água mineral\n\nSem gás', unidade: 'GL', quantidade: 20, incluir_na_pesquisa: true };
-    const added = { item_key: null, numero: '3', descricao: 'Suporte', unidade: 'UN', quantidade: 2, incluir_na_pesquisa: true };
+    const existing = { item_key: a.item_key, numero: '1', descricao: 'Água mineral\n\nSem gás', unidade: 'GL', quantidade: 20 };
+    const added = { item_key: null, numero: '3', descricao: 'Suporte', unidade: 'UN', quantidade: 2 };
     for (const itens of [[{ ...existing, item_key: 'foreign' }], [existing, existing], [{ ...existing, source_refs: ['invented'] }]]) {
       let rejected;
       await act(async () => { rejected = await call({ itens }, 'invalid'); });
       expect(rejected.dados.entrega).toBe('indisponivel');
-      expect(screen.queryByRole('dialog', { name: 'Pesquisa' })).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Fechar referencial' })).toBeNull();
     }
     let outcome;
     act(() => { void call({ itens: [existing, added] }, 'items').then(value => { outcome = value; }); });
-    await screen.findByRole('dialog', { name: 'Pesquisa' });
+    await screen.findByRole('button', { name: 'Fechar referencial' });
     await waitFor(() => {
       const grid = screen.getByRole('grid', { name: 'Itens editáveis do referencial' });
       expect(grid.querySelector('[data-id="stable-a"] [data-field="quantidade"] del')?.textContent).toBe('10');
@@ -589,12 +638,12 @@ describe('Workspace capability shell', () => {
     });
     expect(commands).toHaveLength(0);
     expect(outcome).toBeUndefined();
-    fireEvent.click(screen.getByRole('button', { name: 'Confirmar revisão' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirmar' }));
     await waitFor(() => expect(outcome?.dados?.resultado_revisao).toBe('confirmada'));
     expect(commands).toEqual([{ base_revision: 'rev-1', command_id: expect.any(String), descricao_necessidade: 'Água e copos',
       criterios: { ...criteria, entry_reference: { ...reference, itens: [
-        { ...existing, source_refs: a.source_refs, base_oficial: null, confirmacao_excepcional: false },
-        { ...added, item_key: expect.stringMatching(/^manual-[a-f0-9]{32}$/), source_refs: [], base_oficial: null, confirmacao_excepcional: false },
+        { ...existing, incluir_na_pesquisa: true, source_refs: a.source_refs, base_oficial: null, confirmacao_excepcional: false },
+        { ...added, incluir_na_pesquisa: true, item_key: expect.stringMatching(/^manual-[a-f0-9]{32}$/), source_refs: [], base_oficial: null, confirmacao_excepcional: false },
       ] } } }]);
   });
 
@@ -604,7 +653,7 @@ describe('Workspace capability shell', () => {
       let rejected;
       await act(async () => { rejected = await call({ selected_source_ids }, 'invalid-source'); });
       expect(rejected.dados.entrega).toBe('indisponivel');
-      expect(screen.queryByRole('dialog', { name: 'Pesquisa' })).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Fechar referencial' })).toBeNull();
     }
     let outcome;
     act(() => { void call({ selected_source_ids: ['source-b'] }, 'sources').then(value => { outcome = value; }); });
@@ -613,7 +662,7 @@ describe('Workspace capability shell', () => {
     expect(region.querySelector('ins')?.textContent).toBe('ETP.pdf');
     expect(commands).toHaveLength(0);
     expect(outcome).toBeUndefined();
-    fireEvent.click(screen.getByRole('button', { name: 'Confirmar revisão' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirmar' }));
     await waitFor(() => expect(outcome?.dados?.resultado_revisao).toBe('confirmada'));
     expect(commands).toEqual([{ base_revision: 'rev-1', command_id: expect.any(String), descricao_necessidade: 'Água e copos',
       criterios: { ...criteria, entry_reference: { ...reference, selected_source_ids: ['source-b'] } } }]);
@@ -638,7 +687,7 @@ describe('Workspace capability shell', () => {
     const diff = await screen.findByRole('region', { name: 'Objeto / necessidade — alterações' });
     expect(diff.querySelector('ins')?.textContent).toContain('biodegradáveis');
     expect(commands).toHaveLength(0);
-    fireEvent.click(screen.getByRole('button', { name: 'Confirmar revisão' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirmar' }));
     await waitFor(() => expect(commands).toHaveLength(1));
     expect(commands[0].descricao_necessidade).toBe('Água e copos biodegradáveis');
     expect(outcome.dados.resultado_revisao).toBe('nao_confirmada');
@@ -665,7 +714,7 @@ describe('Workspace capability shell', () => {
     expect(leave()).toBe(false);
     fireEvent.click(screen.getByRole('button', { name: 'Consultar referencial' }));
     expect((await screen.findByRole('textbox', { name: 'Objeto / necessidade' })).value).toBe('Aquisição de água sem gás');
-    fireEvent.click(screen.getByRole('button', { name: 'Cancelar edição' }));
+    cancelReferentialEdit();
     expect(leave()).toBe(true);
   });
 
@@ -689,7 +738,7 @@ describe('Workspace capability shell', () => {
     const open = () => fireEvent.click(screen.getByRole('button', { name: 'Consultar referencial' }));
     const close = () => fireEvent.click(screen.getByRole('button', { name: 'Fechar referencial' }));
     const begin = () => fireEvent.click(screen.getByRole('button', { name: 'Editar referencial' }));
-    const cancel = () => fireEvent.click(screen.getByRole('button', { name: 'Cancelar edição' }));
+    const cancel = () => cancelReferentialEdit();
     const leave = () => window.dispatchEvent(new Event('beforeunload', { cancelable: true }));
     open(); begin();
     fireEvent.change(await screen.findByRole('textbox', { name: 'Descrição do item 1' }), { target: { value: 'Água sem gás' } });
@@ -698,7 +747,7 @@ describe('Workspace capability shell', () => {
     open(); cancel();
     expect(leave()).toBe(true);
     begin();
-    fireEvent.click(await screen.findByRole('checkbox', { name: 'TR.pdf' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Retirar TR.pdf do referencial' }));
     close();
     expect(leave()).toBe(false);
     open(); cancel();
@@ -734,8 +783,10 @@ describe('Workspace capability shell', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Consultar referencial' }));
     fireEvent.click(screen.getByRole('button', { name: 'Editar referencial' }));
     fireEvent.change(await screen.findByRole('textbox', { name: 'Objeto / necessidade' }), { target: { value: 'Aquisição de água sem gás' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Confirmar revisão' }));
-    await waitFor(() => expect(screen.queryByRole('textbox', { name: 'Objeto / necessidade' })).toBeNull());
+    fireEvent.click(screen.getByRole('button', { name: 'Salvar' }));
+    await screen.findByRole('region', { name: 'Objeto / necessidade — alterações' });
+    fireEvent.click(screen.getByRole('button', { name: 'Confirmar' }));
+    await screen.findByRole('button', { name: 'Editar referencial' });
     expect(await screen.findByText('Aquisição de água sem gás')).toBeDefined();
     expect(useWorkspaceStore.getState()).toMatchObject({
       currentWorkspace: { id, active_referential_revision: 'rev-2' },
@@ -935,6 +986,6 @@ describe('Workspace capability shell', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Editar referencial' }));
     expect((await screen.findByRole('textbox', { name: 'Objeto / necessidade' })).value).toBe('Objeto confirmado');
     expect(fetch.mock.calls.some(([url, options]) => url.endsWith('/criteria') && options?.method === 'PATCH')).toBe(false);
-    fireEvent.click(screen.getByRole('button', { name: 'Cancelar edição' }));
+    cancelReferentialEdit();
   });
 });

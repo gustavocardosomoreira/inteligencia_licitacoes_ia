@@ -1,23 +1,24 @@
 import React, { useState } from 'react';
-import { Button, Stack, TextField } from '@mui/material';
+import { Button, TextareaAutosize } from '@mui/material';
 import { ReferentialSourcesEditor } from './ReferentialSourcesEditor';
 import { ReferentialItemsEditor } from './ReferentialItemsEditor';
-import { baseItems, completeDescription, structuredConflicts } from '../../store/referentialEditItems';
+import { baseItems, completeDescription, itemParticipates, structuredConflicts } from '../../store/referentialEditItems';
 import { compareItems, compareSources } from './referentialDiff.js';
-import { DiffToggle, InlineDiff } from './ReferentialDiffView.jsx';
+import { InlineDiff } from './ReferentialDiffView.jsx';
+import { ReferentialTitle } from './ReferentialPresentation';
 import { useReferentialEditStore } from '../../store/referentialEditStore';
 
-export function WorkspaceReferentialEdit({ workspaceId, session, onConfirmed }) {
-  const [showDiffs, setShowDiffs] = useState(() => Boolean(session.maestroOrigin));
+export function WorkspaceReferentialEdit({ workspaceId, session, onConfirmed, titleTarget, fallbackTitle, mode }) {
+  const [shownBase, setShownBase] = useState(() => session.maestroOrigin ? session.base?.base_revision : null);
   const { begin, cancel, setDescription, confirm, retryRefresh, readLatest, adoptLatest } = useReferentialEditStore.getState();
-  if (session.status === 'loading') return <p role="status">Carregando base de edição…</p>;
-  if (session.status === 'load-error') return <section>
+  if (session.status === 'loading') return <><ReferentialTitle target={titleTarget}><h2 className="workspace-reference-heading-text">{fallbackTitle}</h2></ReferentialTitle><p role="status">Carregando base de edição…</p></>;
+  if (session.status === 'load-error') return <section><ReferentialTitle target={titleTarget}><h2 className="workspace-reference-heading-text">{fallbackTitle}</h2></ReferentialTitle>
     <p role="alert">{session.error}</p>
     <Button onClick={() => { cancel(workspaceId); void begin(workspaceId); }}>Tentar novamente</Button>
     <Button onClick={() => cancel(workspaceId)}>Cancelar edição</Button>
   </section>;
-  if (session.status === 'confirmed') return <section>
-    <p role="status">Revisão {session.result.revision_id} {session.result.changed ? 'confirmada' : 'mantida'}.</p>
+  if (session.status === 'confirmed') return <section><ReferentialTitle target={titleTarget}><h2 className="workspace-reference-heading-text">{session.description || fallbackTitle}</h2></ReferentialTitle>
+    <p role="status">{session.result.changed ? 'Revisão confirmada.' : 'Referencial mantido.'}</p>
     {session.error && <><p role="alert">{session.error}</p>
       <Button onClick={() => retryRefresh(workspaceId, onConfirmed)}>Atualizar consulta</Button></>}
   </section>;
@@ -29,18 +30,44 @@ export function WorkspaceReferentialEdit({ workspaceId, session, onConfirmed }) 
   const itemDiff = compareItems(items, session.items ?? items);
   const sourceDiff = compareSources(session.sourceCatalog?.sources, session.selectedSources);
   const count = itemDiff.count + sourceDiff.count + Number(session.description.trim() !== session.base.descricao_necessidade.trim());
-  const comparing = showDiffs && count > 0 && !conflict;
-  return <Stack component="form" spacing={2} onSubmit={event => { event.preventDefault(); void confirm(workspaceId, onConfirmed); }}>
-    <p>Base de edição: {session.base.base_revision}</p>
-    <small>As alterações ficam apenas nesta sessão. Fechar ou recarregar a página descarta as edições não confirmadas.</small>
+  const comparing = shownBase === session.base.base_revision && count > 0 && !conflict;
+  // After rebasing, a retained source selection must be compared against the new
+  // authorized catalog, not silently sent while the new catalog is unavailable.
+  const sourceReviewPending = session.selectedSources !== undefined && session.sourceCatalog?.status !== 'ready';
+  const proposedItems = session.items ?? items;
+  const noActiveItems = mode !== 'benchmarking' && Boolean((items?.length || proposedItems?.length)
+    && !proposedItems.some(itemParticipates));
+  const blocked = saving || conflict || sourceReviewPending || session.sourceCatalog?.status === 'loading'
+    || !session.description.trim() || Boolean(session.base.projection_conflict) || noActiveItems;
+  const reviewRequired = count > 0 && !comparing && !conflict && !session.base.projection_conflict;
+  const submit = async event => {
+    event.preventDefault();
+    if (blocked) return;
+    if (reviewRequired) {
+      setShownBase(session.base.base_revision);
+      return;
+    }
+    await confirm(workspaceId, onConfirmed);
+    const current = useReferentialEditStore.getState().sessions[workspaceId];
+    // Show editable fields again if validation or a network error requires correction.
+    if (current?.status === 'editing' && current.error) setShownBase(null);
+  };
+  const actions = <>
+    <button type="button" className="workspace-reference-button" disabled={saving} onClick={() => comparing ? setShownBase(null) : cancel(workspaceId)}>{comparing ? 'Voltar à edição' : 'Cancelar'}</button>
+    <button type="submit" className="workspace-reference-button workspace-reference-button-primary" disabled={blocked}>
+      {saving ? 'Salvando…' : comparing ? 'Confirmar' : 'Salvar'}
+    </button>
+  </>;
+  const heading = comparing ? <section aria-label="Objeto / necessidade — alterações" className="workspace-reference-heading-text"><InlineDiff before={session.base.descricao_necessidade} after={session.description.trim()} words /></section>
+    : <TextareaAutosize className="workspace-reference-heading-input" aria-label="Objeto / necessidade" minRows={1} maxRows={6} autoFocus
+      value={session.description} disabled={saving || session.loadingLatest} onChange={event => setDescription(workspaceId, event.target.value)} />;
+  return <form className="workspace-research workspace-reference-edit" onSubmit={submit}>
+    <ReferentialTitle target={titleTarget}>{heading}</ReferentialTitle>
     {session.base.projection_conflict && <p role="alert">O referencial confirmado e a projeção do Workspace estão divergentes. A confirmação está bloqueada. Solicite a verificação da integridade dos dados.</p>}
-    <DiffToggle count={conflict ? 0 : count} shown={comparing} onToggle={() => setShowDiffs(value => !value)} />
-    {comparing ? <section aria-label="Objeto / necessidade — alterações">
-      <h3>Objeto / necessidade</h3><InlineDiff before={session.base.descricao_necessidade} after={session.description.trim()} words />
-    </section> : <TextField label="Objeto / necessidade" multiline minRows={3} fullWidth autoFocus
-      value={session.description} disabled={saving || session.loadingLatest} onChange={event => setDescription(workspaceId, event.target.value)} />}
+    {noActiveItems && <p role="alert">Mantenha pelo menos um item ativo.</p>}
     {session.base.criterios.entry_reference?.source_hashes && <ReferentialSourcesEditor workspaceId={workspaceId} session={session} comparison={comparing ? sourceDiff : null} disabled={saving || conflict} />}
-    {Array.isArray(baseItems(session.base)) && <ReferentialItemsEditor workspaceId={workspaceId} rows={session.items ?? items} baseRows={items} comparison={comparing ? itemDiff : null} disabled={saving || conflict} />}
+    {Array.isArray(items) ? <ReferentialItemsEditor workspaceId={workspaceId} rows={session.items ?? items} baseRows={items} comparison={comparing ? itemDiff : null} disabled={saving || conflict} actions={actions} />
+      : <div className="workspace-reference-toolbar-actions workspace-reference-toolbar-standalone">{actions}</div>}
     {session.error && <p role="alert">{session.error}</p>}
     {conflict && <section aria-label="Conflito de revisão">
       {session.loadingLatest && <p role="status">Consultando revisão vigente…</p>}
@@ -52,7 +79,7 @@ export function WorkspaceReferentialEdit({ workspaceId, session, onConfirmed }) 
         {overlapping && <>
           <p>Os itens ou as fontes também mudaram na revisão vigente. Suas alterações continuam preservadas.</p>
           <h4>Itens vigentes</h4>
-          <ul>{(baseItems(session.latest) || []).map(row => <li key={row.item_key}>{row.numero} — {completeDescription(row)} · {row.unidade || '—'} · {row.quantidade ?? '—'}{row.incluir_na_pesquisa === false ? ' · Fora da pesquisa' : ''}</li>)}</ul>
+          <ul>{(baseItems(session.latest) || []).map(row => <li key={row.item_key}>{row.numero} — {completeDescription(row)} · {row.unidade || '—'} · {row.quantidade ?? '—'}{!itemParticipates(row) ? ' · Fora da pesquisa' : ''}</li>)}</ul>
           {session.latest.criterios.entry_reference?.selected_source_ids && <p>Fontes vigentes: {session.latest.criterios.entry_reference.selected_source_ids.map(id => session.sourceCatalog?.sources?.find(source => source.source_id === id)?.name || id).join(', ') || 'Nenhuma'}</p>}
           {conflicts.items && !conflicts.sources && session.selectedSources !== undefined && <Button type="button" onClick={() => adoptLatest(workspaceId, 'items')}>Descartar apenas alterações locais de itens</Button>}
           {conflicts.sources && !conflicts.items && session.items && <Button type="button" onClick={() => adoptLatest(workspaceId, 'sources')}>Descartar apenas alterações locais de fontes</Button>}
@@ -61,11 +88,5 @@ export function WorkspaceReferentialEdit({ workspaceId, session, onConfirmed }) 
         <Button disabled={overlapping} onClick={() => adoptLatest(workspaceId)}>Usar revisão vigente como base</Button>
       </>}
     </section>}
-    <Stack direction="row" spacing={1} justifyContent="flex-end">
-      <Button disabled={saving} onClick={() => cancel(workspaceId)}>Cancelar edição</Button>
-      <Button type="submit" variant="contained" disabled={saving || conflict || session.sourceCatalog?.status === 'loading' || !session.description.trim() || Boolean(session.base.projection_conflict)}>
-        {saving ? 'Confirmando…' : 'Confirmar revisão'}
-      </Button>
-    </Stack>
-  </Stack>;
+  </form>;
 }

@@ -233,7 +233,7 @@ class MaestroSnapshotAssembler:
 
     def _referential(self, db, context, workspace, revision, referentials, mentioned,
                      question_progress, goals):
-        from app.domain.maestro_acervo import reference_item_id
+        from app.domain.maestro_acervo import active_reference_targets, price_research_targets
         from app.workspace_core.referential_sources import ReferentialSourceCases, ReferentialSourceError
 
         workspace_id = workspace.id
@@ -243,14 +243,12 @@ class MaestroSnapshotAssembler:
         reference = _mapping(criteria.get("entry_reference"))
         targets = referentials.targets(db, workspace_id, revision) if confirmed else []
         items = reference.get("itens") or []
-        by_id = {}
-        for target in targets:
-            for item in [target, *target.get("items", [])]:
-                by_id[reference_item_id(workspace_id, item["key"])] = item
+        by_id = active_reference_targets(workspace_id, targets)
+        price_by_id = price_research_targets(workspace_id, targets)
 
         explicit = [ref for ref in mentioned if ref in by_id]
         # A structured goal also names an exact, validated target.
-        explicit.extend(ref for ref in goals if ref in by_id and ref not in explicit)
+        explicit.extend(ref for ref in goals if ref in price_by_id and ref not in explicit)
         focused = [ref for ref in question_progress.get("alvos", []) if ref in by_id]
         ordered = list(dict.fromkeys([*focused, *explicit, *by_id]))
         selected = ordered[:self.MAX_TARGETS]
@@ -270,8 +268,6 @@ class MaestroSnapshotAssembler:
             period = original.get("periodo") or original.get("period")
             if period is not None:
                 card["period"] = _short_text(period)
-            if not item["included"]:
-                card["included_in_research"] = False
             cards.append(card)
 
         conditions = []
@@ -302,7 +298,10 @@ class MaestroSnapshotAssembler:
         except (LookupError, ReferentialSourceError) as exc:
             result["source_count"] = None
             result["source_status"] = getattr(exc, "code", "source_not_found")
-        return result, len(by_id), explicit, by_id, selected
+        # The price report has its own bounded, top-level selection. A reference
+        # to an integrated component must never become an individual price target.
+        price_selected = [ref for ref in ordered if ref in price_by_id][:self.MAX_TARGETS]
+        return result, len(by_id), explicit, price_by_id, price_selected
 
     def _price_progress(self, db, context, workspace_id, revision, referentials, by_id,
                         selected, goals, question_progress):
@@ -311,11 +310,8 @@ class MaestroSnapshotAssembler:
 
         cases = PriceResearchCases(PriceEvidenceService(), self.policy, referentials)
         rows = []
-        nested_keys = {item["key"] for target in by_id.values() for item in target.get("items", [])}
         for ref in selected:
             target = by_id[ref]
-            if not target["included"] or target["key"] in nested_keys:
-                continue
             projection = cases.report_projection(
                 db, context, workspace_id, referential_revision=revision,
                 reference_target_key=target["key"], qualitative=True,
@@ -369,7 +365,7 @@ class MaestroSnapshotAssembler:
         question_progress = self._question_progress(db, workspace_id, revision, bound)
         active_capability = bound.primary_capability if bound is not None else workspace.modo_operacao
         capability = ResearchCapability.parse(active_capability or "pesquisa_precos")
-        referential, target_total, target_refs, targets, selected = self._referential(
+        referential, target_total, target_refs, price_targets, price_selected = self._referential(
             db, context, workspace, revision, referentials, mentioned,
             question_progress, price_collection_goals,
         )
@@ -385,8 +381,8 @@ class MaestroSnapshotAssembler:
         if revision and (active_price_question or price_collection_goals
                          or (target_refs and is_price_research(active_capability))):
             progress["active_price_research"] = self._price_progress(
-                db, context, workspace_id, revision, referentials, targets,
-                selected, price_collection_goals, question_progress,
+                db, context, workspace_id, revision, referentials, price_targets,
+                price_selected, price_collection_goals, question_progress,
             )
         snapshot = {
             "schema": "maestro_context_snapshot.v1",

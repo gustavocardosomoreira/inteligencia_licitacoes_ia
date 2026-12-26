@@ -41,36 +41,50 @@ class EntryReferenceService:
             raise LookupError("Base de entrada não encontrada para este Workspace.")
         return receipt
 
-    def projection(self, db: Session, workspace_id: str) -> dict[str, Any]:
+    def projection(self, db: Session, workspace_id: str, revision_id: str | None = None) -> dict[str, Any]:
         workspace = db.query(Workspace).filter_by(id=workspace_id).first()
         if workspace is None:
             raise LookupError("Workspace não encontrado.")
-        receipt = self._receipt(db, workspace_id)
-        revision_id = workspace.active_referential_revision or receipt.referential_revision
+        explicit_revision = revision_id is not None
+        if not explicit_revision:
+            receipt = self._receipt(db, workspace_id)
+            revision_id = workspace.active_referential_revision or receipt.referential_revision
         revision = (
             db.query(ResearchReferentialRevision)
             .filter_by(workspace_id=workspace_id, revision_id=revision_id)
             .first()
         )
         if revision is None:
-            raise LookupError("Referencial ativo não encontrado para este Workspace.")
+            raise LookupError("Revisão não encontrada para este Workspace." if explicit_revision
+                              else "Referencial ativo não encontrado para este Workspace.")
         try:
             criteria = json.loads(revision.criterios_json)
-            manifest = self.revision_sources(db, workspace_id, revision_id)[1]
-        except (TypeError, json.JSONDecodeError) as exc:
+            entry_reference = criteria.get("entry_reference")
+            if explicit_revision and entry_reference is None:
+                raise LookupError("Esta revisão não possui uma base de entrada estruturada.")
+            sources_unavailable = False
+            try:
+                manifest = self.revision_sources(db, workspace_id, revision_id)[1]
+            except ReferentialSourceError as exc:
+                if not explicit_revision or exc.code != "source_revision_unavailable":
+                    raise
+                # Historical data remains readable without attributing any unverified source.
+                manifest, sources_unavailable = [], True
+        except (AttributeError, TypeError, json.JSONDecodeError) as exc:
             raise ValueError("Base de entrada persistida inválida.") from exc
-        entry_reference = criteria.get("entry_reference")
         if not isinstance(entry_reference, dict) or not isinstance(manifest, list):
             raise ValueError("Base de entrada persistida inválida.")
         return {
             "schema_version": 1,
             "workspace_id": workspace_id,
             "referential_revision": revision.revision_id,
+            "descricao_necessidade": revision.descricao_necessidade,
             "objeto": criteria.get("objeto") or revision.descricao_necessidade,
             "sinonimos_tecnicos": criteria.get("sinonimos_tecnicos") or [],
             "lacunas": criteria.get("lacunas") or [],
             "entry_reference": entry_reference,
             "sources": manifest,
+            "sources_unavailable": sources_unavailable,
         }
 
     def source_file(
@@ -217,6 +231,11 @@ class ReferentialSourceCases:
                          revision_id: str | None = None) -> dict[str, Any]:
         self._authorize(context, workspace_id)
         return self._service.source_catalog(db, workspace_id, revision_id)
+
+    def projection(self, db: Session, context: ExecutionContext, workspace_id: str,
+                   revision_id: str | None = None) -> dict[str, Any]:
+        self._authorize(context, workspace_id)
+        return self._service.projection(db, workspace_id, revision_id)
 
     def list_sources(self, db: Session, context: ExecutionContext, workspace_id: str,
                      revision_id: str | None = None) -> dict[str, Any]:

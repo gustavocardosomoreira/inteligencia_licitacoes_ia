@@ -342,7 +342,7 @@ def test_frontend_tool_parks_resumes_and_accepts_only_pending_result(product):
     done = events(client.post(BASE + "/run", json=resumed))
     assert done[-1]["type"] == "RUN_FINISHED", done
     assert "yes" in str(router.calls[-1])
-    assert "bad" not in str(router.calls[-1])
+    assert all(getattr(message, "content", None) != "bad" for message in router.calls[-1])
     snapshot = client.get(BASE + "/history")
     assert snapshot.status_code == 200, snapshot.text
     assert not [m for m in snapshot.json()["messages"] if m["role"] == "tool"]

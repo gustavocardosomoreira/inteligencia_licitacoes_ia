@@ -84,10 +84,9 @@ export function MaestroContextChanges({ workspaceId, activeRevision, threadId, i
     id: `criteria-${record.version}`, date: record.updated_at, title: record.text ? 'Critérios atualizados' : 'Critérios limpos',
     section: 'criteria', icon: Brain,
   })) : [];
-  const latestRevision = revisions.reduce((latest, revision) => !latest || revision.sequence > latest.sequence ? revision : latest, null);
   const referentialChanges = revisions.filter(revision => revision.sequence > 1).map(revision => ({
     id: `referential-${revision.revision_id}`, date: revision.confirmed_at, title: 'Referencial atualizado',
-    section: 'items', revision: latestRevision.revision_id, icon: Table2,
+    section: 'items', revision: revision.revision_id, icon: Table2,
   }));
   const changes = [...criteriaChanges, ...referentialChanges]
     .filter(change => change.date && Number.isFinite(Date.parse(change.date)))

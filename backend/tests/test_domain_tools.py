@@ -60,6 +60,7 @@ def test_only_current_contracts_reach_parent_and_child_runtime(db_session):
     }
     expected_parent = expected_child | {
         "pergunta_iniciar", "progresso_consultar", "progresso_registrar", "pergunta_concluir",
+        "criterios_analise_consultar", "criterios_analise_salvar",
     }
     assert {tool.__name__ for tool in tools} == expected_parent
     assert len(tools) == len(expected_parent)

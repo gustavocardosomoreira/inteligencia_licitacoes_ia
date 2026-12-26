@@ -35,6 +35,9 @@
   font-size: 13px;
 }
 .workspace-referential-content > .workspace-rail-action { align-self: flex-end; }
+@media (min-width: 768px) {
+  .workspace-referential-dialog.MuiPaper-root .workspace-referential-content.MuiDialogContent-root { padding-top: 16px; }
+}
 @media (max-width: 767px) {
   .workspace-referential-dialog.MuiPaper-root.MuiDialog-paperFullScreen {
     width: 100%;
@@ -71,12 +74,33 @@
   border: 1px solid #cbd5e1;
   border-radius: 4px;
   background: #fff;
-  padding: 5px;
+  padding: 4px 6px;
 }
-.workspace-reference-grid-edit textarea { resize: vertical; white-space: pre-wrap; }
-.workspace-reference-item-actions { display: flex; align-items: center; }
-.workspace-reference-source-edit { display: flex; flex-wrap: wrap; gap: 8px 14px; }
-.workspace-reference-source-edit label { overflow-wrap: anywhere; }
+.workspace-reference-grid-edit textarea { resize: none; white-space: pre-wrap; display: block; line-height: 1.4; }
 
 /* Stitch editing mode: changed text is green, but the input stays editable. */
 .workspace-reference-grid-edit input.referential-edit-changed, .workspace-reference-grid-edit textarea.referential-edit-changed { color: #166534; font-weight: 500; }
+
+.workspace-referential-heading { flex: 1; min-width: 0; }
+.workspace-referential-heading-slot { min-width: 0; }
+.workspace-reference-heading-text { margin: 0; font: inherit; line-height: 1.4; overflow-wrap: anywhere; }
+.workspace-reference-title-edit { display: block; width: 100%; min-height: 0; background: transparent; border: 0; border-radius: 4px; padding: 0; font: inherit; color: inherit; text-align: left; cursor: text; overflow-wrap: anywhere; }
+.workspace-reference-title-edit:hover { color: #003366; }
+.workspace-reference-title-edit:focus-visible { outline: 2px solid #0284c7; outline-offset: 3px; }
+.workspace-reference-heading-input { box-sizing: border-box; display: block; width: 100%; border: 1px solid #cbd5e1; border-radius: 5px; padding: 4px 6px; font: inherit; line-height: 1.4; background: #fff; color: #0f172a; resize: none; overflow-wrap: anywhere; }
+.workspace-reference-heading-input:focus, .workspace-reference-grid-edit input:focus, .workspace-reference-grid-edit textarea:focus { outline: none; border-color: #0284c7; box-shadow: 0 0 0 2px rgba(2,132,199,.15); }
+.workspace-referential-header-actions { display: flex; align-items: center; align-self: flex-start; flex-shrink: 0; gap: 2px; }
+.workspace-reference-icon.MuiIconButton-root { border-radius: 6px; color: #64748b; padding: 6px; }
+.workspace-reference-icon.MuiIconButton-root:hover { background: #f1f5f9; color: #0f172a; }
+.workspace-reference-history-return { display: block; margin-top: 3px; padding: 0; border: 0; background: transparent; color: #64748b; font: 500 11px/1.4 var(--font-sans, inherit); text-align: left; cursor: pointer; }
+.workspace-reference-history-return:hover { color: #003366; text-decoration: underline; }
+.workspace-reference-history-menu.MuiPaper-root { margin-top: 5px; width: 246px; max-height: 360px; border: 1px solid #cbd5e1; border-radius: 8px; padding: 6px; box-shadow: 0 8px 24px rgba(15,23,42,.14); font-family: var(--font-sans); }
+.workspace-reference-history-menu h3 { margin: 0; padding: 7px 8px; font-size: 12px; font-weight: 700; color: #334155; }
+.workspace-reference-history-menu p { font-size: 12px; margin: 6px 8px; }
+.workspace-reference-history-option { display: flex; flex-direction: column; align-items: flex-start; width: 100%; gap: 2px; padding: 8px; border: 0; border-radius: 4px; background: transparent; color: #334155; font: 600 12px/1.4 var(--font-sans, inherit); text-align: left; cursor: pointer; }
+.workspace-reference-history-option small { color: #64748b; font: 400 11px/1.4 var(--font-sans, inherit); }
+.workspace-reference-history-option:hover { background: #f1f5f9; }
+.workspace-reference-history-option[aria-pressed="true"] { background: #e6f1fb; color: #003366; }
+.workspace-reference-edit { margin: 0; }
+/* Conflict/retry actions remain scoped to this dialog and use the same compact controls. */
+.workspace-reference-edit .MuiButton-root { min-width: 0; }

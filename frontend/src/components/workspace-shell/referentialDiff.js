@@ -1,4 +1,4 @@
-import { completeDescription } from '../../store/referentialEditItems';
+import { completeDescription, itemParticipates } from '../../store/referentialEditItems';
 
 // Keep exact whitespace and punctuation. Bound the quadratic work for unusually
 // long descriptions; the common prefix/suffix still appear only once.
@@ -35,12 +35,13 @@ export function wordDiff(before, after) {
   return parts;
 }
 
-export const itemFields = ['numero', 'descricao', 'unidade', 'quantidade', 'incluir_na_pesquisa'];
+export const itemFields = ['numero', 'descricao', 'unidade', 'quantidade', 'incluir_na_pesquisa', 'confirmacao_excepcional'];
 
 export function itemText(row, field) {
   if (!row) return '';
   if (field === 'descricao') return completeDescription(row);
-  if (field === 'incluir_na_pesquisa') return row.incluir_na_pesquisa === false ? 'Não' : 'Sim';
+  if (field === 'incluir_na_pesquisa') return !itemParticipates(row) ? 'Desativado' : 'Ativo';
+  if (field === 'confirmacao_excepcional') return row.confirmacao_excepcional ? 'Sim' : 'Não';
   const raw = String(row[field] ?? '').trim();
   if (field === 'quantidade' && /^[0-9]+(?:[.,][0-9]+)?$/.test(raw)) {
     const value = Number(raw.replace(',', '.'));
@@ -61,11 +62,19 @@ export function compareItems(before = [], after = []) {
     const at = next ? rows.findIndex(entry => entry.item_key === next.item_key) : -1;
     rows.splice(at < 0 ? rows.length : at, 0, { item_key: row.item_key, before: row, after: undefined });
   }
-  const orderChanged = JSON.stringify(before.filter(row => current.has(row.item_key)).map(row => row.item_key))
-    !== JSON.stringify(after.filter(row => old.has(row.item_key)).map(row => row.item_key));
-  const count = rows.reduce((total, row) => total + (!row.before || !row.after ? 1 : itemFields.filter(field => itemText(row.before, field) !== itemText(row.after, field)).length), Number(orderChanged));
-  return { rows, count, orderChanged };
+  const oldOrder = before.filter(row => current.has(row.item_key)).map(row => row.item_key);
+  const newOrder = after.filter(row => old.has(row.item_key)).map(row => row.item_key);
+  const orderChanged = JSON.stringify(oldOrder) !== JSON.stringify(newOrder);
+  const compared = rows.map(row => {
+    const fields = row.before && row.after ? itemFields.filter(field => itemText(row.before, field) !== itemText(row.after, field)) : [];
+    const moved = Boolean(orderChanged && row.before && row.after && oldOrder.indexOf(row.item_key) !== newOrder.indexOf(row.item_key));
+    return { ...row, changed: !row.before || !row.after || fields.length > 0 || moved, fieldCount: fields.length };
+  });
+  const count = compared.reduce((total, row) => total + (!row.before || !row.after ? 1 : row.fieldCount), Number(orderChanged));
+  return { rows: compared, count, orderChanged };
 }
+
+export const visibleComparisonRows = (rows, shown) => rows.filter(row => shown || row.changed || itemParticipates(row.after || row.before));
 
 // Source membership, not source provenance, is editable. Compare only the
 // authorized catalog entries, with original names kept intact.

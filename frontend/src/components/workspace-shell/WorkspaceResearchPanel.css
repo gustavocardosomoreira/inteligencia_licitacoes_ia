@@ -4,7 +4,7 @@
 .workspace-research-object { color: #334155; }
 .workspace-research h3 { margin: 0; font-size: 12.5px; font-weight: 700; line-height: 1.5; }
 .workspace-research h3.workspace-reference-label { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; color: #64748b; }
-.workspace-reference-revision, .workspace-research-note { color: #64748b; font-size: 11.5px; }
+.workspace-research-note { color: #64748b; font-size: 11.5px; }
 .workspace-reference-section { min-width: 0; border: 1px solid #e2e8f0; border-radius: 8px; background: #fff; }
 .workspace-reference-section summary { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 12px 14px; cursor: pointer; list-style: none; border-radius: 7px; }
 .workspace-reference-section summary::-webkit-details-marker { display: none; }
@@ -13,11 +13,11 @@
 .workspace-reference-chevron { flex-shrink: 0; color: #64748b; }
 .workspace-reference-section[open] > summary .workspace-reference-chevron { transform: rotate(180deg); }
 .workspace-reference-section-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 0 14px 12px; }
-.workspace-research-files { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-width: 0; }
+.workspace-research-files { position: relative; display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-width: 0; }
 .workspace-research-sources { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; list-style: none; margin: 0; padding: 0; min-width: 0; max-width: 100%; }
 .workspace-research-sources li { min-width: 0; max-width: 100%; }
-.workspace-research-sources a { display: inline-flex; align-items: center; gap: 5px; padding: 4px 9px; border: 1px solid #cbd5e1; border-radius: 6px; background: #f8fafc; color: #1e293b; font-size: 12px; font-weight: 500; text-decoration: none; overflow-wrap: anywhere; max-width: 100%; }
-.workspace-research-sources a svg { flex-shrink: 0; }
+.workspace-reference-file-chip { display: inline-flex; align-items: center; gap: 5px; padding: 4px 9px; border: 1px solid #cbd5e1; border-radius: 6px; background: #f8fafc; color: #1e293b; font-size: 12px; font-weight: 500; text-decoration: none; overflow-wrap: anywhere; max-width: 100%; }
+.workspace-reference-file-chip svg { flex-shrink: 0; }
 .workspace-research-sources small { display: block; color: #64748b; }
 .workspace-research a:hover { text-decoration: underline; }
 .workspace-research a:focus-visible { outline: 2px solid #003366; outline-offset: 2px; }
@@ -25,13 +25,13 @@
 .workspace-reference-grid.MuiDataGrid-root { border: 1px solid #e0e0e0; border-radius: 4px; background: #f1f5f9; font-family: var(--font-sans); font-size: 12.5px; font-weight: 400; line-height: 1.4; color: #475569; --DataGrid-rowBorderColor: #e0e0e0; --DataGrid-containerBackground: #e2e8f0; }
 .workspace-reference-grid.MuiDataGrid-root .MuiDataGrid-columnHeader { background: #e2e8f0; color: #475569; padding: 0 10px; border-right: 1px solid #dbe1e8; }
 .workspace-reference-grid.MuiDataGrid-root .MuiDataGrid-columnHeaderTitle { font-family: inherit; font-size: 12px; font-weight: 600; }
-.workspace-reference-grid.MuiDataGrid-root .MuiDataGrid-cell { padding: 10px 10px; min-height: 37px; line-height: 1.4; white-space: normal; overflow-wrap: anywhere; display: flex; align-items: center; border-right: 1px solid #e2e8f0; }
+.workspace-reference-grid.MuiDataGrid-root .MuiDataGrid-cell { padding: 7px 10px; min-height: 37px; line-height: 1.4; white-space: normal; overflow-wrap: anywhere; display: flex; align-items: center; border-right: 1px solid #e2e8f0; }
 .workspace-reference-grid.MuiDataGrid-root .MuiDataGrid-row:hover { background: #f1f5f9; }
 .workspace-reference-grid.MuiDataGrid-root .MuiDataGrid-columnHeader:focus-within, .workspace-reference-grid.MuiDataGrid-root .MuiDataGrid-cell:focus-within { outline: 2px solid #0284c7; outline-offset: -2px; }
 .workspace-reference-grid-description { min-width: 0; width: 100%; }
 .workspace-reference-grid-description small { display: block; margin-top: 3px; font-size: 11.5px; color: #475569; }
 .workspace-research-excluded { font-weight: 600; }
-.workspace-reference-grid.MuiDataGrid-root .workspace-reference-grid-footer { min-height: 0; padding: 7px 12px; background: #e2e8f0; border-top: 1px solid #e0e0e0; font-size: 11.5px; color: #475569; gap: 6px; flex-wrap: wrap; }
+.workspace-reference-grid.MuiDataGrid-root .workspace-reference-grid-footer { justify-content: flex-end; min-height: 0; padding: 7px 12px; background: #e2e8f0; border-top: 1px solid #e0e0e0; font-size: 11.5px; color: #475569; gap: 6px; flex-wrap: wrap; }
 .workspace-reference-grid-range { display: inline-flex; align-items: center; gap: 4px; font-variant-numeric: tabular-nums; }
 .workspace-reference-grid-range button { display: inline-grid; place-items: center; border: 0; background: transparent; color: #003366; cursor: pointer; padding: 4px; }
 .workspace-reference-grid-range button:disabled { opacity: .4; cursor: default; }
@@ -67,22 +67,63 @@
 .workspace-reference-grid.MuiDataGrid-root .MuiDataGrid-cell[data-field="numero"] { font-weight: 700; }
 .workspace-reference-grid.MuiDataGrid-root .MuiDataGrid-cell[data-field="quantidade"] { font-variant-numeric: tabular-nums; }
 
-/* Approved Stitch inline comparison: no cell backgrounds or stacked values. */
+/* Approved GitHub-style inline highlights; no whole-cell backgrounds. */
 .referential-diff-inline { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 6px; min-width: 0; max-width: 100%; font: inherit; line-height: 1.4; white-space: pre-wrap; overflow-wrap: anywhere; }
 .referential-diff-inline.referential-diff-words { display: inline; }
-.referential-diff-inline del { color: #a94442; font-weight: 400; text-decoration: line-through; background: transparent; }
-.referential-diff-inline ins { color: #166534; font-weight: 500; text-decoration: none; background: transparent; }
+.referential-diff-inline del { color: #a94442; font-weight: 400; text-decoration: line-through; background: #ffd7d5; border-radius: 3px; padding-inline: 2px; box-decoration-break: clone; -webkit-box-decoration-break: clone; }
+.referential-diff-inline ins { color: #166534; font-weight: 500; text-decoration: none; background: #ccf2d4; border-radius: 3px; padding-inline: 2px; box-decoration-break: clone; -webkit-box-decoration-break: clone; }
 .referential-diff-words del + ins { margin-inline-start: .2em; }
 .referential-diff-same { white-space: pre-wrap; overflow-wrap: anywhere; }
-.referential-diff-toggle { align-self: flex-end; display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; border: 1px solid #e2e8f0; border-radius: 999px; padding: 2px 8px; background: #f8fafc; color: #475569; font: inherit; font-size: 11.5px; font-weight: 600; cursor: pointer; }
+.referential-diff-toggle { align-self: flex-end; display: inline-flex; align-items: center; justify-content: center; gap: 5px; cursor: pointer; }
 .referential-diff-toggle:hover { background: #f1f5f9; border-color: #cbd5e1; }
 .referential-diff-toggle:focus-visible { outline: 2px solid #0284c7; outline-offset: 2px; }
 .referential-diff-minus { color: #b91c1c; font-weight: 700; }
 .referential-diff-plus { color: #15803d; font-weight: 700; }
 .referential-diff-toggle-action { color: #0369a1; }
 
-.referential-diff-sources { display: flex; flex-wrap: wrap; gap: 6px 14px; list-style: none; margin: 0; padding: 0; }
-.referential-diff-sources small { color: #475569; }
-
-.referential-diff-controls { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; color: #64748b; }
 .referential-diff-toggle:disabled { cursor: default; opacity: .65; }
+
+/* Shared toolbar follows the Stitch grid header, not an independent form footer. */
+.workspace-reference-section-toolbar { display: flex; align-items: center; gap: 8px; padding: 10px 14px; flex-wrap: wrap; }
+.workspace-reference-section-toolbar h3 { flex: 1 1 auto; min-width: 0; }
+.workspace-reference-section-trigger { display: inline-flex; align-items: center; gap: 7px; border: 0; padding: 2px 0; background: transparent; color: #0f172a; font: inherit; font-weight: 700; text-align: left; cursor: pointer; }
+.workspace-reference-section-trigger[aria-expanded="true"] .workspace-reference-chevron { transform: rotate(180deg); }
+.workspace-reference-section-trigger:disabled { cursor: default; }
+.workspace-reference-section-body[hidden] { display: none; }
+.workspace-reference-toolbar-actions { display: flex; align-items: center; justify-content: flex-end; gap: 6px; flex-wrap: wrap; min-width: 0; }
+.workspace-reference-toolbar-standalone { justify-content: flex-end; }
+.workspace-reference-toolbar-actions small { font-size: 11.5px; color: #64748b; }
+.workspace-reference-button, .workspace-research .referential-diff-toggle, .workspace-reference-edit .MuiButton-root { padding: 5px 10px; min-height: 26px; border: 1px solid #cbd5e1; border-radius: 6px; background: #fff; color: #334155; font: 600 12px/1.35 var(--font-sans, inherit); text-transform: none; white-space: nowrap; }
+.workspace-reference-button:hover:not(:disabled), .workspace-research .referential-diff-toggle:hover:not(:disabled), .workspace-reference-edit .MuiButton-root:hover:not(:disabled) { background: #f8fafc; border-color: #94a3b8; }
+.workspace-reference-button-primary { background: #003366; border-color: #003366; color: #fff; }
+.workspace-reference-button-primary:hover:not(:disabled) { background: #002244; border-color: #002244; }
+.workspace-reference-button:disabled { opacity: .5; cursor: default; }
+.workspace-reference-button:focus-visible, .workspace-reference-section-trigger:focus-visible, .workspace-reference-file-remove:focus-visible { outline: 2px solid #0284c7; outline-offset: 2px; }
+.workspace-reference-add-item { width: 28px; padding: 4px; }
+.workspace-reference-file-chip { max-width: 100%; min-width: 0; }
+a.workspace-reference-file-chip:hover { background: #eef2f6; border-color: #94a3b8; text-decoration: none; }
+.workspace-reference-file-name { min-width: 0; overflow-wrap: anywhere; }
+.workspace-reference-file-remove { display: inline-grid; place-items: center; padding: 0; border: 0; background: transparent; color: #64748b; width: 18px; height: 18px; font: 500 16px/1 var(--font-sans, inherit); cursor: pointer; border-radius: 3px; flex-shrink: 0; }
+.workspace-reference-file-remove:hover:not(:disabled) { background: #e2e8f0; color: #0f172a; }
+.workspace-reference-file-remove:disabled { opacity: .5; cursor: default; }
+.workspace-reference-sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
+.workspace-reference-source-picker { flex-shrink: 0; }
+.workspace-reference-source-menu { position: absolute; z-index: 3; top: calc(100% + 5px); left: 0; width: max-content; min-width: 180px; max-width: min(310px, 100%); max-height: 210px; overflow: auto; padding: 5px; border: 1px solid #cbd5e1; border-radius: 8px; background: #fff; box-shadow: 0 8px 24px rgba(15,23,42,.14); }
+.workspace-reference-source-menu label { display: flex; align-items: center; gap: 7px; padding: 7px 8px; border-radius: 4px; font-size: 12px; cursor: pointer; overflow-wrap: anywhere; }
+.workspace-reference-source-menu label:focus-within, .workspace-reference-source-menu label:hover { background: #f1f5f9; }
+.workspace-reference-source-menu input { accent-color: #003366; flex-shrink: 0; }
+.workspace-reference-grid.workspace-reference-grid-is-editing.MuiDataGrid-root { background: #fff; border-color: #94a3b8; color: #0f172a; --DataGrid-containerBackground: #fafafa; }
+.workspace-reference-grid.workspace-reference-grid-is-editing.MuiDataGrid-root .MuiDataGrid-columnHeader, .workspace-reference-grid.workspace-reference-grid-is-editing.MuiDataGrid-root .workspace-reference-grid-footer { background: #fafafa; color: #334155; }
+.workspace-reference-grid.workspace-reference-grid-is-editing.MuiDataGrid-root .MuiDataGrid-row:hover { background: #f8fafc; }
+.workspace-reference-grid.workspace-reference-grid-is-editing.MuiDataGrid-root .MuiDataGrid-cell { padding: 7px 6px; }
+.workspace-reference-grid.MuiDataGrid-root .MuiDataGrid-cell[data-field="actions"] { padding-inline: 2px; }
+.workspace-reference-grid.MuiDataGrid-root .MuiDataGrid-cell[data-field="quantidade"] .referential-diff-inline { justify-content: flex-end; }
+.workspace-reference-mobile-edit-meta { display: flex; gap: 6px; margin-top: 4px; }
+.workspace-reference-mobile-edit-meta label { flex: 1; min-width: 0; font-size: 11px; }
+.workspace-reference-action-menu.MuiPaper-root { border: 1px solid #e2e8f0; border-radius: 8px; box-shadow: 0 8px 24px rgba(15,23,42,.14); }
+.workspace-reference-action-menu .MuiMenuItem-root { gap: 8px; min-height: 32px; padding: 6px 12px; font: 500 12px/1.4 var(--font-sans, inherit); color: #334155; }
+@media (max-width: 560px) {
+  .workspace-reference-section-toolbar { padding: 8px 12px; }
+  .workspace-reference-toolbar-actions { justify-content: flex-start; }
+  .workspace-reference-source-menu { left: 0; right: auto; }
+}

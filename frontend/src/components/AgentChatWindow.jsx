@@ -108,7 +108,7 @@ function AgentChatWindowBody({
   const closeQuestionModal = useCallback(() => setIsQuestionModalOpen(false), []);
   const panelVisible = isOpen && !isMinimized && Boolean(currentWorkspace);
   const contextChanges = panelVisible && onOpenReferential && (
-    <MaestroContextChanges workspaceId={currentWorkspace.id} activeRevision={currentWorkspace.active_referential_revision}
+    <MaestroContextChanges key={currentWorkspace.id} workspaceId={currentWorkspace.id} activeRevision={currentWorkspace.active_referential_revision}
       threadId={activeThreadId} isRunning={isRunning} criteria={criteriaRecord} onOpen={onOpenReferential} />
   );
   const maestroUiVariant = useMaestroUiVariant();

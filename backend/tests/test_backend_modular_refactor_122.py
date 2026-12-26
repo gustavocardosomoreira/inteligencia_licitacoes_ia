@@ -22,6 +22,7 @@ WORKSPACE_RETIRED_ROUTES = {
     "toggle_llm_batch",
     "evaluate_batch",
     "rerank_workspace",
+    "confirm_referential_successor",
 }
 
 WORKSPACE_SUPPORTED_ROUTES = {
@@ -54,7 +55,11 @@ WORKSPACE_SUPPORTED_ROUTES = {
     "update_criteria",
     "switch_research_capability",
     "list_referential_revisions",
-    "confirm_referential_successor",
+    "get_referential_edit",
+    "get_referential_edit_sources",
+    "confirm_referential_proposal",
+    "get_analysis_criteria",
+    "save_analysis_criteria",
     "cancel_workspace_turn",
     "answer_workspace_turn",
     "enqueue_workspace_conversation_message",
@@ -101,6 +106,7 @@ DOMAIN_TOOL_NAMES = {
     "pergunta_iniciar", "progresso_consultar", "progresso_registrar", "pergunta_concluir",
     "precos_consultar", "precos_salvar",
     "precos_observacao_excluir_registro_indevido",
+    "criterios_analise_consultar", "criterios_analise_salvar",
 }
 
 

@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import { API_BASE } from '../config/api';
-import { baseItems, editItem, prepareMaestroItems, proposalItems, structuredConflicts, rebaseItems } from './referentialEditItems';
+import { baseItems, editItem, itemParticipates, prepareMaestroItems, proposalItems, structuredConflicts, rebaseItems } from './referentialEditItems';
 
 const url = (id, path) => `${API_BASE}/workspace/${encodeURIComponent(id)}/${path}`;
 const newCommand = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
@@ -114,10 +114,22 @@ export const useReferentialEditStore = create((set, get) => {
       put(id, { ...session, selectedSources: JSON.stringify(ids) === JSON.stringify(initial) ? undefined : ids, request: null, error: '' });
     },
     setItemField: (id, itemKey, field, value) => {
+      if (!['numero', 'descricao', 'unidade', 'quantidade'].includes(field)) return;
       const session = current(id);
       const rows = session?.items ?? baseItems(session?.base);
       if (session?.status !== 'editing' || !Array.isArray(rows)) return;
       put(id, { ...session, items: rows.map(row => row.item_key === itemKey ? editItem(row, field, value) : row), request: null, error: '' });
+    },
+    setItemParticipation: (id, itemKey, included) => {
+      const session = current(id);
+      const rows = session?.items ?? baseItems(session?.base);
+      if (session?.status !== 'editing' || !Array.isArray(rows) || typeof included !== 'boolean') return;
+      const row = rows.find(item => item.item_key === itemKey);
+      if (!row || itemParticipates(row) === included) return;
+      const items = rows.map(item => item === row ? {
+        ...item, incluir_na_pesquisa: included, confirmacao_excepcional: included && item.base_oficial != null,
+      } : item);
+      put(id, { ...session, items, request: null, error: '' });
     },
     addItem: id => {
       const session = current(id);
@@ -136,13 +148,15 @@ export const useReferentialEditStore = create((set, get) => {
       if (session?.status !== 'editing' || !Array.isArray(rows)) return;
       put(id, { ...session, items: rows.filter(row => row.item_key !== itemKey), request: null, error: '' });
     },
-    moveItem: (id, itemKey, direction) => {
+    moveItem: (id, itemKey, direction, { visibleOnly = false } = {}) => {
       const session = current(id);
       const rows = session?.items ?? baseItems(session?.base);
       if (session?.status !== 'editing' || !Array.isArray(rows)) return;
-      const index = rows.findIndex(row => row.item_key === itemKey);
-      const next = index + direction;
-      if (index < 0 || next < 0 || next >= rows.length) return;
+      const positions = rows.flatMap((row, index) => !visibleOnly || itemParticipates(row) ? [index] : []);
+      const position = positions.findIndex(index => rows[index].item_key === itemKey);
+      const index = positions[position];
+      const next = positions[position + direction];
+      if (index === undefined || next === undefined) return;
       const items = [...rows];
       [items[index], items[next]] = [items[next], items[index]];
       put(id, { ...session, items, request: null, error: '' });

@@ -177,27 +177,6 @@ def test_material_criteria_change_requires_confirmation_before_successor_and_sta
     assert reports.list_history(db_session, http, workspace.id) == [old_report]
 
 
-def test_legacy_successor_confirmation_requires_a_formal_draft(db_session):
-    _, workspaces, _, _, _, _, referentials = _cases()
-    workspace = _workspace(db_session, "ws-no-material-change")
-    context = ExecutionContext.http(workspace.id)
-    referentials.confirm_revision(
-        db_session, workspace.id, "rev-1", actor=context.audit_actor()
-    )
-
-    with pytest.raises(ValueError, match="formal_draft_required"):
-        workspaces.confirm_referential_successor(
-            db_session,
-            context,
-            workspace.id,
-        )
-
-    assert db_session.get(Workspace, workspace.id).active_referential_revision == "rev-1"
-    assert [
-        item.revision_id for item in referentials.list_revisions(db_session, workspace.id)
-    ] == ["rev-1"]
-
-
 def test_workspace_creation_releases_transaction_before_procurement_discovery(db_session):
     decisions = CandidateDecisionService()
     service = WorkspaceCoreService(decision_service=decisions)

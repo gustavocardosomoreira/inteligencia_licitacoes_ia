@@ -68,7 +68,7 @@ export default function App() {
     return () => window.removeEventListener('beforeunload', warnBeforeLeaving);
   }, [hasUnconfirmedReferentialEdit]);
   const isWorkspace = activeTab === 'workspace';
-  const workspaceTitle = currentWorkspace?.nome || currentWorkspace?.descricao_necessidade || 'Workspace';
+  const workspaceTitle = currentWorkspace?.display_title || currentWorkspace?.nome || currentWorkspace?.descricao_necessidade || 'Workspace';
   const [referentialWorkspaceId, setReferentialWorkspaceId] = useState(null);
   const [referentialTarget, setReferentialTarget] = useState(null);
   const referentialOpen = isWorkspace && !isLoadingWorkspace && referentialWorkspaceId !== null && referentialWorkspaceId === currentWorkspace?.id;

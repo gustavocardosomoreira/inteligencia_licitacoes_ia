@@ -22,3 +22,7 @@ Hit-rate metrics exclude technical failures such as PNCP timeouts, corrupt docum
 - Blocking checkpoints remain tied to the live research state and expire or resolve with that decision; they are not permanent knowledge cards.
 - Learning curation and research control can evolve independently.
 - Fixed batch size, model prompt, proposal ranking, and presentation style remain replaceable policy rather than domain state.
+
+## Amendment — 2026-12-25
+
+Issue #203 supersedes the inclusion of formal Research Referential confirmation in the Research Decision Request category. Formal changes are confirmed explicitly in the shared editor, including proposals prepared by Maestro. The original HITL protocol continues to apply to the other material research decisions described above.

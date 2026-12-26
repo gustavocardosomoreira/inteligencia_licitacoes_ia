@@ -98,6 +98,7 @@ def test_confirm_formal_draft_activates_successor_and_preserves_prior_revision(c
     assert after[1]["criterios"] == proposal
     assert _get(client, "/entry-reference") == {
         **reference, "referential_revision": "rev-2", "objeto": PROPOSED,
+        "descricao_necessidade": PROPOSED,
     }
     updated = _get(client, "/candidate/101/decisions")
     assert updated["state"]["current_referential_revision"] == "rev-2"

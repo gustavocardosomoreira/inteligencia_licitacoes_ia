@@ -343,8 +343,10 @@ describe('Maestro native AG-UI bridge', () => {
     const commands = [];
     const originalItem = { item_key: 'stable-native', numero: '1', descricao: 'Água', unidade: 'GL', quantidade: 2,
       incluir_na_pesquisa: true, source_refs: ['source-a'], base_oficial: null, confirmacao_excepcional: false };
-    const editedItem = { item_key: 'stable-native', numero: '1', descricao: 'Água', unidade: 'GL', quantidade: 4, incluir_na_pesquisa: true };
-    const reference = { itens: [originalItem], source_hashes: { 'source-a': 'hash-a', 'source-b': 'hash-b' }, selected_source_ids: ['source-a'] };
+    const editedItem = { item_key: 'stable-native', numero: '1', descricao: 'Água', unidade: 'GL', quantidade: 4 };
+    const hiddenItem = { item_key: 'hidden-native', numero: '2', descricao: 'Item oculto', unidade: 'UN',
+      quantidade: 1, pesquisar: false, source_refs: ['source-b'] };
+    const reference = { itens: [originalItem, hiddenItem], source_hashes: { 'source-a': 'hash-a', 'source-b': 'hash-b' }, selected_source_ids: ['source-a'] };
     useReferentialEditStore.getState().cancel('ws');
     useWorkspaceStore.setState({ activeTab: 'workspace', isLoadingWorkspace: false,
       currentWorkspace: { id: 'ws', active_referential_revision: 'rev-1' } });
@@ -392,7 +394,7 @@ describe('Maestro native AG-UI bridge', () => {
     }
     expect(http.runs).toHaveLength(1);
     expect(commands).toHaveLength(0);
-    fireEvent.click(screen.getByRole('button', { name: 'Confirmar revisão' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirmar' }));
     await waitFor(() => expect(http.runs).toHaveLength(2));
     const messages = http.runs[1].body.messages;
     expect(http.runs[1].conversation).toBe('a');
@@ -402,7 +404,7 @@ describe('Maestro native AG-UI bridge', () => {
       resultado_revisao: 'confirmada', revisao_confirmada: { revision_id: 'rev-2', changed: true } } });
     expect(commands).toHaveLength(1);
     if (structured) expect(commands[0].criterios.entry_reference).toEqual({ ...reference,
-      itens: [{ ...originalItem, quantidade: 4 }], selected_source_ids: ['source-b'] });
+      itens: [{ ...originalItem, quantidade: 4 }, hiddenItem], selected_source_ids: ['source-b'] });
     await act(async () => http.runs[1].finish());
   });
   it('materializes native AG-UI subagents as nested assistant-ui messages', async () => {

@@ -3813,7 +3813,7 @@
                 },
                 "itens": {
                   "type": "array",
-                  "description": "Lista final completa na ordem desejada. Omitir preserva os itens; [] remove todos. Campos protegidos são recuperados da base, nunca informados aqui.",
+                  "description": "Lista final dos itens ativos na ordem desejada. Omitir preserva todos os itens; [] propõe remover somente os ativos. Os itens desativados e os campos protegidos são recuperados da base.",
                   "items": {
                     "type": "object",
                     "properties": {
@@ -3859,9 +3859,6 @@
                             "type": "null"
                           }
                         ]
-                      },
-                      "incluir_na_pesquisa": {
-                        "type": "boolean"
                       }
                     },
                     "required": [
@@ -3869,8 +3866,7 @@
                       "numero",
                       "descricao",
                       "unidade",
-                      "quantidade",
-                      "incluir_na_pesquisa"
+                      "quantidade"
                     ],
                     "additionalProperties": false
                   }
@@ -5400,7 +5396,7 @@
     "criterios_analise_salvar": "Salva os critérios duráveis autorizados para a versão esperada e retorna o texto e a versão gravados.",
     "contratacoes_listar": "Lista, filtra, conta e pagina o acervo incorporado. A visão atas retorna atas e a referência de sua contratação-pai.",
     "contratacao_detalhes": "Consulta dados, itens, documentos, análises históricas e disponibilidade de uma contratação autorizada.",
-    "itens_referencia_listar": "Consulta itens confirmados da necessidade, inclusive os fora da pesquisa. Disponível em ambos os modos.",
+    "itens_referencia_listar": "Consulta os itens ativos na revisão confirmada da necessidade. Disponível em ambos os modos.",
     "documentos_listar": "Localiza documentos da necessidade ou de uma contratação e continua índices limitados. Use documento_ler diretamente quando já conhecer a referência.",
     "documento_ler": "Lê trechos verificáveis de uma versão documental. Pode baixar e extrair o documento em cache. Preserve cobertura e referências de trechos.",
     "pncp_expandir": "Recupera registros PNCP e normalmente os incorpora com deduplicação. Retorna recibo para posterior exame de itens e documentos. Os filtros refletem capacidades reais do provedor.",

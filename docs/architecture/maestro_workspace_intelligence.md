@@ -37,7 +37,7 @@ A supported finding that may be reusable becomes a **Learning Proposal**. Propos
 
 Accepting a proposal creates an **Experiential Memory** entry and preserves a reference to the original finding. Promotion never moves, mutates, or deletes research history. Memory content may remain free text, but each entry retains minimal lifecycle, capability scope, provenance, confirmation, and supersession metadata. Memory is scoped to the current Workspace for now; organization-wide and cross-workspace learning remain deferred.
 
-A **Research Decision Request** is different. It represents a material choice required to continue a live research path responsibly, such as expanding the pool, changing search terms, stopping below a usable sample, changing the procurement approach, or confirming a material Referential change. It uses a blocking HITL checkpoint, remains durable while pending, and is resolved or expires with that operational state rather than becoming a permanent learning card.
+A **Research Decision Request** is different. It represents a material choice required to continue a live research path responsibly, such as expanding the pool, changing search terms, stopping below a usable sample, or resolving an ambiguous research approach. It uses a blocking HITL checkpoint, remains durable while pending, and is resolved or expires with that operational state rather than becoming a permanent learning card. A formal change to the Research Referential is not confirmed through a Research Decision Request: #203 uses the shared editor, opened manually or by the native AG-UI `interface_navegar` proposal. The proposal remains in frontend memory; the user reviews the differences and explicitly confirms in that editor. `ask_question` remains available for research decisions, but must not duplicate formal revision confirmation.
 
 Model prompts and a future **Learning Curation Policy** may use explicit user guidance and recorded accept/edit/reject feedback to influence what Maestro considers useful enough to propose and how proposals are ranked. They do not establish evidence, silently promote memory, or revive the retired pre-triage pipeline. The exact prompting strategy and checkpoint timing are replaceable policy; the capture, provenance, scope, and promotion lifecycle are application-owned invariants. See ADR-007 and ADR-015.
 
@@ -80,6 +80,10 @@ Even with a one-million-token model, raw eager hydration consumes most of the wi
 ## 3. Research referential lifecycle
 
 The **Research Referential** is workspace-owned. A conversation may propose changes, but deleting a conversation must not delete the referential or research results.
+
+The human editor reads the full revision. Maestro reads active targets in the revision selected for the consultation or bound to the turn. Existing items can be activated or deactivated by the user in the editor. Official-cost activation records exceptional authorization on confirmation, and deactivation clears it in the successor. A structured Price Research revision requires an active item. Benchmarking permits zero active items and can display the Workspace price analysis criteria for consultation.
+
+Maestro proposals carry the final sequence of active items. Omission preserves the entire collection, and an empty sequence proposes removal of the active items only. The editor preserves inactive items from the confirmed base. Prior evaluations can be consulted using the revision in which the item participated.
 
 Inputs may be:
 

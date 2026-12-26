@@ -18,19 +18,19 @@ export function ItemDiff({ row, field }) {
 export function DiffToggle({ count, shown, onToggle }) {
   if (!count) return null;
   const title = `${count} ${count === 1 ? 'alteração' : 'alterações'}`;
-  return <button type="button" className="referential-diff-toggle" aria-pressed={shown} aria-label={`${title} · ${shown ? 'Ocultar' : 'Mostrar'} alterações`} onClick={onToggle}>
-    {shown ? <><span className="referential-diff-minus" aria-hidden="true">−</span><span className="referential-diff-plus" aria-hidden="true">+ {title}</span></> : <span>{title}</span>}
-    <span className="referential-diff-toggle-action">· {shown ? 'Ocultar' : 'Mostrar'}</span>
+  return <button type="button" className="referential-diff-toggle" aria-pressed={shown} aria-label={`${shown ? 'Ocultar comparação' : 'Comparar revisão'} · ${title}`} onClick={onToggle}>
+    {shown ? 'Ocultar' : `Comparar · ${count}`}
   </button>;
 }
 
-export function ItemDescriptionDiff({ row }) {
+export function ItemDescriptionDiff({ row, proposed = false }) {
   const item = row.after || row.before;
   return <div className="workspace-reference-grid-description">
     <ItemDiff row={row} field="descricao" />
     {!row.before && <small>Item incluído</small>}
     {!row.after && <small>Item removido</small>}
     {item.base_oficial?.sistema && <small>Base oficial: {item.base_oficial.sistema} · {item.base_oficial.codigo}</small>}
-    {item.confirmacao_excepcional && <small>Inclusão excepcional confirmada</small>}
+    {item.confirmacao_excepcional && <small>{proposed && !row.before?.confirmacao_excepcional
+      ? 'Autorização excepcional proposta' : 'Inclusão excepcional confirmada'}</small>}
   </div>;
 }

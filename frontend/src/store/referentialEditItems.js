@@ -1,4 +1,6 @@
 export const baseItems = base => base?.criterios?.entry_reference?.itens;
+export const itemParticipates = row => Boolean(row.incluir_na_pesquisa === undefined
+  ? row.pesquisar ?? true : row.incluir_na_pesquisa);
 export const completeDescription = row => row.especificacao
   ? `${row.descricao || ''}\n\n${row.especificacao}` : row.descricao || '';
 
@@ -17,23 +19,30 @@ export function prepareMaestroItems(originalRows, proposed, newKey) {
   if (original.size !== originalRows.length) throw new Error('Identidades de itens duplicadas na revisão-base.');
   const used = new Set();
   const rows = proposed.map(item => {
-    const { numero, descricao, unidade, quantidade, incluir_na_pesquisa } = item;
-    const editable = { numero, descricao, unidade, quantidade, incluir_na_pesquisa };
-    if (item.item_key === null) return { ...editable, item_key: newKey(), source_refs: [], base_oficial: null, confirmacao_excepcional: false };
+    const { numero, descricao, unidade, quantidade } = item;
+    const editable = { numero, descricao, unidade, quantidade };
+    if (item.item_key === null) return { ...editable, item_key: newKey(), incluir_na_pesquisa: true, source_refs: [], base_oficial: null, confirmacao_excepcional: false };
     const prior = original.get(item.item_key);
     if (!prior || used.has(item.item_key)) throw new Error('Identidade de item inexistente ou duplicada na revisão-base.');
+    if (!itemParticipates(prior)) throw new Error('A proposta só pode alterar itens ativos da revisão-base.');
     used.add(item.item_key);
     const fields = {
       numero: String(prior.numero ?? ''), descricao: completeDescription(prior), unidade: prior.unidade ?? null,
-      quantidade: prior.quantidade ?? null, incluir_na_pesquisa: prior.incluir_na_pesquisa !== false,
+      quantidade: prior.quantidade ?? null,
     };
     // The complete editable projection may include rows the user never asked to change.
     // Retain those exact rows, including legacy split descriptions and provenance.
     if (Object.keys(fields).every(field => fields[field] === item[field])) return prior;
     return { ...editItem(prior, 'descricao', item.descricao), ...editable };
   });
-  const normalized = proposalItems(rows, originalRows);
-  if (normalized.some(row => row !== original.get(row.item_key) && row.base_oficial != null && row.incluir_na_pesquisa !== false && !row.confirmacao_excepcional)) {
+  let activeIndex = 0;
+  const completeRows = originalRows.flatMap(row => {
+    if (!itemParticipates(row)) return [row];
+    return activeIndex < rows.length ? [rows[activeIndex++]] : [];
+  });
+  completeRows.push(...rows.slice(activeIndex));
+  const normalized = proposalItems(completeRows, originalRows);
+  if (normalized.some(row => row !== original.get(row.item_key) && row.base_oficial != null && itemParticipates(row) && !row.confirmacao_excepcional)) {
     throw new Error('A inclusão de item com base oficial exige confirmação excepcional prévia.');
   }
   return normalized.every((row, index) => row === originalRows[index]) && normalized.length === originalRows.length ? undefined : normalized;
@@ -49,7 +58,7 @@ export function proposalItems(rows, originalRows) {
     const unidade = row.unidade?.trim() || null;
     const raw = String(row.quantidade ?? '').trim();
     const quantidade = raw === '' ? null : Number(raw.replace(',', '.'));
-    if (!/^[0-9]+(?:\.[0-9]+)*$/.test(numero) || !descricao || (row.incluir_na_pesquisa !== false && !unidade)
+    if (!/^[0-9]+(?:\.[0-9]+)*$/.test(numero) || !descricao || (itemParticipates(row) && !unidade)
       || (raw && (!/^[0-9]+(?:[.,][0-9]+)?$/.test(raw) || !Number.isFinite(quantidade) || quantidade <= 0))) {
       throw new Error(`Revise a numeração, descrição, unidade e quantidade do item ${numero || 'sem número'}.`);
     }
