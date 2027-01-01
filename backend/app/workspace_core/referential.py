@@ -149,6 +149,19 @@ class ReferentialRevisionService:
             raise ValueError(f"Alvo {key} não está incluído na pesquisa")
         return target
 
+    @staticmethod
+    def comparison_basis_error(target: dict) -> str | None:
+        # Legacy integrated scopes have their own established evidence contract.
+        # A structured item needs a confirmed unit before prices can be compared.
+        if target.get("kind") == "item" and not str(target.get("unit") or "").strip():
+            return "Confirme a unidade do item no referencial antes de comparar preços."
+        return None
+
+    @classmethod
+    def require_comparison_basis(cls, target: dict) -> None:
+        if error := cls.comparison_basis_error(target):
+            raise ValueError(error)
+
     def comparability_scale(self, db: Session, workspace_id: str, revision: str) -> dict:
         """Resolve the qualitative scale from the immutable confirmed criteria."""
         snapshot = self.get_revision(db, workspace_id, revision)

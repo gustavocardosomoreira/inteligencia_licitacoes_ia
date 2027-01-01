@@ -1,7 +1,10 @@
 /* Stitch visual tokens scoped to the confirmed referential, in dialog and reader. */
 .workspace-research { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; min-width: 0; color: #0f172a; font-family: var(--font-sans); font-size: 12.5px; line-height: 1.5; }
 .workspace-research p { margin: 0; overflow-wrap: anywhere; }
-.workspace-research-object { color: #334155; }
+.workspace-research-object { color: #334155; font-size: 15.3333px; }
+@media (max-width: 767px) {
+  .workspace-research-object { font-size: 12.3333px; }
+}
 .workspace-research h3 { margin: 0; font-size: 12.5px; font-weight: 700; line-height: 1.5; }
 .workspace-research h3.workspace-reference-label { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; color: #64748b; }
 .workspace-research-note { color: #64748b; font-size: 11.5px; }

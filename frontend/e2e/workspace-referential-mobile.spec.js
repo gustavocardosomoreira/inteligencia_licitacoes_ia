@@ -71,6 +71,14 @@ test('mobile referential visual evidence', async ({ page }, testInfo) => {
   await expect(toolbar.getByRole('button', { name: 'Confirmar' })).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath('04-diff-mobile.png'), animations: 'disabled' });
   expect(writes).toHaveLength(0);
+  await toolbar.getByRole('button', { name: 'Voltar à edição' }).click();
+  await toolbar.getByRole('button', { name: 'Cancelar' }).click();
+  await header.getByRole('button', { name: 'Consultar revisões' }).click();
+  const historyMenu = page.getByRole('dialog', { name: 'Histórico de revisões' });
+  await historyMenu.getByRole('button', { name: 'Revisão 1' }).click();
+  await expect(header.getByRole('heading', { name: previous })).toBeVisible();
+  await expect(dialog.getByRole('heading', { name: 'Arquivos', exact: true })).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath('05-historico-mobile.png'), animations: 'disabled' });
 });
 
 for (const [width, mode] of [[320, 'pesquisa_precos'], [1440, 'benchmarking']]) {

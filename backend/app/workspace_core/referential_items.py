@@ -34,8 +34,6 @@ def _validate_row(row: dict, *, legacy_participation: bool = False) -> None:
     if (item.descricao != row.get("descricao") or item.unidade != row.get("unidade")
         or item.numero != str(row.get("numero"))):
         raise ValueError("Revise a descrição, unidade e numeração do item")
-    if item.incluir_na_pesquisa and not item.unidade:
-        raise ValueError("Item incluído na pesquisa exige unidade")
     if item.confirmacao_excepcional and item.base_oficial is None:
         raise ValueError("Confirmação excepcional exige base oficial")
     if item.base_oficial is not None and item.incluir_na_pesquisa and not item.confirmacao_excepcional:

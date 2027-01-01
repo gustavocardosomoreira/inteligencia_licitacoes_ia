@@ -83,12 +83,15 @@
 
 .workspace-referential-heading { flex: 1; min-width: 0; }
 .workspace-referential-heading-slot { min-width: 0; }
-.workspace-reference-heading-text { margin: 0; font: inherit; line-height: 1.4; overflow-wrap: anywhere; }
+.workspace-reference-heading-text { margin: 0; font: inherit; font-size: 15.3333px; line-height: 1.4; overflow-wrap: anywhere; }
 .workspace-reference-title-edit { display: block; width: 100%; min-height: 0; background: transparent; border: 0; border-radius: 4px; padding: 0; font: inherit; color: inherit; text-align: left; cursor: text; overflow-wrap: anywhere; }
 .workspace-reference-title-edit:hover { color: #003366; }
 .workspace-reference-title-edit:focus-visible { outline: 2px solid #0284c7; outline-offset: 3px; }
-.workspace-reference-heading-input { box-sizing: border-box; display: block; width: 100%; border: 1px solid #cbd5e1; border-radius: 5px; padding: 4px 6px; font: inherit; line-height: 1.4; background: #fff; color: #0f172a; resize: none; overflow-wrap: anywhere; }
+.workspace-reference-heading-input { box-sizing: border-box; display: block; width: 100%; border: 1px solid #cbd5e1; border-radius: 5px; padding: 4px 6px; font: inherit; font-size: 15.3333px; line-height: 1.4; background: #fff; color: #0f172a; resize: none; overflow-wrap: anywhere; }
 .workspace-reference-heading-input:focus, .workspace-reference-grid-edit input:focus, .workspace-reference-grid-edit textarea:focus { outline: none; border-color: #0284c7; box-shadow: 0 0 0 2px rgba(2,132,199,.15); }
+@media (max-width: 767px) {
+  .workspace-reference-heading-text, .workspace-reference-heading-input { font-size: 12.3333px; }
+}
 .workspace-referential-header-actions { display: flex; align-items: center; align-self: flex-start; flex-shrink: 0; gap: 2px; }
 .workspace-reference-icon.MuiIconButton-root { border-radius: 6px; color: #64748b; padding: 6px; }
 .workspace-reference-icon.MuiIconButton-root:hover { background: #f1f5f9; color: #0f172a; }

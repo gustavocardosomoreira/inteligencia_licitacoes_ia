@@ -338,3 +338,12 @@ suas evidências continuam úteis sem declarar o problema novo já resolvido.
 A próxima fase é decompor/implementar esta spec na conversa de execução, começando
 pelo proxy e evoluindo preparação/revisão e acesso referencial. Esta conversa paralela
 não despacha subagentes, não mexe no app e não altera a configuração de modelos.
+
+# Emenda #205
+
+Preservar a redação do objeto formal aplicável em TR, Edital, Projeto Básico e
+texto livre, corrigindo apenas artefatos inequívocos. Sintetizar somente na
+ausência de definição expressa na parte lida. Registrar divergências materiais
+e cobertura parcial para revisão humana, inclusive com tabela importada.
+As regras de itens e confirmação compartilhados entre capacidades estão na
+[emenda da #183](home_item_table_preparation_183_spec.md).

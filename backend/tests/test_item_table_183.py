@@ -166,8 +166,9 @@ class MetadataAgent(_RecordingAgyAgent):
         tools = {tool.__name__: tool for tool in self.config.tools}
         assert "solicitar_tabela_itens" not in tools
         schema = _proposal_tool_input_schema(imported_items=True)
-        assert not {"itens", "lacunas"} & schema["properties"]["proposta"]["properties"].keys()
-        assert "não publique lacunas" in self.config.system_instructions
+        assert "itens" not in schema["properties"]["proposta"]["properties"]
+        assert "lacunas" in schema["properties"]["proposta"]["properties"]
+        assert "lacunas documentais" in self.config.system_instructions
         proposal = _price_proposal()
         proposal.pop("itens")
         proposal.pop("lacunas")
@@ -227,6 +228,55 @@ def test_complex_input_returns_normal_table_required_state_without_proposal(clie
     assert snapshot["texto"] == created["texto"]
 
 
+def test_table_request_during_reinterpretation_preserves_human_context_and_imports_new_rows(client):
+    created = _create(client)
+    url = f"/api/entry-preparations/{created['preparation_id']}"
+    headers = {"X-Preparation-Token": created["token"]}
+    agent = AgyEntryPreparationAgent(bridge_factory=_RecordingBridge, agent_factory=_RecordingAgyAgent)
+    app.dependency_overrides[get_entry_preparation_agent] = lambda: agent
+    try:
+        initial = _sse_events(client.post(url + "/turns", headers=headers,
+                                          json={"expected_version": created["version"]}))
+        reviewed = next(data["proposal"] for name, data in initial if name == "proposal")
+        version = reviewed.pop("version")
+        reviewed["objeto"] = "Objeto corrigido pelo usuário."
+        reviewed["itens"][0]["quantidade"] = 99
+        reviewed["intencao_inicial"] = "Comparar requisitos de fornecimento."
+        agent = AgyEntryPreparationAgent(bridge_factory=_RecordingBridge, agent_factory=ComplexAgent)
+        events = _sse_events(client.post(url + "/turns", headers=headers, json={
+            "expected_version": version, "proposal": reviewed, "mensagem": "Considere a relação extensa.",
+        }))
+        assert [name for name, _ in events] == ["status", "table_required", "terminal"]
+        pending = client.get(url, headers=headers).json()
+        assert pending["table_required"] and not pending["proposal_confirmable"]
+        assert pending["proposal"]["objeto"] == "Objeto corrigido pelo usuário."
+        assert pending["proposal"]["itens"][0]["quantidade"] == 99
+        assert pending["proposal"]["intencao_inicial"] == "Comparar requisitos de fornecimento."
+        # A retained stale proposal cannot be promoted through a manual save or terms-only turn.
+        manual = client.put(url + "/proposal", headers=headers, json={
+            "expected_version": pending["version"], "proposal": reviewed, "termos_busca_revisados": True,
+        })
+        assert manual.status_code == 422 and manual.json()["detail"]["code"] == "table_required"
+        terms = client.post(url + "/turns", headers=headers, json={
+            "expected_version": pending["version"], "proposal": reviewed, "search_terms_only": True,
+        })
+        assert terms.status_code == 422 and terms.json()["detail"]["code"] == "table_required"
+        upload = client.post(url + "/files", headers=headers, data={"role": "items"}, files={
+            "files": ("itens.csv", (HEADER + "\n1;Cadeira;UN;8").encode(), "text/csv"),
+        })
+        assert upload.status_code == 201, upload.text
+        result = upload.json()["proposal"]
+        assert result["objeto"] == "Objeto corrigido pelo usuário."
+        assert result["intencao_inicial"] == "Comparar requisitos de fornecimento."
+        assert [(row["descricao"], row["quantidade"]) for row in result["itens"]] == [("Cadeira", 8)]
+        assert result["itens"][0]["source_refs"] == [upload.json()["sources"][0]["source_id"]]
+        after = client.get(url, headers=headers).json()
+        assert not after["table_required"] and not after["proposal_confirmable"]
+        assert after["terms_need_review"]
+    finally:
+        app.dependency_overrides.pop(get_entry_preparation_agent, None)
+
+
 @pytest.mark.parametrize("count,accepted", [(15, True), (16, False)])
 def test_proposal_limit_without_table(tmp_path, count, accepted):
     store = EntryPreparationStore(root_dir=tmp_path / "store")
@@ -261,7 +311,7 @@ def test_human_proposal_can_exceed_extraction_limit_on_reinterpretation(tmp_path
     if save_first:
         cases.edit_proposal(context, preparation.preparation_id, token,
                             expected_version=preparation.version, proposal=edited,
-                            search_terms_reviewed=False)
+                            search_terms_reviewed=True)
     claim = cases.claim_turn(context, preparation.preparation_id, token,
                              expected_version=preparation.version, message="Rever termos",
                              proposal=None if save_first else edited)
@@ -286,7 +336,7 @@ def test_schema_has_single_description_and_retains_runtime_row_identity():
     assert "lacunas" in _proposal_tool_input_schema()["properties"]["proposta"]["properties"]
 
 
-def test_table_discards_model_gaps_but_preserves_source_reading_warnings(tmp_path):
+def test_table_preserves_documentary_gaps_and_source_reading_warnings(tmp_path):
     store = EntryPreparationStore(root_dir=tmp_path / "store")
     cases = EntryPreparationCases(store, PermitAllAuthorizationPolicy())
     context = ExecutionContext.system(None, subject="test")
@@ -298,9 +348,11 @@ def test_table_discards_model_gaps_but_preserves_source_reading_warnings(tmp_pat
     claim = cases.claim_turn(context, preparation.preparation_id, token,
                              expected_version=preparation.version, message="")
     payload = _price_proposal()
-    payload["lacunas"] = ["Não há marca ou modelo padronizado."]
+    payload["lacunas"] = ["O objeto diverge entre as fontes."]
     result = cases.validate_turn_proposal(claim, payload)
-    assert result["lacunas"] == ["Fonte TR.pdf: Leitura parcial do documento."]
+    assert result["lacunas"] == [
+        "O objeto diverge entre as fontes.", "Fonte TR.pdf: Leitura parcial do documento."
+    ]
     store.close()
 
 
@@ -391,7 +443,10 @@ def test_human_corrections_survive_resume_and_update_import_alerts(tmp_path, inp
         cases.add_files(context, preparation.preparation_id, token,
                         files=[("complemento.pdf", BytesIO(_pdf_bytes("Complemento do objeto")))])
     if input_change is not None:
-        assert preparation.proposal is None
+        if input_change == "document":
+            assert preparation.proposal["itens"][0]["descricao"] == "Mesa corrigida pelo usuário"
+        else:
+            assert preparation.proposal is None
         assert not preparation.public_snapshot()["proposal_confirmable"]
     assert preparation.table_items[0]["descricao"] == "Mesa corrigida pelo usuário"
     assert table.extraction["items"][0]["descricao"] == "Mesa"
@@ -399,7 +454,7 @@ def test_human_corrections_survive_resume_and_update_import_alerts(tmp_path, inp
                              expected_version=preparation.version, message="Rever objeto")
     malicious = _price_proposal()
     malicious["itens"][0]["descricao"] = "Texto reescrito pelo modelo"
-    malicious["lacunas"] = ["base_oficial não informada para o item (null)"]
+    malicious["lacunas"] = ["O objeto precisa de revisão documental."]
     result = cases.validate_turn_proposal(claim, malicious)
     assert result["itens"][0]["descricao"] == "Mesa corrigida pelo usuário"
     assert result["itens"][0]["quantidade"] == 3
@@ -407,7 +462,7 @@ def test_human_corrections_survive_resume_and_update_import_alerts(tmp_path, inp
     assert result["itens"][0]["source_refs"] == [table.source_id]
     assert result["itens"][0]["incluir_na_pesquisa"] is False
     assert result["itens"][1]["incluir_na_pesquisa"] is False
-    assert result["lacunas"] == [
+    assert result["lacunas"] == ["O objeto precisa de revisão documental."] + [
         f"Fonte {source.name}: {source.warning}"
         for source in preparation.sources if source.warning
     ]
@@ -490,3 +545,176 @@ def test_confirmed_items_survive_cleanup_without_exposing_import_as_referential_
         assert excluded["base_oficial"] is None
     assert len(list((storage / result.workspace_id).glob("*.csv"))) == 1
     engine.dispose()
+
+def test_table_upload_exposes_authoritative_rows_without_publishing_a_partial_proposal(client):
+    created = _create(client, text="Complemento da necessidade")
+    url = f"/api/entry-preparations/{created['preparation_id']}"
+    headers = {"X-Preparation-Token": created["token"]}
+    upload = client.post(url + "/files", headers=headers, data={"role": "items"}, files={
+        "files": ("itens.csv", (HEADER + "\n1;Mesa;UN;8").encode(), "text/csv"),
+    })
+    assert upload.status_code == 201, upload.text
+    body = upload.json()
+    assert body["proposal"] is None
+    assert [(row["descricao"], row["quantidade"]) for row in body["table_items"]] == [("Mesa", 8)]
+    assert body["table_items"][0]["source_refs"] == [body["sources"][0]["source_id"]]
+    snapshot = client.get(url, headers=headers).json()
+    assert snapshot["proposal"] is None and not snapshot["proposal_confirmable"]
+
+
+def test_upload_response_belongs_to_its_own_import_even_if_replaced_before_serialization(client, monkeypatch):
+    created = _create(client)
+    url = f"/api/entry-preparations/{created['preparation_id']}"
+    headers = {"X-Preparation-Token": created["token"]}
+    add_files = EntryPreparationCases.add_files
+
+    def interleaved(cases, context, preparation_id, token, **kwargs):
+        first = add_files(cases, context, preparation_id, token, **kwargs)
+        add_files(cases, context, preparation_id, token, role="items", files=[
+            ("second.csv", BytesIO((HEADER + "\n1;Cadeira;UN;8").encode())),
+        ])
+        return first
+
+    monkeypatch.setattr(EntryPreparationCases, "add_files", interleaved)
+    response = client.post(url + "/files", headers=headers, data={"role": "items"}, files={
+        "files": ("first.csv", (HEADER + "\n1;Mesa;UN;2").encode(), "text/csv"),
+    })
+    assert response.status_code == 201, response.text
+    first = response.json()
+    assert first["version"] == created["version"] + 1
+    assert first["proposal"] is None
+    assert [(row["descricao"], row["quantidade"]) for row in first["table_items"]] == [("Mesa", 2)]
+    assert first["table_items"][0]["source_refs"] == [first["sources"][0]["source_id"]]
+    current = client.get(url, headers=headers).json()
+    assert current["version"] == first["version"] + 1
+    assert current["sources"][0]["name"] == "second.csv"
+
+
+@pytest.mark.parametrize("remove_before_text", [True, False, None])
+def test_reviewed_table_after_text_change_preserves_current_sources_and_authorization(client, remove_before_text):
+    created = _create(client)
+    url = f"/api/entry-preparations/{created['preparation_id']}"
+    headers = {"X-Preparation-Token": created["token"]}
+    document = client.post(url + "/files", headers=headers, files={
+        "files": ("base.pdf", _pdf_bytes("SINAPI 123456"), "application/pdf"),
+    }).json()["sources"][0]["source_id"]
+    uploaded = client.post(url + "/files", headers=headers, data={"role": "items"}, files={
+        "files": ("items.csv", (HEADER + "\n1;Mesa;UN;2").encode(), "text/csv"),
+    }).json()
+    table_id = uploaded["sources"][0]["source_id"]
+    agent = AgyEntryPreparationAgent(bridge_factory=_RecordingBridge, agent_factory=_RecordingAgyAgent)
+    app.dependency_overrides[get_entry_preparation_agent] = lambda: agent
+    try:
+        events = _sse_events(client.post(url + "/turns", headers=headers, json={
+            "expected_version": uploaded["version"],
+        }))
+        reviewed = next(data["proposal"] for name, data in events if name == "proposal")
+        version = reviewed.pop("version")
+        reviewed["fontes"].append(document)
+        reviewed["itens"][0].update(source_refs=[table_id, document],
+            base_oficial={"sistema": "SINAPI", "codigo": "123456", "source_ref": document},
+            incluir_na_pesquisa=True, confirmacao_excepcional=True)
+        edited = client.put(url + "/proposal", headers=headers, json={
+            "expected_version": version, "proposal": reviewed, "termos_busca_revisados": True,
+        })
+        assert edited.status_code == 200, edited.text
+        if remove_before_text:
+            removed = client.delete(url + "/files/" + document, headers=headers)
+            assert removed.status_code == 200, removed.text
+        current = client.get(url, headers=headers).json()
+        changed = client.patch(url, headers=headers, json={
+            "expected_version": current["version"], "texto": "Objeto esclarecido",
+        })
+        assert changed.status_code == 200, changed.text
+        if remove_before_text is False:
+            removed = client.delete(url + "/files/" + document, headers=headers)
+            assert removed.status_code == 200, removed.text
+        current = client.get(url, headers=headers).json()
+        # One other active row is unnecessary in Benchmarking; switch explicitly
+        # so the removed official basis can stay excluded without a Price confirmation.
+        changed = client.patch(url, headers=headers, json={
+            "expected_version": current["version"], "modo_operacao": "benchmarking",
+        })
+        assert changed.status_code == 200, changed.text
+        from tests.test_entry_preparations_174 import _SequencedPublishingAgent, _benchmark_proposal
+        resumed = _SequencedPublishingAgent(_benchmark_proposal(), _benchmark_proposal())
+        app.dependency_overrides[get_entry_preparation_agent] = lambda: resumed
+        events = _sse_events(client.post(url + "/turns", headers=headers, json={
+            "expected_version": changed.json()["version"],
+        }))
+        result = next(data["proposal"] for name, data in events if name == "proposal")
+        row = result["itens"][0]
+        if remove_before_text is None:
+            assert row["source_refs"] == [table_id, document]
+            assert row["base_oficial"]["source_ref"] == document
+            assert row["incluir_na_pesquisa"] and row["confirmacao_excepcional"]
+        else:
+            assert row["source_refs"] == [table_id]
+            assert row["base_oficial"] is None
+            assert not row["incluir_na_pesquisa"] and not row["confirmacao_excepcional"]
+        assert row["descricao"] == "Mesa" and row["quantidade"] == 2
+    finally:
+        app.dependency_overrides.pop(get_entry_preparation_agent, None)
+
+
+def test_failed_real_agent_retry_keeps_mandatory_table_and_stale_draft(client, monkeypatch):
+    class FailingAgent(_RecordingAgyAgent):
+        async def chat(self, _prompt):
+            raise RuntimeError("test provider failure")
+
+    created = _create(client)
+    url = f"/api/entry-preparations/{created['preparation_id']}"
+    headers = {"X-Preparation-Token": created["token"]}
+    agent = AgyEntryPreparationAgent(bridge_factory=_RecordingBridge, agent_factory=_RecordingAgyAgent)
+    app.dependency_overrides[get_entry_preparation_agent] = lambda: agent
+    try:
+        initial = _sse_events(client.post(url + "/turns", headers=headers, json={
+            "expected_version": created["version"],
+        }))
+        reviewed = next(data["proposal"] for name, data in initial if name == "proposal")
+        version = reviewed.pop("version")
+        agent = AgyEntryPreparationAgent(bridge_factory=_RecordingBridge, agent_factory=ComplexAgent)
+        requested = _sse_events(client.post(url + "/turns", headers=headers, json={
+            "expected_version": version, "proposal": reviewed, "mensagem": "Relação extensa",
+        }))
+        assert [name for name, _ in requested] == ["status", "table_required", "terminal"]
+        pending = client.get(url, headers=headers).json()
+        agent = AgyEntryPreparationAgent(bridge_factory=_RecordingBridge, agent_factory=FailingAgent)
+        failed = _sse_events(client.post(url + "/turns", headers=headers, json={
+            "expected_version": pending["version"],
+        }))
+        assert failed[-1][1]["status"] == "failed"
+        current = client.get(url, headers=headers).json()
+        assert current["table_required"] and not current["proposal_confirmable"]
+        assert current["proposal"] == pending["proposal"]
+        for method, suffix, payload in [
+            (client.put, "/proposal", {"proposal": reviewed, "termos_busca_revisados": True}),
+            (client.post, "/turns", {"search_terms_only": True, "proposal": reviewed}),
+        ]:
+            response = method(url + suffix, headers=headers, json={
+                "expected_version": current["version"], **payload,
+            })
+            assert response.status_code == 422 and response.json()["detail"]["code"] == "table_required"
+        from app.api.entry_preparation_endpoints import get_entry_confirmation_service, get_initial_discovery_waker
+        from app.db.session import get_db
+
+        class NoConfirmation:
+            def replay(self, *args, **kwargs):
+                return None
+
+            def confirm(self, *args, **kwargs):
+                pytest.fail("A pending mandatory table must block confirmation")
+
+        monkeypatch.setitem(app.dependency_overrides, get_db, lambda: None)
+        monkeypatch.setitem(app.dependency_overrides, get_entry_confirmation_service, NoConfirmation)
+        monkeypatch.setitem(app.dependency_overrides, get_initial_discovery_waker, lambda: None)
+        rejected = client.post(url + "/confirm", headers={**headers, "Idempotency-Key": "pending-table-205-0001"},
+                               json={"expected_version": current["version"]})
+        assert rejected.status_code == 422 and rejected.json()["detail"]["code"] == "table_required"
+        uploaded = client.post(url + "/files", headers=headers, data={"role": "items"}, files={
+            "files": ("items.csv", (HEADER + "\n1;Mesa;UN;2").encode(), "text/csv"),
+        })
+        assert uploaded.status_code == 201, uploaded.text
+        assert not client.get(url, headers=headers).json()["table_required"]
+    finally:
+        app.dependency_overrides.pop(get_entry_preparation_agent, None)

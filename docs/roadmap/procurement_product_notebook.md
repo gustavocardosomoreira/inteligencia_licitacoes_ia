@@ -242,15 +242,33 @@ Evidência e limites: [atualização do SDK](../research/2026-11-11-agy-sdk-upgr
   termos. Dúvidas pertinentes aparecem antes dos itens/termos. Workspaces recentes
   permanecem abaixo. Atualização por IA modifica somente termos; quantidade/unidade
   isoladas não exigem revisão dos termos.
-- **PENDENTE / adiado explicitamente pelo usuário** — tabela de itens opcional
-  também em Benchmarking. Não alterar seu contrato backend nesta entrega.
+- **DECIDIDO / #205 (2026-12-26)** — o adiamento da tabela opcional em
+  Benchmarking foi superado neste escopo. O referencial compartilha os itens
+  entre capacidades e permite iniciar Benchmarking sem itens ou intenção.
 - **PRÁTICA / inspeção da baseline anterior a esta entrega** — a confirmação guarda o texto
   original como fonte textual consultável pelo Maestro. O aviso visual usa qualquer
   edição (`dirty`), mas a proteção atual de termos considera alteração do objeto
   com termos inalterados e sem revisão explícita. A reinterpretação atual publica
   uma proposta inteira; uma ação restrita a termos precisa preservar os demais
-  campos. O contrato vigente de Benchmarking rejeita itens; a tabela opcional
-  nesse modo é uma evolução de comportamento, ainda não implementada.
+  campos. Esta descrição registra a baseline anterior à #205, que passou a
+  aceitar itens opcionais em Benchmarking.
+
+### Fidelidade documental e referencial compartilhado — #205
+
+- **PRÁTICA fornecida pelo usuário** — TR, Edital e Projeto Básico geralmente
+  possuem uma definição formal do objeto. Sua redação aplicável prevalece sobre
+  sínteses da IA. Preserve também o objeto explícito em texto livre. Use síntese
+  apenas quando não houver definição expressa na parte lida.
+- **DECIDIDO** — divergências e cobertura parcial são avisos para revisão.
+  Tabelas importadas mantêm linhas e edições humanas, com avisos documentais
+  pertinentes ao objeto. Termos podem ser atualizados isoladamente e consideram
+  as descrições completas dos itens pertinentes.
+- **DECIDIDO** — ambos os modos compartilham itens, participação, proveniência e
+  autorização excepcional de bases oficiais. Benchmarking aceita unidade e
+  quantidade ausentes, zero itens ativos e intenção nula. Relações com mais de
+  15 itens oferecem importação facultativa nesse modo. Pesquisa de Preços mantém
+  sua exigência de tabela para relações extensas e de unidade nos itens ativos.
+  A alternância preserva o referencial confirmado ou em revisão.
 
 ## 2026-11-05 — fidelidade dos itens e consulta às fontes referenciais
 

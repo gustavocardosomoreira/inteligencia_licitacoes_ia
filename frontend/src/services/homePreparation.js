@@ -45,6 +45,7 @@ async function readTurn(response) {
   let terminal;
   let failure;
   let tableRequired = false;
+  let termsNeedReview;
 
   const consume = frame => {
     const normalized = frame.replace(/\r\n/g, '\n');
@@ -55,7 +56,11 @@ async function readTurn(response) {
     if (!data) return;
     let payload;
     try { payload = JSON.parse(data); } catch { return; }
-    if (event === 'proposal') { proposal = payload.proposal; version = payload.version; }
+    if (event === 'proposal') {
+      proposal = payload.proposal;
+      version = payload.version;
+      termsNeedReview = payload.terms_need_review;
+    }
     if (event === 'error') failure = payload.message;
     if (event === 'terminal') terminal = payload.status;
     if (event === 'table_required') { tableRequired = true; version = payload.version; }
@@ -80,14 +85,27 @@ async function readTurn(response) {
   if (terminal !== 'completed' || (!proposal && !tableRequired) || !Number.isInteger(version)) {
     throw new Error(failure || 'A interpretação foi interrompida. Sua entrada foi preservada. Tente novamente.');
   }
-  return { proposal, version, tableRequired };
+  return { proposal, version, tableRequired, termsNeedReview };
 }
 
 const clone = value => structuredClone(value);
+const withoutSource = (draft, sourceId, removeTableRows = false) => {
+  const next = clone(draft);
+  next.fontes = (next.fontes || []).filter(ref => ref !== sourceId);
+  next.itens = (next.itens || []).filter(item => !removeTableRows || !item.source_refs?.includes(sourceId)).map(item => {
+    item.source_refs = (item.source_refs || []).filter(ref => ref !== sourceId);
+    if (item.base_oficial?.source_ref === sourceId) {
+      Object.assign(item, { base_oficial: null, confirmacao_excepcional: false, incluir_na_pesquisa: false });
+    }
+    return item;
+  });
+  return next;
+};
 const normalize = value => String(value || '').trim().replace(/\s+/g, ' ').toLocaleLowerCase('pt-BR');
 const searchBasis = draft => JSON.stringify([normalize(draft?.objeto),
-  (draft?.itens || []).filter(item => item.incluir_na_pesquisa).map(item => normalize(item.descricao)),
+  (draft?.itens || []).filter(item => item.incluir_na_pesquisa).map(item => normalize(item.descricao)).sort(),
 ]);
+const searchTerms = draft => JSON.stringify([...new Set((draft?.termos_busca || []).map(normalize).filter(Boolean))].sort());
 
 // Preparation state stays in memory only. The API's possession token is never persisted.
 export function createHomePreparation() {
@@ -103,12 +121,29 @@ export function createHomePreparation() {
   let busy = false;
   let idempotencyKey = null;
   let fileSequence = 0;
-  let tableDraft = null;
+  let pendingDraft = null;
   let reviewedTermsBasis = null;
 
   const set = patch => {
     state = { ...state, ...patch };
     listeners.forEach(listener => listener());
+  };
+  // Invalidation hides the stale draft; it must not erase human edits.
+  const preserveDraft = () => {
+    if (state.draft) pendingDraft = clone(state.draft);
+  };
+  const publishedTermsNeedReview = (result, previous) => {
+    if (result.tableRequired) {
+      reviewedTermsBasis = null;
+      return Boolean(previous);
+    }
+    // The server owns the state after publication; the fallback supports old
+    // responses. Local comparisons remain useful only for unsent edits.
+    const needed = result.termsNeedReview ?? Boolean(result.proposal && previous
+      && searchBasis(result.proposal) !== reviewedTermsBasis
+      && searchTerms(result.proposal) === searchTerms(previous));
+    reviewedTermsBasis = needed ? null : searchBasis(result.proposal);
+    return needed;
   };
   const ensureSession = async () => {
     if (state.session) return state.session;
@@ -193,11 +228,14 @@ export function createHomePreparation() {
     });
     const snapshot = await response.json();
     idempotencyKey = null;
+    const needsReview = snapshot.terms_need_review ?? state.termsNeedReview;
+    reviewedTermsBasis = needsReview ? null : searchBasis(snapshot.proposal);
     set({
       session: { ...state.session, version: snapshot.version },
       draft: snapshot.proposal,
       dirty: false,
-      termsReviewed: state.termsReviewed,
+      termsReviewed: false,
+      termsNeedReview: needsReview,
       error: null,
       fieldErrors: [],
     });
@@ -206,15 +244,44 @@ export function createHomePreparation() {
 
   return {
     getSnapshot: () => state,
+    async setMode(mode) {
+      if (busy || mode === state.mode || !['pesquisa_precos', 'benchmarking'].includes(mode)) return;
+      if (!state.session || !state.draft || state.inputDirty || state.phase === 'entry') {
+        this.update({ mode, scope: 'ampla' });
+        return;
+      }
+      busy = true;
+      set({ phase: 'switching_mode' });
+      try {
+        const response = await request(`/${state.session.preparation_id}`, {
+          session: state.session, method: 'PATCH',
+          body: { expected_version: state.session.version, modo_operacao: mode },
+        });
+        const snapshot = await response.json();
+        idempotencyKey = null;
+        if (pendingDraft) pendingDraft = { ...pendingDraft, modo_operacao: mode };
+        set({ mode, session: { ...state.session, version: snapshot.version },
+          draft: { ...state.draft, modo_operacao: mode }, inputDirty: false, phase: 'review',
+          scope: 'ampla', error: null, fieldErrors: [] });
+      } catch (error) {
+        set({ phase: 'review', error: error.message, fieldErrors: error.fields || [] });
+        homeNotice('error', error.message);
+      } finally {
+        busy = false;
+      }
+    },
     subscribe: listener => { listeners.add(listener); return () => listeners.delete(listener); },
     update(patch) {
       if (busy) return;
-      if (Object.hasOwn(patch, 'mode') && patch.mode !== state.mode) tableDraft = null;
       const inputChanged = Object.hasOwn(patch, 'text') || Object.hasOwn(patch, 'mode');
+      if (inputChanged && state.session) preserveDraft();
+      if (Object.hasOwn(patch, 'mode') && patch.mode !== state.mode && pendingDraft) {
+        pendingDraft = { ...pendingDraft, modo_operacao: patch.mode };
+      }
       idempotencyKey = inputChanged ? null : idempotencyKey;
       set({
         ...patch,
-        ...(inputChanged && state.session ? { inputDirty: true, phase: 'entry' } : {}),
+        ...(inputChanged && state.session ? { inputDirty: true, phase: 'entry', draft: null, dirty: false, termsReviewed: false } : {}),
         error: null,
         fieldErrors: [],
       });
@@ -223,11 +290,11 @@ export function createHomePreparation() {
       if (busy || !state.draft) return;
       const next = typeof updater === 'function' ? updater(clone(state.draft)) : updater;
       const basisChanged = searchBasis(next) !== searchBasis(state.draft);
-      const termsChanged = JSON.stringify(next.termos_busca) !== JSON.stringify(state.draft.termos_busca);
+      const termsChanged = searchTerms(next) !== searchTerms(state.draft);
       const reviewed = termsChanged || (!basisChanged && termsReviewed);
       if (reviewed) reviewedTermsBasis = searchBasis(next);
-      if (state.mode === 'pesquisa_precos' && state.files.some(file => file.role === 'items')) {
-        tableDraft = clone(next);
+      if (state.files.some(file => file.role === 'items')) {
+        pendingDraft = clone(next);
       }
       idempotencyKey = null;
       set({ draft: next, dirty: true, termsReviewed: reviewed,
@@ -248,6 +315,7 @@ export function createHomePreparation() {
         error: null,
       }));
       if (!additions.length) return;
+      preserveDraft();
       idempotencyKey = null;
       set({
         files: [...state.files, ...additions],
@@ -289,7 +357,12 @@ export function createHomePreparation() {
         if (!source?.source_id || source.state !== 'ready') {
           throw new Error(source?.error || 'Não foi possível validar a tabela de itens. Tente novamente.');
         }
-        tableDraft = null;
+        const previousDraft = state.draft || pendingDraft;
+        const importedRows = payload.proposal?.itens ?? payload.table_items;
+        pendingDraft = previousDraft && Array.isArray(importedRows) ? {
+          ...clone(previousDraft), itens: clone(importedRows),
+          fontes: [...new Set([...(previousDraft.fontes || []).filter(ref => ref !== previous?.source_id), source.source_id])],
+        } : null;
         idempotencyKey = null;
         set({
           session: { ...session, version: payload.version },
@@ -316,7 +389,6 @@ export function createHomePreparation() {
       if (!file) return false;
       const sourceId = file.source_id || file.previous_source_id;
       if (!sourceId) {
-        if (file.role === 'items') tableDraft = null;
         set({ files: state.files.filter(item => item.client_id !== clientId), error: null, fieldErrors: [],
           ...(file.role === 'items' ? { tableError: null, tableFieldErrors: [] } : {}) });
         return true;
@@ -330,17 +402,21 @@ export function createHomePreparation() {
           method: 'DELETE',
         });
         const snapshot = await response.json();
-        if (file.role === 'items') tableDraft = null;
         const serverSources = new Map((snapshot.sources || []).map(source => [source.source_id, source]));
         const files = state.files
           .filter(item => item.client_id !== clientId)
           .filter(item => !item.source_id || serverSources.has(item.source_id))
           .map(item => item.source_id ? { ...item, ...serverSources.get(item.source_id) } : item);
-        const proposalInvalidated = state.draft && !snapshot.proposal;
+        const proposalInvalidated = file.role === 'items' || !snapshot.proposal || snapshot.proposal_confirmable === false
+          || state.inputDirty || state.phase === 'entry' || files.some(item => item.state === 'queued');
+        if (proposalInvalidated) {
+          const previous = state.draft || pendingDraft;
+          if (previous) pendingDraft = withoutSource(previous, sourceId, file.role === 'items');
+        }
         set({
           files,
           session: { ...state.session, version: snapshot.version },
-          draft: proposalInvalidated ? null : (snapshot.proposal || state.draft),
+          draft: proposalInvalidated ? null : (state.draft || snapshot.proposal),
           dirty: proposalInvalidated ? false : state.dirty,
           termsReviewed: proposalInvalidated ? false : state.termsReviewed,
           phase: proposalInvalidated ? 'entry' : state.phase,
@@ -365,6 +441,7 @@ export function createHomePreparation() {
       if (!file || file.state !== 'failed') return false;
       if (!file.source_id) {
         if (file.retryable === false) return false;
+        preserveDraft();
         set({
           files: state.files.map(item => item.client_id === clientId ? { ...item, state: 'queued', error: null } : item),
           ...(state.session ? { phase: 'entry', draft: null, dirty: false, termsReviewed: false } : {}),
@@ -384,6 +461,7 @@ export function createHomePreparation() {
         const payload = await response.json();
         const source = payload.source;
         const becameReady = source?.state === 'ready';
+        if (becameReady) preserveDraft();
         set({
           files: state.files.map(item => item.client_id === clientId ? { ...item, ...source } : item),
           session: { ...state.session, version: payload.version },
@@ -440,16 +518,17 @@ export function createHomePreparation() {
         if (!state.text.trim() && !usableFile) {
           throw new Error('Nenhum documento pôde ser usado na interpretação. Remova o arquivo com falha ou tente novamente.');
         }
-        const editedProposal = tableDraft ? clone(tableDraft) : undefined;
+        const previous = pendingDraft;
+        const editedProposal = previous ? clone(previous) : undefined;
         if (editedProposal) delete editedProposal.version;
         const result = await publishTurn(session, state.iterationMessage, editedProposal);
-        tableDraft = null;
+        pendingDraft = result.tableRequired ? previous : null;
         const nextSession = { ...session, version: result.version };
-        reviewedTermsBasis = searchBasis(result.proposal);
+        const needsReview = publishedTermsNeedReview(result, previous);
         set({ session: nextSession, draft: result.proposal, phase: 'review', dirty: false,
           inputDirty: false, iterationMessage: '', termsReviewed: false, error: null, fieldErrors: [],
           tableRequired: false, tableError: null, tableFieldErrors: [],
-          termsNeedReview: false, termsAttention: false, termsOpen: false,
+          termsNeedReview: needsReview, termsAttention: false, termsOpen: false,
           ...(result.proposal ? { entryObject: result.proposal.objeto, hasInterpreted: true } : {}) });
         if (result.tableRequired) set({ phase: 'entry', draft: null, tableRequired: true });
         idempotencyKey = null;
@@ -469,11 +548,12 @@ export function createHomePreparation() {
         const editedProposal = state.dirty ? clone(state.draft) : undefined;
         if (editedProposal) delete editedProposal.version;
         const result = await publishTurn(state.session, instruction, editedProposal);
-        reviewedTermsBasis = searchBasis(result.proposal);
-        tableDraft = null;
+        const needsReview = publishedTermsNeedReview(result, state.draft);
+        if (result.tableRequired) preserveDraft();
+        else pendingDraft = null;
         set({ session: { ...state.session, version: result.version }, draft: result.proposal,
           phase: 'review', dirty: false, iterationMessage: '', termsReviewed: false,
-          termsNeedReview: false, termsAttention: false,
+          termsNeedReview: needsReview, termsAttention: false,
           ...(result.proposal ? { entryObject: result.proposal.objeto } : {}) });
         if (result.tableRequired) set({ phase: 'entry', draft: null, tableRequired: true });
         idempotencyKey = null;
@@ -512,7 +592,7 @@ export function createHomePreparation() {
         reviewedTermsBasis = searchBasis(result.proposal);
         set({ session: { ...state.session, version: result.version }, draft: result.proposal,
           phase: 'review', dirty: false, termsReviewed: false, termsNeedReview: false, termsAttention: false });
-        tableDraft = null;
+        pendingDraft = null;
         idempotencyKey = null;
         return true;
       } catch (error) {
@@ -521,7 +601,8 @@ export function createHomePreparation() {
       } finally { busy = false; }
     },
     async confirm() {
-      if (busy || !state.session || !state.draft || state.files.some(file => file.state !== 'ready')) return null;
+      if (busy || !state.session || !state.draft || state.inputDirty || state.phase === 'entry'
+        || state.files.some(file => file.state !== 'ready')) return null;
       if (state.termsNeedReview) {
         set({ termsOpen: true, termsAttention: true });
         return null;
@@ -530,6 +611,10 @@ export function createHomePreparation() {
       set({ phase: 'creating', error: null, fieldErrors: [] });
       try {
         await persistDraft();
+        if (state.termsNeedReview) {
+          set({ phase: 'review', termsOpen: true, termsAttention: true });
+          return null;
+        }
         if (!idempotencyKey) idempotencyKey = crypto.randomUUID();
         const response = await request(`/${state.session.preparation_id}/confirm`, {
           session: state.session,
@@ -542,7 +627,9 @@ export function createHomePreparation() {
         homeNotice('success', 'Workspace criado. A descoberta no PNCP continuará no Workspace.');
         return result;
       } catch (error) {
-        set({ phase: 'review', error: error.message, fieldErrors: error.fields || [] });
+        if (error.code === 'stale_search_terms') reviewedTermsBasis = null;
+        set({ phase: 'review', error: error.message, fieldErrors: error.fields || [],
+          ...(error.code === 'stale_search_terms' ? { termsNeedReview: true, termsReviewed: false, termsOpen: true, termsAttention: true } : {}) });
         homeNotice('error', error.message);
         return null;
       } finally { busy = false; }
@@ -550,7 +637,7 @@ export function createHomePreparation() {
     setError(message) { set({ error: message, phase: 'confirmed' }); },
     reset() {
       if (busy) return;
-      tableDraft = null;
+      pendingDraft = null;
       idempotencyKey = null;
       reviewedTermsBasis = null;
       set({ text: '', mode: '', phase: 'entry', session: null, draft: null, error: null,

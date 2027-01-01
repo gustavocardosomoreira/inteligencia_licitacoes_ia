@@ -215,19 +215,13 @@ def upload_entry_preparation_files(
 ):
     cases, context = _entry_cases(store, context, policy)
     try:
-        preparation, sources = cases.add_files(
+        return cases.add_files(
             context,
             preparation_id,
             preparation_token,
             files=[(upload.filename, upload.file) for upload in files],
             role=role,
         )
-        return {
-            "schema_version": 1,
-            "preparation_id": preparation.preparation_id,
-            "version": preparation.version,
-            "sources": [source.public_snapshot() for source in sources],
-        }
     except (AuthorizationDenied, EntryPreparationCaseError) as exc:
         _raise_entry_application_error(exc)
     except ItemTableError as exc:
@@ -497,6 +491,7 @@ async def run_entry_preparation_turn(
                     "preparation_id": preparation.preparation_id,
                     "version": preparation.version,
                     "proposal": proposal,
+                    "terms_need_review": preparation.terms_need_review,
                 },
             )
             yield _sse(

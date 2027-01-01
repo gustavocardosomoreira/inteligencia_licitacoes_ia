@@ -20,7 +20,7 @@ const proposal = {
 };
 const snapshot = { preparation_id: 'prep-1', version: 1, state: 'ready', sources: [], proposal: null };
 function json(data, status = 200) { return new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json' } }); }
-function preparationTransport({ confirm, prepared = proposal, turnResults = [], uploadedSources = [], retrySource, uploadFailures = {}, proposalError } = {}) {
+function preparationTransport({ confirm, prepared = proposal, turnResults = [], uploadedSources = [], retrySource, uploadFailures = {}, proposalError, removedSnapshot } = {}) {
   const requests = [];
   let turnIndex = 0;
   let sessionVersion = 1;
@@ -38,7 +38,7 @@ function preparationTransport({ confirm, prepared = proposal, turnResults = [], 
     }
     if (String(url).includes('/files/') && options.method === 'DELETE') {
       sessionVersion += 1;
-      return json({ ...snapshot, version: sessionVersion, proposal: prepared, sources: [] });
+      return json({ ...snapshot, version: sessionVersion, proposal: prepared, sources: [], ...removedSnapshot });
     }
     if (String(url).endsWith('/files') && options.method === 'POST') {
       const file = body.get('files');
@@ -71,7 +71,7 @@ function preparationTransport({ confirm, prepared = proposal, turnResults = [], 
         { headers: { 'Content-Type': 'text/event-stream' } },
       );
       return new Response(
-        `event: proposal\r\ndata: ${JSON.stringify({ preparation_id: 'prep-1', version: result.version, proposal: { ...result.proposal, version: result.version } })}\r\n\r\nevent: terminal\r\ndata: ${JSON.stringify({ status: 'completed', version: result.version })}\r\n\r\n`,
+        `event: proposal\r\ndata: ${JSON.stringify({ preparation_id: 'prep-1', version: result.version, terms_need_review: result.termsNeedReview, proposal: { ...result.proposal, version: result.version } })}\r\n\r\nevent: terminal\r\ndata: ${JSON.stringify({ status: 'completed', version: result.version })}\r\n\r\n`,
         { headers: { 'Content-Type': 'text/event-stream' } });
     }
     if (String(url).endsWith('/proposal')) return proposalError
@@ -580,16 +580,118 @@ it('replaces the proposal only after a successful AGY iteration', async () => {
   expect(turns[1].body).toEqual({ expected_version: 2, mensagem: 'Inclua a memória maior' });
 });
 
-it('preserves the visible object and source text after changing mode and a failed interpretation', async () => {
-  const requests = preparationTransport({ turnResults: [{ proposal, version: 2 }, { error: 'Falha temporária da interpretação' }] });
+it('switches capability without reinterpreting or losing human edits', async () => {
+  const requests = preparationTransport({ turnResults: [{ proposal, version: 2 }] });
   render(<HomePage preparation={createHomePreparation()} />);
   await enter();
+  fireEvent.change(screen.getByRole('textbox', { name: 'Objeto' }), { target: { value: 'Objeto corrigido' } });
   fireEvent.click(screen.getByRole('radio', { name: 'Benchmarking' }));
-  fireEvent.click(screen.getByRole('button', { name: 'Atualizar pesquisa' }));
-  expect(await screen.findByText('Falha temporária da interpretação')).toBeTruthy();
-  expect(screen.getByRole('textbox', { name: 'Objeto ou necessidade da contratação' }).value).toBe(proposal.objeto);
-  expect(screen.queryByRole('heading', { name: 'Confirme a pesquisa de preços' })).toBeNull();
-  expect(requests.filter(request => request.url.endsWith('/turns'))).toHaveLength(2);
+  await screen.findByRole('heading', { name: 'Confirme o objeto do Benchmarking' });
+  expect(screen.getByRole('textbox', { name: 'Objeto' }).value).toBe('Objeto corrigido');
+  expect(screen.getByText('Notebook corporativo')).toBeTruthy();
+  expect(requests.filter(request => request.url.endsWith('/turns'))).toHaveLength(1);
+  expect(requests.find(request => request.method === 'PATCH').body.modo_operacao).toBe('benchmarking');
+});
+
+it('preserves a corrected object when a document is added before reinterpretation', async () => {
+  const requests = preparationTransport();
+  const preparation = createHomePreparation();
+  preparation.update({ text: 'Objeto original', mode: 'pesquisa_precos' });
+  await preparation.interpret();
+  preparation.updateDraft(draft => ({ ...draft, objeto: 'Objeto corrigido' }));
+  preparation.addFiles([new File(['pdf'], 'tr.pdf')]);
+  await preparation.interpret();
+  const turns = requests.filter(request => request.url.endsWith('/turns'));
+  expect(turns[1].body.proposal.objeto).toBe('Objeto corrigido');
+});
+
+it('locks the form while a capability change is pending', async () => {
+  preparationTransport();
+  const preparation = createHomePreparation();
+  preparation.update({ text: 'Objeto', mode: 'pesquisa_precos' });
+  await preparation.interpret();
+  const transport = globalThis.fetch;
+  let release;
+  vi.stubGlobal('fetch', vi.fn((url, options) => options?.method === 'PATCH'
+    ? new Promise(resolve => { release = () => resolve(json({ version: 3 })); })
+    : transport(url, options)));
+  const switching = preparation.setMode('benchmarking');
+  expect(preparation.getSnapshot().phase).toBe('switching_mode');
+  release();
+  await switching;
+  expect(preparation.getSnapshot().phase).toBe('review');
+});
+
+it('requires term review after an interpretation changes an item but keeps the terms', async () => {
+  const changed = { ...proposal, itens: [{ ...proposal.itens[0], descricao: 'Notebook de 32 GB' }] };
+  preparationTransport({ turnResults: [{ proposal, version: 2 }, { proposal: changed, version: 3 }] });
+  const preparation = createHomePreparation();
+  preparation.update({ text: 'Objeto', mode: 'pesquisa_precos' });
+  await preparation.interpret();
+  await preparation.iterate('Ajuste a memória');
+  expect(preparation.getSnapshot().termsNeedReview).toBe(true);
+  expect(await preparation.confirm()).toBeNull();
+});
+
+it.each(['iterate', 'interpret', 'text', 'text and document'])('preserves reviewed metadata through a required table after %s', async operation => {
+  const requests = preparationTransport({ turnResults: [
+    { proposal, version: 2 }, { tableRequired: true, version: 4 }, { proposal, version: 6 },
+  ] });
+  const preparation = createHomePreparation();
+  preparation.update({ text: 'Objeto', mode: 'pesquisa_precos' });
+  await preparation.interpret();
+  preparation.updateDraft(draft => ({ ...draft, objeto: 'Objeto revisado pelo usuário',
+    titulo_workspace: 'Título humano', itens: [{ ...draft.itens[0], quantidade: 99 }] }));
+  if (operation === 'iterate') await preparation.iterate('Considere a relação extensa');
+  else {
+    if (operation.includes('text')) preparation.update({ text: 'Considere também a relação extensa' });
+    if (operation === 'interpret' || operation.includes('document')) preparation.addFiles([new File(['pdf'], 'complemento.pdf')]);
+    await preparation.interpret();
+  }
+  const requested = requests.filter(request => request.url.endsWith('/turns'))[1].body.proposal;
+  expect(requested).toMatchObject({ objeto: 'Objeto revisado pelo usuário', titulo_workspace: 'Título humano', itens: [{ quantidade: 99 }] });
+  expect(preparation.getSnapshot()).toMatchObject({ phase: 'entry', tableRequired: true, draft: null });
+  const transport = globalThis.fetch;
+  vi.stubGlobal('fetch', vi.fn(async (url, options) => {
+    const response = await transport(url, options);
+    if (String(url).endsWith('/files') && options.body?.get('role') === 'items') {
+      const payload = await response.json();
+      const sourceId = payload.sources[0].source_id;
+      return json({ ...payload, proposal: { ...proposal, fontes: [sourceId], itens: [{
+        ...proposal.itens[0], item_key: 'imported', descricao: 'Cadeira', quantidade: 8, source_refs: [sourceId],
+      }] } });
+    }
+    return response;
+  }));
+  expect(await preparation.setItemTable(new File(['csv'], 'itens.csv'))).toBe(true);
+  await preparation.interpret();
+  const sent = requests.filter(request => request.url.endsWith('/turns'))[2].body.proposal;
+  expect(sent).toMatchObject({ objeto: 'Objeto revisado pelo usuário', titulo_workspace: 'Título humano',
+    itens: [{ item_key: 'imported', descricao: 'Cadeira', quantidade: 8 }] });
+  expect(sent).not.toHaveProperty('version');
+});
+
+it('keeps the corrected object when importing a replacement table', async () => {
+  const requests = preparationTransport();
+  const preparation = createHomePreparation();
+  preparation.update({ text: 'Objeto', mode: 'pesquisa_precos' });
+  await preparation.interpret();
+  preparation.updateDraft(draft => ({ ...draft, objeto: 'Objeto corrigido' }));
+  const transport = globalThis.fetch;
+  vi.stubGlobal('fetch', vi.fn(async (url, options) => {
+    const response = await transport(url, options);
+    if (String(url).endsWith('/files') && options.method === 'POST') {
+      const payload = await response.json();
+      return json({ ...payload, proposal: { ...proposal, fontes: ['source-1'],
+        itens: [{ ...proposal.itens[0], descricao: 'Cadeira', source_refs: ['source-1'] }] } });
+    }
+    return response;
+  }));
+  await preparation.setItemTable(new File(['csv'], 'itens.csv'));
+  await preparation.interpret();
+  const sent = requests.filter(request => request.url.endsWith('/turns'))[1].body.proposal;
+  expect(sent.objeto).toBe('Objeto corrigido');
+  expect(sent.itens[0].descricao).toBe('Cadeira');
 });
 
 it.each(['text', 'document', 'text and document'])('preserves reviewed table rows after changing %s and retrying interpretation', async change => {
@@ -1025,4 +1127,210 @@ it('preserves successful uploads when another upload fails and retries the trans
     'instavel.pdf', 'valido.pdf', 'instavel.pdf',
   ]);
   expect(screen.getByRole('button', { name: 'Confirmar pesquisa ampla' }).disabled).toBe(false);
+});
+
+
+it('keeps human edits when switching capability with a queued document', async () => {
+  const corrected = { ...proposal, modo_operacao: 'benchmarking', objeto: 'Objeto corrigido',
+    itens: [{ ...proposal.itens[0], quantidade: 99 }] };
+  const requests = preparationTransport({ turnResults: [
+    { proposal, version: 2 }, { proposal: corrected, version: 5 },
+  ] });
+  const preparation = createHomePreparation();
+  preparation.update({ text: 'Objeto original', mode: 'pesquisa_precos' });
+  await preparation.interpret();
+  preparation.updateDraft(draft => ({ ...draft, objeto: corrected.objeto,
+    itens: [{ ...draft.itens[0], quantidade: 99 }] }));
+  preparation.addFiles([new File(['pdf'], 'novo.pdf')]);
+  await preparation.setMode('benchmarking');
+  await preparation.interpret();
+  const sent = requests.filter(request => request.url.endsWith('/turns'))[1].body.proposal;
+  expect(sent).toMatchObject({ modo_operacao: 'benchmarking', objeto: corrected.objeto,
+    itens: [{ quantidade: 99 }] });
+});
+
+it.each([true, false])('keeps human edits when recovering a failed attachment (uploaded=%s)', async uploaded => {
+  const failed = { source_id: 'failed', state: 'failed', name: 'falho.pdf', error: 'Falha' };
+  const requests = preparationTransport(uploaded ? {
+    uploadedSources: [failed], retrySource: { ...failed, state: 'ready', error: null },
+  } : { uploadFailures: { 'falho.pdf': { message: 'Falha temporária', status: 503 } } });
+  const preparation = createHomePreparation();
+  preparation.update({ text: 'Objeto original', mode: 'pesquisa_precos' });
+  preparation.addFiles([new File(['pdf'], 'falho.pdf')]);
+  await preparation.interpret();
+  preparation.updateDraft(draft => ({ ...draft, objeto: 'Objeto corrigido',
+    itens: [{ ...draft.itens[0], quantidade: 99 }] }));
+  expect(await preparation.retryFile(preparation.getSnapshot().files[0].client_id)).toBe(true);
+  await preparation.interpret();
+  const sent = requests.filter(request => request.url.endsWith('/turns'))[1].body.proposal;
+  expect(sent).toMatchObject({ objeto: 'Objeto corrigido', itens: [{ quantidade: 99 }] });
+});
+
+it('allows reinterpretation after replacing a document and keeps edits without removed provenance', async () => {
+  const original = { ...proposal, fontes: ['old'], itens: [{ ...proposal.itens[0], source_refs: ['old'] }] };
+  const requests = preparationTransport({ prepared: original,
+    uploadedSources: [{ source_id: 'old', name: 'antigo.pdf', state: 'ready' }],
+    removedSnapshot: { proposal: { ...proposal, fontes: [] }, proposal_confirmable: false },
+  });
+  const preparation = createHomePreparation();
+  preparation.update({ text: 'Objeto original', mode: 'pesquisa_precos' });
+  preparation.addFiles([new File(['pdf'], 'antigo.pdf')]);
+  await preparation.interpret();
+  preparation.updateDraft(draft => ({ ...draft, objeto: 'Objeto corrigido',
+    itens: [{ ...draft.itens[0], quantidade: 99 }] }));
+  preparation.addFiles([new File(['pdf'], 'novo.pdf')]);
+  await preparation.removeFile(preparation.getSnapshot().files[0].client_id);
+  render(<HomePage preparation={preparation} />);
+  const action = screen.getByRole('button', { name: 'Atualizar pesquisa' });
+  expect(action.disabled).toBe(false);
+  fireEvent.click(action);
+  await screen.findByRole('heading', { name: 'Confirme a pesquisa de preços' });
+  const sent = requests.filter(request => request.url.endsWith('/turns'))[1].body.proposal;
+  expect(sent).toMatchObject({ objeto: 'Objeto corrigido', fontes: [], itens: [{ quantidade: 99, source_refs: [] }] });
+});
+
+it('honors the authoritative term-review flag even when the proposal itself is unchanged', async () => {
+  preparationTransport({ turnResults: [
+    { proposal, version: 2, termsNeedReview: false },
+    { proposal, version: 3, termsNeedReview: true },
+  ] });
+  const preparation = createHomePreparation();
+  preparation.update({ text: 'Objeto original', mode: 'pesquisa_precos' });
+  await preparation.interpret();
+  await preparation.iterate('Confira o documento');
+  expect(preparation.getSnapshot().termsNeedReview).toBe(true);
+  preparation.updateDraft(draft => ({ ...draft, itens: [{ ...draft.itens[0], quantidade: 99 }] }));
+  expect(preparation.getSnapshot().termsNeedReview).toBe(true);
+  expect(await preparation.confirm()).toBeNull();
+  preparation.setTermsReviewed(true);
+  expect(preparation.getSnapshot().termsNeedReview).toBe(false);
+});
+
+
+it('does not confirm an old draft while the input is awaiting reinterpretation', async () => {
+  const requests = preparationTransport();
+  const preparation = createHomePreparation();
+  preparation.update({ text: 'Objeto original', mode: 'pesquisa_precos' });
+  await preparation.interpret();
+  preparation.update({ text: 'Nova necessidade' });
+  expect(await preparation.confirm()).toBeNull();
+  expect(requests.some(request => request.url.endsWith('/confirm'))).toBe(false);
+});
+
+
+it('withdraws removed-source provenance and its exceptional consent without discarding the human draft', async () => {
+  const item = { ...proposal.itens[0], source_refs: ['base'], incluir_na_pesquisa: true,
+    confirmacao_excepcional: true, base_oficial: { sistema: 'SINAPI', codigo: '123', source_ref: 'base' } };
+  const original = { ...proposal, fontes: ['base'], itens: [item] };
+  const removed = { ...original, fontes: [], itens: [{ ...item, source_refs: [],
+    base_oficial: null, incluir_na_pesquisa: false, confirmacao_excepcional: false }] };
+  const requests = preparationTransport({ prepared: original,
+    uploadedSources: [{ source_id: 'base', name: 'base.pdf', state: 'ready' }],
+    removedSnapshot: { proposal: removed, proposal_confirmable: false, terms_need_review: true },
+    turnResults: [{ proposal: original, version: 3 }, { proposal: removed, version: 5, termsNeedReview: true }],
+  });
+  const preparation = createHomePreparation();
+  preparation.update({ text: 'Objeto original', mode: 'pesquisa_precos' });
+  preparation.addFiles([new File(['pdf'], 'base.pdf')]);
+  await preparation.interpret();
+  preparation.updateDraft(draft => ({ ...draft, objeto: 'Objeto humano',
+    itens: [{ ...draft.itens[0], quantidade: 99 }] }));
+  await preparation.removeFile(preparation.getSnapshot().files[0].client_id);
+  await preparation.interpret();
+  const sent = requests.filter(request => request.url.endsWith('/turns'))[1].body.proposal;
+  expect(sent).toMatchObject({ objeto: 'Objeto humano', fontes: [], itens: [{ quantidade: 99,
+    source_refs: [], base_oficial: null, incluir_na_pesquisa: false, confirmacao_excepcional: false }] });
+  expect(preparation.getSnapshot().termsNeedReview).toBe(true);
+});
+
+it.each(['local', 'agent'])('does not treat reordering equivalent terms as review after a changed basis (%s)', async operation => {
+  const original = { ...proposal, termos_busca: ['notebook', 'computador portátil'] };
+  const changed = { ...original, objeto: 'Equipamentos escolares', termos_busca: ['COMPUTADOR  PORTÁTIL', 'Notebook'] };
+  preparationTransport({ turnResults: [{ proposal: original, version: 2 }, { proposal: changed, version: 3 }] });
+  const preparation = createHomePreparation();
+  preparation.update({ text: 'Objeto', mode: 'pesquisa_precos' });
+  await preparation.interpret();
+  if (operation === 'local') {
+    preparation.updateDraft(draft => ({ ...draft, objeto: changed.objeto }));
+    expect(preparation.getSnapshot().termsNeedReview).toBe(true);
+    preparation.updateDraft(draft => ({ ...draft, termos_busca: changed.termos_busca }));
+  } else await preparation.iterate('Reveja o objeto');
+  expect(preparation.getSnapshot().termsNeedReview).toBe(true);
+  expect(preparation.getSnapshot().draft.termos_busca).toEqual(changed.termos_busca);
+  expect(await preparation.confirm()).toBeNull();
+  preparation.setTermsReviewed(true);
+  expect(preparation.getSnapshot().termsNeedReview).toBe(false);
+});
+
+it('keeps human metadata when a table is imported after text invalidation and a failed turn without a server proposal', async () => {
+  const requests = preparationTransport({ turnResults: [
+    { proposal, version: 2 }, { error: 'Falha temporária' }, { proposal, version: 5 },
+  ] });
+  const preparation = createHomePreparation();
+  preparation.update({ text: 'Objeto inicial', mode: 'pesquisa_precos' });
+  await preparation.interpret();
+  preparation.updateDraft(draft => ({ ...draft, objeto: 'Objeto humano', titulo_workspace: 'Título humano' }));
+  preparation.update({ text: 'Complemento da necessidade' });
+  await preparation.interpret();
+  expect(preparation.getSnapshot().error).toBe('Falha temporária');
+  const transport = globalThis.fetch;
+  vi.stubGlobal('fetch', vi.fn(async (url, options) => {
+    const response = await transport(url, options);
+    if (String(url).endsWith('/files') && options.body?.get('role') === 'items') {
+      const payload = await response.json();
+      const sourceId = payload.sources[0].source_id;
+      return json({ ...payload, proposal: null, table_items: [{ ...proposal.itens[0],
+        item_key: 'imported', descricao: 'Mesa', quantidade: 8, source_refs: [sourceId],
+      }] });
+    }
+    return response;
+  }));
+  expect(await preparation.setItemTable(new File(['csv'], 'itens.csv'))).toBe(true);
+  await preparation.interpret();
+  const sent = requests.filter(request => request.url.endsWith('/turns'))[2].body.proposal;
+  expect(sent).toMatchObject({ objeto: 'Objeto humano', titulo_workspace: 'Título humano',
+    fontes: ['source-1'], itens: [{ item_key: 'imported', quantidade: 8, source_refs: ['source-1'] }] });
+});
+
+it('keeps non-table human context while removing a table and then changing text and capability', async () => {
+  const source = { source_id: 'table', state: 'ready', name: 'itens.csv' };
+  const original = { ...proposal, fontes: ['table'], itens: [{ ...proposal.itens[0], source_refs: ['table'] }] };
+  const requests = preparationTransport({ uploadedSources: [source], prepared: original,
+    removedSnapshot: { proposal: null, proposal_confirmable: false },
+    turnResults: [{ proposal: original, version: 3 }, { proposal: { ...proposal, modo_operacao: 'benchmarking' }, version: 6 }],
+  });
+  const preparation = createHomePreparation();
+  preparation.update({ text: 'Objeto original', mode: 'pesquisa_precos' });
+  await preparation.setItemTable(new File(['csv'], 'itens.csv'));
+  await preparation.interpret();
+  preparation.updateDraft(draft => ({ ...draft, objeto: 'Objeto humano', titulo_workspace: 'Título humano' }));
+  expect(await preparation.removeFile(preparation.getSnapshot().files[0].client_id)).toBe(true);
+  preparation.update({ text: 'Nova orientação' });
+  await preparation.setMode('benchmarking');
+  await preparation.interpret();
+  const sent = requests.filter(request => request.url.endsWith('/turns'))[1].body.proposal;
+  expect(sent).toMatchObject({ modo_operacao: 'benchmarking', objeto: 'Objeto humano', titulo_workspace: 'Título humano',
+    fontes: [], itens: [] });
+});
+
+it('keeps the pending relation visible but permits reinterpreting Benchmarking without a table', async () => {
+  const benchmark = { ...proposal, modo_operacao: 'benchmarking', itens: [], lacunas: ['Relação extensa não estruturada.'] };
+  const requests = preparationTransport({ turnResults: [
+    { tableRequired: true, version: 2 }, { proposal: benchmark, version: 4 },
+  ] });
+  const preparation = createHomePreparation();
+  preparation.update({ text: 'Relação extensa', mode: 'pesquisa_precos' });
+  render(<HomePage preparation={preparation} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Criar Workspace' }));
+  await screen.findByText(/Importe a tabela para continuar/);
+  fireEvent.click(screen.getByRole('radio', { name: 'Benchmarking' }));
+  expect(screen.getByText(/Reinterprete sem tabela/)).toBeTruthy();
+  fireEvent.click(screen.getByRole('radio', { name: 'Pesquisa de Preços' }));
+  expect(screen.getByText(/Importe a tabela para continuar/)).toBeTruthy();
+  fireEvent.click(screen.getByRole('radio', { name: 'Benchmarking' }));
+  fireEvent.click(screen.getByRole('button', { name: /Tentar interpretar novamente|Atualizar pesquisa/ }));
+  await screen.findByRole('heading', { name: /Confirme/ });
+  expect(preparation.getSnapshot().tableRequired).toBe(false);
+  expect(preparation.getSnapshot().draft.itens).toEqual([]);
+  expect(requests.filter(request => request.url.endsWith('/files'))).toHaveLength(0);
 });

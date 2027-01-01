@@ -131,6 +131,11 @@ class ReferentialConfirmationService:
                             item.get("incluir_na_pesquisa", item.get("pesquisar", True)) is True
                             for item in reference["itens"])):
                 raise ValueError("Mantenha pelo menos um item ativo.")
+            if confirmed_items is not None and str(workspace.modo_operacao) == "pesquisa_precos" and any(
+                item.get("incluir_na_pesquisa", item.get("pesquisar", True))
+                and not str(item.get("unidade") or "").strip() for item in confirmed_items
+            ):
+                raise ValueError("Item incluído em Pesquisa de Preços exige unidade.")
             if changed and db.query(EntryConfirmationReceipt).filter_by(workspace_id=workspace_id).first() is not None:
                 reference = base_criteria.get("entry_reference")
                 if not isinstance(reference, dict) or not isinstance(reference.get("source_hashes"), dict):
