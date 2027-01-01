@@ -15,6 +15,21 @@ const projection = {
 };
 const response = (body = projection, status = 200) => ({ ok: status < 400, status, json: async () => body });
 
+it('shows files and collapses supporting terms for the selected revision', async () => {
+  stubProjectionFetch(vi.fn().mockResolvedValue(response({
+    ...projection, sources: [{ source_id: 'source-1', name: 'TR.pdf' }],
+  })));
+  render(<WorkspaceResearchPanel workspace={workspace} />);
+  expect(await screen.findByRole('heading', { name: 'Arquivos', exact: true })).toBeDefined();
+  const section = screen.getByRole('heading', { name: 'Termos de apoio' }).closest('details');
+  expect(section.open).toBe(false);
+  fireEvent.click(section.querySelector('summary'));
+  expect(section.open).toBe(true);
+  expect(screen.getByText('notebook corporativo')).toBeDefined();
+  fireEvent.click(section.querySelector('summary'));
+  expect(section.open).toBe(false);
+});
+
 it('opens a requested current revision for editing and displays the canonical necessity', async () => {
   stubProjectionFetch(vi.fn().mockResolvedValue(response({
     ...projection, descricao_necessidade: 'Necessidade integral', objeto: 'Objeto resumido',
@@ -105,7 +120,7 @@ it('keeps legacy terms honest when a Workspace has no confirmed structured entry
   expect(await screen.findByText(/não possui uma base de entrada/)).toBeDefined();
   expect(screen.getByText('computador')).toBeDefined();
   expect(screen.queryByText('Objeto legado')).toBeNull();
-  expect(document.querySelector('details')).toBeNull();
+  expect(screen.getByRole('heading', { name: 'Termos de apoio' }).closest('details').open).toBe(false);
 });
 
 it('shows a recoverable failure instead of claiming that a failed read has no items', async () => {
@@ -215,7 +230,7 @@ it('renders the three referential accordions with the requested defaults', async
 
 it('omits accordions without content', async () => {
   stubProjectionFetch(vi.fn().mockResolvedValue(response({
-    ...projection, entry_reference: { itens: [], intencao_inicial: '  ' },
+    ...projection, sinonimos_tecnicos: [], entry_reference: { itens: [], intencao_inicial: '  ' },
   })));
   const { container } = render(<WorkspaceResearchPanel workspace={workspace} analysisCriteriaText={' \n '} />);
   await screen.findByText('Nenhum item estruturado neste referencial.');

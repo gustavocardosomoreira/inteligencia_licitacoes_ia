@@ -37,8 +37,9 @@ export function WorkspaceReferentialEdit({ workspaceId, session, onConfirmed, ti
   const proposedItems = session.items ?? items;
   const noActiveItems = mode !== 'benchmarking' && Boolean((items?.length || proposedItems?.length)
     && !proposedItems.some(itemParticipates));
+  const missingUnit = mode !== 'benchmarking' && Boolean(session.items?.some(row => itemParticipates(row) && !row.unidade?.trim()));
   const blocked = saving || conflict || sourceReviewPending || session.sourceCatalog?.status === 'loading'
-    || !session.description.trim() || Boolean(session.base.projection_conflict) || noActiveItems;
+    || !session.description.trim() || Boolean(session.base.projection_conflict) || noActiveItems || missingUnit;
   const reviewRequired = count > 0 && !comparing && !conflict && !session.base.projection_conflict;
   const submit = async event => {
     event.preventDefault();
@@ -65,6 +66,7 @@ export function WorkspaceReferentialEdit({ workspaceId, session, onConfirmed, ti
     <ReferentialTitle target={titleTarget}>{heading}</ReferentialTitle>
     {session.base.projection_conflict && <p role="alert">O referencial confirmado e a projeção do Workspace estão divergentes. A confirmação está bloqueada. Solicite a verificação da integridade dos dados.</p>}
     {noActiveItems && <p role="alert">Mantenha pelo menos um item ativo.</p>}
+    {missingUnit && <p role="alert">Informe a unidade dos itens ativos em Pesquisa de Preços.</p>}
     {session.base.criterios.entry_reference?.source_hashes && <ReferentialSourcesEditor workspaceId={workspaceId} session={session} comparison={comparing ? sourceDiff : null} disabled={saving || conflict} />}
     {Array.isArray(items) ? <ReferentialItemsEditor workspaceId={workspaceId} rows={session.items ?? items} baseRows={items} comparison={comparing ? itemDiff : null} disabled={saving || conflict} actions={actions} />
       : <div className="workspace-reference-toolbar-actions workspace-reference-toolbar-standalone">{actions}</div>}

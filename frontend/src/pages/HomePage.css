@@ -99,6 +99,7 @@
 
 .home-entry-text-control { position: relative; }
 .home-entry-text-control > textarea { display: block; min-height: 124px; }
+.home-page .home-entry-screen .home-entry-text-control > textarea { font-size: 13.3333px; }
 .home-entry-text-control.has-item-table > textarea { min-height: 166px; padding-bottom: 76px; }
 
 .home-entry-text-control > textarea:focus,
@@ -908,8 +909,12 @@
 .home-object-heading > label { color: var(--color-text); font-size: 15px; font-weight: 700; }
 .home-entry-screen.is-review .home-object-heading > label { font-size: 14px; }
 .home-ai-trigger { color: var(--color-primary); }
-.home-entry-screen.is-review .home-entry-text-control > textarea { min-height: 86px; font-size: 14px; font-weight: 400; }
+.home-entry-screen.is-review .home-entry-text-control > textarea { min-height: 86px; font-weight: 400; }
 .home-entry-screen.is-review .home-entry-text-control.has-item-table > textarea { min-height: 122px; padding-bottom: 48px; }
+
+@media (max-width: 767px) {
+  .home-page .home-entry-screen .home-entry-text-control > textarea { font-size: 13.3333px !important; }
+}
 .home-review-expansion { display: grid; min-width: 0; grid-template-rows: 1fr; margin-top: 16px; animation: home-review-reveal 220ms ease-out both; }
 .home-review-expansion-content { display: grid; min-width: 0; min-height: 0; overflow: hidden; gap: 13px; }
 .home-items-section, .home-search-terms-section { min-width: 0; }

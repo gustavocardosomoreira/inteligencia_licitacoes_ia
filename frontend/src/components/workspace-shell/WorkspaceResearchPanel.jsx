@@ -233,14 +233,14 @@ export function WorkspaceResearchPanel({
         {result.data.sources_unavailable && <small role="status">Vínculo histórico das fontes indisponível. Nenhum arquivo foi atribuído sem verificação.</small>}
         {comparison?.status === 'ready' && (comparison.shown || !comparison.count) && comparison.sourcesUnavailable && <small>Não foi possível comparar as fontes desta revisão.</small>}
         {showing && comparison.sources?.count > 0 ? <section className="workspace-research-files" aria-label="Alterações das fontes referenciais">
-          <h3 className="workspace-reference-label">Arquivos referenciais</h3>
+          <h3 className="workspace-reference-label">Arquivos</h3>
           <ul className="workspace-research-sources">{comparison.sources.rows.map(source => <li key={source.source_id}>
             <ReferentialFileChip name={source.name} href={sourceHref(source.source_id, source.after ? result.data.referential_revision : comparison.previousRevision)}>
               <InlineDiff before={source.before ? source.name : ''} after={source.after ? source.name : ''} />
             </ReferentialFileChip>{source.before !== source.after && <small className="workspace-reference-sr-only">{source.after ? 'Fonte incluída' : 'Fonte retirada'}</small>}
           </li>)}</ul>
         </section> : sources.length > 0 && <section className="workspace-research-files">
-          <h3 className="workspace-reference-label">Arquivos referenciais</h3>
+          <h3 className="workspace-reference-label">Arquivos</h3>
           <ul className="workspace-research-sources">
             {sources.map(source => <li key={source.source_id}>
               <ReferentialFileChip name={source.name} href={sourceHref(source.source_id)} />
@@ -273,10 +273,11 @@ export function WorkspaceResearchPanel({
       {!auxiliaryOnly && result.status === 'ready' && !initialQuestion && isBenchmark && <p className="workspace-research-note">Nenhuma pergunta ou objetivo foi definido na Início.</p>}
       {canReadQuestions && (!questionState || questionState.status === 'loading') && <small role="status">Consultando perguntas de investigação…</small>}
       {questionState?.status === 'error' && <div role="alert"><small>Não foi possível consultar as perguntas de investigação.</small> <button type="button" className="workspace-rail-action" onClick={() => setInvestigationAttempt(value => value + 1)}>Tentar consultar perguntas novamente</button></div>}
-      {terms.length > 0 && <div className="workspace-research-terms">
-        <h3>Termos de apoio</h3>
-        <ul>{terms.map((term, index) => <li key={`${index}:${term}`}>{term}</li>)}</ul>
-      </div>}
+      {terms.length > 0 && <ReferentialSection title="Termos de apoio">
+        <div className="workspace-research-terms">
+          <ul>{terms.map((term, index) => <li key={`${index}:${term}`}>{term}</li>)}</ul>
+        </div>
+      </ReferentialSection>}
       {browserQuery && <div className="workspace-rail-query">
         <span>Filtro atual da fila</span><strong>{browserQuery}</strong>
       </div>}

@@ -43,6 +43,8 @@ for (const width of [320, 1440]) {
     await expect(page.getByRole('heading', { name: 'Confirme a pesquisa de preços' })).toBeVisible();
     await expect(page.locator('#home-text')).toHaveAttribute('data-continuity', 'same-field');
     await expect(page.getByRole('textbox', { name: 'Objeto', exact: true })).toHaveValue(base.objeto);
+    expect(parseFloat(await page.locator('#home-text').evaluate(element => getComputedStyle(element).fontSize)))
+      .toBeCloseTo(13.3333, 1);
     await expect(page.getByRole('region', { name: 'Workspaces recentes' })).toBeVisible();
     expect(await page.locator('label[for="home-text"]').evaluate(element => getComputedStyle(element).fontSize)).toBe('14px');
     expect(await page.locator('.home-search-terms').getAttribute('open')).toBeNull();
@@ -84,11 +86,28 @@ test('hundreds of imported rows stay in a bounded grid with all pages accessible
   await expect(page.getByRole('region', { name: 'Workspaces recentes' })).toBeVisible();
 });
 
-test('Benchmarking expands its question without adding a price-item contract', async ({ page }) => {
+test('switching capability preserves the reviewed items without another interpretation', async ({ page }) => {
+  const { requests } = await setup(page);
+  const patches = [];
+  await page.route('**/api/entry-preparations/transition', route => {
+    patches.push(route.request().postDataJSON());
+    return route.fulfill({ json: { version: 3 } });
+  });
+  await page.getByRole('button', { name: 'Criar Workspace' }).click();
+  await page.getByRole('textbox', { name: 'Objeto', exact: true }).fill('Objeto corrigido');
+  await page.getByRole('radio', { name: 'Benchmarking' }).click();
+  await expect(page.getByRole('heading', { name: 'Confirme o objeto do Benchmarking' })).toBeVisible();
+  await expect(page.getByRole('textbox', { name: 'Objeto', exact: true })).toHaveValue('Objeto corrigido');
+  await expect(page.getByRole('gridcell', { name: item.descricao })).toBeVisible();
+  expect(patches[0].modo_operacao).toBe('benchmarking');
+  expect(requests).toHaveLength(1);
+});
+
+test('Benchmarking expands its optional question and shared items', async ({ page }) => {
   await setup(page, { mode: 'benchmarking' });
   await page.getByRole('button', { name: 'Criar Workspace' }).click();
   await expect(page.getByRole('heading', { name: 'O que você quer descobrir?' })).toBeVisible();
-  await expect(page.getByRole('grid')).toHaveCount(0);
+  await expect(page.getByRole('grid')).toHaveCount(1);
   await expect(page.getByRole('button', { name: 'Avaliar economicidade' })).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Confirmar e abrir Workspace' })).toBeVisible();
   await expect(page.getByRole('radio', { name: 'Benchmarking' })).toBeChecked();

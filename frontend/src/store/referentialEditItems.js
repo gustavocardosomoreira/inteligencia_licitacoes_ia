@@ -58,7 +58,7 @@ export function proposalItems(rows, originalRows) {
     const unidade = row.unidade?.trim() || null;
     const raw = String(row.quantidade ?? '').trim();
     const quantidade = raw === '' ? null : Number(raw.replace(',', '.'));
-    if (!/^[0-9]+(?:\.[0-9]+)*$/.test(numero) || !descricao || (itemParticipates(row) && !unidade)
+    if (!/^[0-9]+(?:\.[0-9]+)*$/.test(numero) || !descricao
       || (raw && (!/^[0-9]+(?:[.,][0-9]+)?$/.test(raw) || !Number.isFinite(quantidade) || quantidade <= 0))) {
       throw new Error(`Revise a numeração, descrição, unidade e quantidade do item ${numero || 'sem número'}.`);
     }

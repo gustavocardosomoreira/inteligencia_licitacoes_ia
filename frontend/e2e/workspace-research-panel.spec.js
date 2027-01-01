@@ -33,7 +33,11 @@ for (const appearance of ['normal', 'clean']) {
       await expect(dialog.getByRole('heading', { name: 'Compra de notebooks para a equipe', exact: true })).toBeVisible();
       await expect(panel.getByText('Compra de notebooks para a equipe', { exact: true })).toHaveCount(0);
       await expect(panel.getByText('Quais condições de garantia são exigidas pelos órgãos?', { exact: true })).toBeVisible();
+      const terms = panel.getByRole('heading', { name: 'Termos de apoio' }).locator('..');
+      await expect(terms.locator('..')).not.toHaveAttribute('open', '');
+      await terms.click();
       await expect(panel.getByText('notebook corporativo', { exact: true })).toBeVisible();
+      await terms.click();
       await expect(panel.getByRole('link', { name: 'TR_notebooks.pdf' })).toBeVisible();
       await expect(panel.getByRole('grid', { name: 'Itens do referencial' })).toBeVisible();
       await expect(page.getByRole('dialog').filter({ has: page.getByRole('button', { name: 'Fechar referencial', exact: true }) })).toBeVisible();

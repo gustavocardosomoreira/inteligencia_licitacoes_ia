@@ -23,7 +23,7 @@ export function ReferentialSourcesEditor({ workspaceId, session, disabled, compa
   useEffect(() => { if (comparison || disabled || catalog?.status !== 'ready') setOpen(false); }, [comparison, disabled, catalog?.status]);
   const selected = source => session.selectedSources?.includes(source.source_id) ?? source.selected;
   return <section className="workspace-research-files" aria-label={comparison ? 'Alterações das fontes referenciais' : 'Editar fontes referenciais'}>
-    <h3 className="workspace-reference-label">Arquivos referenciais</h3>
+    <h3 className="workspace-reference-label">Arquivos</h3>
     {(!catalog || catalog.status === 'loading') && <small role="status">Consultando fontes disponíveis…</small>}
     {catalog?.status === 'error' && <div role="alert">{catalog.error} <button type="button" className="workspace-reference-button" disabled={disabled} onClick={() => readSources(workspaceId)}>Tentar consultar fontes novamente</button></div>}
     {catalog?.status === 'ready' && comparison && (comparison.rows.length ? <ul className="workspace-research-sources">

@@ -200,7 +200,7 @@ function ItemTableFeedback({ state }) {
     {state.tableUploadingName && <span className="home-item-table-progress" role="status">
       <LoaderCircle className="home-file-spinner" size={15} aria-hidden="true" /> Validando {state.tableUploadingName}…
     </span>}
-    {state.tableRequired && !state.tableError && <p id="home-item-table-required" className="home-item-table-required" role="status">Foram identificados mais de 15 itens. Importe a tabela para continuar.</p>}
+    {state.tableRequired && !state.tableError && <p id="home-item-table-required" className="home-item-table-required" role="status">Foram identificados mais de 15 itens. {state.mode === benchmarkMode ? 'Reinterprete sem tabela ou importe os itens, se desejar.' : 'Importe a tabela para continuar.'}</p>}
     {state.tableError && <div id="home-item-table-error" role="alert" className="home-field-error">
       <p>{state.tableError}</p>
       {table?.state === 'ready' && <p>A tabela anterior foi mantida.</p>}
@@ -210,7 +210,8 @@ function ItemTableFeedback({ state }) {
   </div>;
 }
 
-function PriceReview({ state, preparation, onEditingChange, disabled, commitRef }) {
+function ItemsReview({ state, preparation, onEditingChange, disabled, commitRef }) {
+  const requireUnit = state.mode === priceMode;
   const [newItem, setNewItem] = useState(null);
   const [newItemQuantityError, setNewItemQuantityError] = useState(null);
   const [pendingOfficialItem, setPendingOfficialItem] = useState(null);
@@ -229,7 +230,7 @@ function PriceReview({ state, preparation, onEditingChange, disabled, commitRef 
   const addItem = event => {
     event.preventDefault();
     const description = newItem.descricao.trim();
-    if (!description || !newItem.unidade.trim()) return;
+    if (!description || (requireUnit && !newItem.unidade.trim())) return;
     const quantityResult = parseQuantity(newItem.quantidade);
     if (quantityResult.error) {
       setNewItemQuantityError(quantityResult.error);
@@ -311,10 +312,10 @@ function PriceReview({ state, preparation, onEditingChange, disabled, commitRef 
       <div className="home-add-item-area">
         {newItem ? <form className="home-add-item-form" onSubmit={addItem}>
           <label>Descrição<input autoFocus value={newItem.descricao} onChange={event => setNewItem({ ...newItem, descricao: event.target.value })} required /></label>
-          <label>Unidade<input value={newItem.unidade} onChange={event => setNewItem({ ...newItem, unidade: event.target.value })} required /></label>
+          <label>Unidade{!requireUnit && ' (opcional)'}<input value={newItem.unidade} onChange={event => setNewItem({ ...newItem, unidade: event.target.value })} required={requireUnit} /></label>
           <label>Quantidade (opcional)<input inputMode="decimal" value={newItem.quantidade} aria-invalid={newItemQuantityError ? 'true' : undefined} aria-describedby={newItemQuantityError ? 'home-new-item-quantity-error' : undefined} onChange={event => { setNewItem({ ...newItem, quantidade: event.target.value }); setNewItemQuantityError(null); }} /></label>
           {newItemQuantityError && <p id="home-new-item-quantity-error" role="alert" className="home-field-error">{newItemQuantityError}</p>}
-          <div className="home-add-item-actions"><button className="home-secondary-button" type="button" onClick={() => { setNewItemQuantityError(null); setNewItem(null); }}>Cancelar</button><button className="home-primary-button" type="submit" disabled={!newItem.descricao.trim() || !newItem.unidade.trim()}>Adicionar à tabela</button></div>
+          <div className="home-add-item-actions"><button className="home-secondary-button" type="button" onClick={() => { setNewItemQuantityError(null); setNewItem(null); }}>Cancelar</button><button className="home-primary-button" type="submit" disabled={!newItem.descricao.trim() || (requireUnit && !newItem.unidade.trim())}>Adicionar à tabela</button></div>
         </form> : <button type="button" className="home-text-action home-add-item-trigger" onClick={() => { setNewItemQuantityError(null); setNewItem({ ...emptyItem }); }}><Plus size={14} /> Adicionar item</button>}
       </div>
     </section>
@@ -419,7 +420,7 @@ function BenchmarkReview({ state, preparation }) {
         <p>Nenhuma pergunta específica foi identificada. Você pode começar com uma visão geral do objeto e conversar com o Maestro depois.</p>
         <button type="button" className="home-add-question" aria-expanded="false" onClick={beginIntentEdit}><span className="home-add-question-icon"><Plus size={18} /></span><span><strong>Adicionar pergunta ou objetivo (opcional)</strong><small>Se já souber o que quer investigar, escreva aqui. Você também pode começar apenas pelo objeto e conversar com o Maestro depois.</small></span></button>
       </div>}
-      <p className="home-question-help">A pergunta orientará a busca no PNCP e a comparação posterior.</p>
+      <p className="home-question-help">A pergunta pode orientar a investigação e a comparação posterior.</p>
     </section>
   </>;
 }
@@ -468,7 +469,7 @@ export function HomePage({ preparation = homePreparation }) {
     openConfirmedWorkspace();
   }, [state.confirmed, currentWorkspace?.id, openConfirmedWorkspace]);
 
-  const isBusy = state.fileBusy || ['interpreting', 'iterating', 'updating_terms', 'saving', 'creating'].includes(state.phase);
+  const isBusy = state.fileBusy || ['interpreting', 'iterating', 'updating_terms', 'saving', 'creating', 'switching_mode'].includes(state.phase);
   const isReview = Boolean(state.draft && !state.inputDirty && state.draft.modo_operacao === state.mode);
   const hasEntryInput = Boolean(state.text.trim()) || state.files.some(file => file.state !== 'failed');
 
@@ -495,13 +496,13 @@ export function HomePage({ preparation = homePreparation }) {
               aria-label="Pedir ajuste à IA" title="Pedir ajuste à IA" aria-expanded={adjustmentOpen}
               aria-controls="home-ai-adjustment" onClick={() => setAdjustmentOpen(!adjustmentOpen)}><WandSparkles size={17} /></button>}
           </div>
-          <div className={`home-entry-text-control ${state.mode !== benchmarkMode ? 'has-item-table' : ''}`}>
+          <div className="home-entry-text-control has-item-table">
             <textarea id="home-text" rows={isReview ? 3 : 5} value={isReview ? state.draft.objeto : state.entryObject ?? state.text}
               onChange={event => isReview ? preparation.updateDraft(next => { next.objeto = event.target.value; return next; }) : preparation.update({ text: event.target.value, entryObject: event.target.value })}
               placeholder="Descreva o que precisa pesquisar ou cole aqui o conteúdo relevante…" disabled={isBusy} />
-            {state.mode !== benchmarkMode && <ItemTableField state={state} preparation={preparation} isBusy={isBusy || editingCell} />}
+            <ItemTableField state={state} preparation={preparation} isBusy={isBusy || editingCell} />
           </div>
-          {state.mode !== benchmarkMode && <ItemTableFeedback state={state} />}
+          <ItemTableFeedback state={state} />
           {isReview && adjustmentOpen && <div className="home-ai-adjustment" id="home-ai-adjustment">
             <label htmlFor="home-iteration-message">O que você deseja ajustar?</label>
             <textarea autoFocus id="home-iteration-message" rows={2} value={state.iterationMessage} disabled={isBusy}
@@ -516,14 +517,14 @@ export function HomePage({ preparation = homePreparation }) {
           {isReview && <div className="home-review-expansion"><div className="home-review-expansion-content">
             {state.mode === benchmarkMode && <BenchmarkReview state={state} preparation={preparation} />}
             <ReviewGaps gaps={state.draft.lacunas} />
-            {state.mode !== benchmarkMode && <PriceReview key={state.session?.version} state={state} preparation={preparation} disabled={isBusy} onEditingChange={setEditingCell} commitRef={gridCommit} />}
+            <ItemsReview key={state.session?.version} state={state} preparation={preparation} disabled={isBusy} onEditingChange={setEditingCell} commitRef={gridCommit} />
             <SearchTerms state={state} preparation={preparation} disabled={isBusy || editingCell} />
           </div></div>}
           <div className="home-entry-actions">
             <fieldset className="home-mode-fieldset" disabled={isBusy || editingCell}>
               <legend>O que você quer fazer?</legend>
-              <label><input type="radio" name="home-mode" value={priceMode} checked={state.mode === priceMode} onChange={() => preparation.update({ mode: priceMode })} /><span>Pesquisa de Preços</span></label>
-              <label><input type="radio" name="home-mode" value={benchmarkMode} checked={state.mode === benchmarkMode} onChange={() => preparation.update({ mode: benchmarkMode })} /><span>Benchmarking</span></label>
+              <label><input type="radio" name="home-mode" value={priceMode} checked={state.mode === priceMode} onChange={() => preparation.setMode(priceMode)} /><span>Pesquisa de Preços</span></label>
+              <label><input type="radio" name="home-mode" value={benchmarkMode} checked={state.mode === benchmarkMode} onChange={() => preparation.setMode(benchmarkMode)} /><span>Benchmarking</span></label>
             </fieldset>
             {isReview && state.mode === priceMode && <EconomicityControl disabled={isBusy || editingCell} selected={state.scope === 'economicidade_atas'} onChange={() => preparation.setScope(state.scope === 'economicidade_atas' ? 'ampla' : 'economicidade_atas')} />}
             <button className="home-primary-button home-workspace-action" type="button"
