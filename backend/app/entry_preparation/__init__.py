@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from copy import deepcopy
 from datetime import datetime, timezone
 from hashlib import sha256
 from pathlib import Path
@@ -112,7 +113,9 @@ class EntryPreparation:
     state: str = "ready"
     sources: list[PreparationSource] = field(default_factory=list)
     proposal: dict[str, Any] | None = None
+    _retained_proposal: dict[str, Any] | None = field(default=None, repr=False)
     proposal_confirmable: bool = True
+    terms_need_review: bool = False
     sdk_conversation_id: str | None = None
     table_required: bool = False
     active_task: Any | None = field(default=None, repr=False)
@@ -131,13 +134,22 @@ class EntryPreparation:
             "sources": [source.public_snapshot() for source in self.sources],
             "proposal": self.public_proposal(),
             "proposal_confirmable": self.proposal is not None and self.proposal_confirmable,
+            "terms_need_review": self.terms_need_review,
             "table_required": self.table_required,
         }
 
     @property
+    def review_context(self) -> dict[str, Any] | None:
+        # A changed input invalidates the public proposal, not its reviewed context.
+        return self.proposal if self.proposal is not None else self._retained_proposal
+
+    def set_review_context(self, proposal: dict[str, Any] | None, *, visible: bool) -> None:
+        # One proposal in either slot; no collection of prior versions.
+        self.proposal = proposal if visible else None
+        self._retained_proposal = None if visible else proposal
+
+    @property
     def item_table(self) -> PreparationSource | None:
-        if self.mode != "pesquisa_precos":
-            return None
         return next((source for source in self.sources if source.role == "items"), None)
 
     @property
@@ -250,16 +262,27 @@ class EntryPreparationStore:
         text: str | None = None,
     ) -> bool:
         changed = False
-        if mode is not None and mode != preparation.mode:
+        mode_changed = mode is not None and mode != preparation.mode
+        if mode is not None and mode_changed:
             preparation.mode = mode
             changed = True
-        if text is not None and text != preparation.text:
+        text_changed = text is not None and text != preparation.text
+        if text is not None and text_changed:
             preparation.text = text
             changed = True
         if changed:
-            preparation.table_required = False
-            preparation.proposal = None
-            preparation.proposal_confirmable = False
+            # Input changes do not resolve a pending table requirement. Only
+            # successful import or publication after re-evaluation can do that.
+            context = preparation.review_context
+            if context is not None:
+                if mode_changed:
+                    context = {**context, "modo_operacao": preparation.mode}
+                preparation.set_review_context(
+                    context, visible=not text_changed and preparation.proposal is not None,
+                )
+            if text_changed or preparation.proposal is None:
+                preparation.proposal_confirmable = False
+                preparation.terms_need_review = False
             preparation.version += 1
             preparation.updated_at = datetime.now(timezone.utc)
         return changed
@@ -268,15 +291,20 @@ class EntryPreparationStore:
     def _proposal_references_source(proposal: dict[str, Any] | None, source_id: str) -> bool:
         if proposal is None:
             return False
-        if source_id in proposal.get("fontes", []):
-            return True
-        for item in proposal.get("itens", []):
-            if source_id in item.get("source_refs", []):
-                return True
-            base = item.get("base_oficial")
-            if isinstance(base, dict) and base.get("source_ref") == source_id:
-                return True
-        return False
+        return source_id in proposal.get("fontes", []) or any(
+            source_id in item.get("source_refs", [])
+            or (isinstance(item.get("base_oficial"), dict)
+                and item["base_oficial"].get("source_ref") == source_id)
+            for item in proposal.get("itens", [])
+        )
+
+    @staticmethod
+    def _remove_item_source_refs(items: list[dict[str, Any]], source_id: str) -> None:
+        for item in items:
+            item["source_refs"] = [ref for ref in item.get("source_refs", []) if ref != source_id]
+            basis = item.get("base_oficial")
+            if isinstance(basis, dict) and basis.get("source_ref") == source_id:
+                item.update(base_oficial=None, confirmacao_excepcional=False, incluir_na_pesquisa=False)
 
     def remove_source(
         self,
@@ -289,15 +317,36 @@ class EntryPreparationStore:
         )
         if source is None:
             raise PreparationSourceNotFound(source_id)
-        affected = source.role == "items" or self._proposal_references_source(preparation.proposal, source_id)
         preparation.sources.remove(source)
         try:
             os.unlink(source.path)
         except FileNotFoundError:
             pass
-        if affected:
-            preparation.proposal = None
+        context = preparation.review_context
+        table_removed = source.role == "items"
+        if context is not None and (table_removed or self._proposal_references_source(context, source_id)):
+            proposal = deepcopy(context)
+            proposal["fontes"] = [ref for ref in proposal.get("fontes", []) if ref != source_id]
+            if table_removed:
+                proposal["itens"] = [
+                    item for item in proposal.get("itens", [])
+                    if source_id not in item.get("source_refs", [])
+                ]
+            self._remove_item_source_refs(proposal.get("itens", []), source_id)
+            from app.entry_preparation.proposal import search_basis
+
+            preparation.terms_need_review = (
+                preparation.terms_need_review or search_basis(context) != search_basis(proposal)
+            )
+            preparation.set_review_context(
+                proposal, visible=not table_removed and preparation.proposal is not None,
+            )
             preparation.proposal_confirmable = False
+        table = preparation.item_table
+        if table is not None and table.reviewed_items is not None:
+            reviewed = deepcopy(preparation.table_items)
+            self._remove_item_source_refs(reviewed, source_id)
+            table.reviewed_items = reviewed
         preparation.version += 1
         preparation.updated_at = datetime.now(timezone.utc)
         return source
@@ -338,7 +387,6 @@ class EntryPreparationStore:
             source.error = "Não foi possível reprocessar esta fonte."
 
         if became_ready:
-            preparation.proposal = None
             preparation.proposal_confirmable = False
         preparation.version += 1
         preparation.updated_at = datetime.now(timezone.utc)
@@ -461,7 +509,23 @@ class EntryPreparationStore:
                         # is discarded; it must not undo an already validated import.
                         pass
                 preparation.sources.append(source)
-                preparation.proposal = None
+                context = preparation.review_context
+                if context is not None:
+                    from app.entry_preparation.proposal import search_basis
+
+                    old_ids = {previous.source_id for previous in previous_tables}
+                    updated = {
+                        **context,
+                        "itens": deepcopy(extraction["items"]),
+                        "fontes": list(dict.fromkeys([
+                            *(ref for ref in context.get("fontes", []) if ref not in old_ids),
+                            source_id,
+                        ])),
+                    }
+                    preparation.terms_need_review = (
+                        preparation.terms_need_review or search_basis(context) != search_basis(updated)
+                    )
+                    preparation.set_review_context(updated, visible=preparation.proposal is not None)
                 preparation.proposal_confirmable = False
                 preparation.table_required = False
                 preparation.version += 1
@@ -510,8 +574,8 @@ class EntryPreparationStore:
                     warning=warning,
                 )
             preparation.sources.append(source)
-            preparation.proposal = None
-            preparation.proposal_confirmable = False
+            if source.state == "ready":
+                preparation.proposal_confirmable = False
             preparation.version += 1
             preparation.updated_at = datetime.now(timezone.utc)
             return source

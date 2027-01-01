@@ -5,6 +5,25 @@
 `tracking`: #183
 `baseline`: badf72f
 
+## Emenda #205 — referencial compartilhado
+
+As regras abaixo permanecem como histórico da #183 onde houver conflito.
+Pesquisa de Preços e Benchmarking compartilham importação, edição, participação,
+proveniência e autorização excepcional de bases oficiais. Benchmarking aceita
+zero itens ativos, unidade e quantidade desconhecidas e intenção inicial nula.
+Na ausência de tabela, até 15 itens podem ser extraídos nos dois modos. A partir
+de 16, Preços exige tabela e Benchmarking oferece importação facultativa, com aviso
+ao continuar sem itens. A edição humana não tem esse limite. Alternar a capacidade
+preserva a proposta sem nova interpretação. A utilização de itens sem unidade em
+comparações de preços exige resolução da base pelos contratos existentes.
+
+O objeto formal aplicável prevalece sobre sínteses. Lacunas documentais pertinentes
+continuam permitidas na importação. A atualização exclusiva de termos preserva
+os demais campos e considera as descrições completas dos itens pertinentes.
+Após uma reinterpretação que altera essa base e mantém os mesmos termos, a
+confirmação exige revisão explícita dos termos. A avaliação semântica real do
+agente preparatório permanece pendente de ambiente com provedor disponível.
+
 Esta é a spec consolidada do redesenho aprovado na conversa. Substitui o plano
 anterior de dois campos e interpretação de relações extensas da
 [spec original](home_item_fidelity_reference_documents_spec.md).
@@ -54,6 +73,10 @@ Mudanças no objeto ou nas descrições/composição dos itens incluídos mostra
 aviso. O usuário pode atualizar por IA, editar os termos ou confirmar explicitamente
 que os atuais continuam adequados. Confirmar com revisão pendente abre e foca
 a seção, sem enviar a confirmação. A barra genérica de qualquer edição é retirada.
+Para a revisão, a comparação considera o conteúdo normalizado dos termos, sem
+confundir reordenação, caixa ou espaços com atualização do conteúdo. A ordem
+publicada é mantida na descoberta. A atualização exclusiva por IA e a confirmação
+humana explícita continuam sendo formas válidas de revisar termos inalterados.
 
 A atualização por IA reutiliza `POST /entry-preparations/{id}/turns` com
 `search_terms_only=true` e a proposta humana atual. A aplicação aceita somente
@@ -65,16 +88,16 @@ O botão junto ao objeto “Pedir ajuste à IA” abre instruções sob demanda;
 o campo permanente de ajuste. Pontos para conferir aparecem apenas quando presentes,
 após objeto/documentos e pergunta de Benchmarking, antes dos itens/termos.
 O original textual continua preservado como fonte interna, sem duplicação visual.
-Benchmarking conserva objeto e pergunta/objetivo opcional; por decisão do usuário,
-não implementar agora suporte backend à tabela de itens nesse modo.
+Benchmarking conserva objeto e pergunta/objetivo opcional. O adiamento original
+da tabela foi superado pela #205. Ambos os modos reutilizam o importador e a
+revisão de itens existentes. Benchmarking aceita continuar sem itens.
 
 Quando há tabela válida, ela prevalece independentemente da quantidade. A aplicação
 importa as linhas diretamente, na ordem fornecida. A LLM recebe os itens como contexto
 fixo e publica os metadados, como objeto, título e termos de busca. `itens` e
-`lacunas` não fazem parte do schema solicitado à LLM nesse cenário, inclusive na
-reinterpretação. A aplicação inicia `lacunas` vazia e acrescenta somente os avisos
-determinísticos da tabela e de leitura das fontes; descarta lacunas não solicitadas
-que o modelo eventualmente publique. Sem tabela, o comportamento de lacunas permanece.
+`lacunas` permanece no schema para divergências do objeto e limitações de leitura,
+inclusive na reinterpretação. A aplicação acrescenta os avisos determinísticos
+da tabela e das fontes. As linhas importadas permanecem sob controle da aplicação.
 Não retranscreve a relação, não a altera nem a confere semanticamente contra os PDFs.
 A revisão humana continua permitindo editar os itens. Essas edições prevalecem
 também em uma reinterpretação posterior.
@@ -144,6 +167,10 @@ Sem tabela, sistemas oficiais de custos e consentimentos excepcionais conservam 
 regras. Com tabela, não há detecção automática desses sistemas: o usuário define a
 participação por `Pesquisar` ou na revisão. A aplicação não atribui base oficial por
 essa escolha, nem exige confirmação excepcional de um item simplesmente marcado `Não`.
+Na reinterpretação, o agente não pode retirar a base oficial conhecida de uma
+linha e mantê-la ativa sem revisão humana. Uma correção da base pode ser proposta
+com o item inativo; autorização incompatível não é reaproveitada. As escolhas
+explicitamente humanas permanecem sob as validações existentes.
 
 Nenhum dado legado é reescrito ou removido. O painel do Workspace mostra a descrição
 completa e ainda permite ler especificacao quando esse campo existe no registro antigo.
@@ -188,3 +215,46 @@ Resultados antigos foram inconsistentes. Maricá foi dispensado pelo usuário.
 Modelos, providers, thinking, reasoning effort, banco e processos de validação #172
 permanecem preservados. Merge/deploy não foram autorizados. Reviews adicionais
 aguardam a orientação do usuário.
+
+### Contexto durante solicitação obrigatória de tabela — #205
+
+A solicitação pode conservar a última proposta humana como contexto não confirmável. Isso não publica uma nova relação parcial. Durante a pendência, salvar a proposta ou atualizar exclusivamente os termos não promove o rascunho. A importação existente substitui as linhas, identidades e quantitativos pela tabela recebida. A interpretação posterior pode usar os metadados humanos preservados.
+
+Alterar o texto da entrada conserva o rascunho humano anterior como contexto,
+sem torná-lo atual ou confirmável; a nova entrada textual continua separada e
+pode modificar o escopo na interpretação. Se não houver proposta no servidor,
+o upload válido devolve as linhas determinísticas em `table_items`, mantendo
+`proposal=null`, para que o cliente possa preservar seus metadados humanos sem
+reutilizar linhas anteriores. Remover a tabela válida descarta as linhas vinculadas
+à fonte removida, preservando o restante do contexto humano para reinterpretar.
+Remover uma tentativa de importação falha não descarta o contexto.
+
+
+Na importação, a resposta completa (versão, fontes, proposta ou `table_items`) é
+capturada sob o lock existente, sem devolver referências mutáveis da preparação.
+A retirada expressa de uma fonte também remove suas referências dos itens
+revisados da tabela, mesmo se não houver proposta atual. A pendência de tabela
+não é alterada por uma tentativa de interpretação malsucedida; uma publicação
+válida após reavaliação do escopo ou uma importação válida resolve a pendência.
+Alterar texto ou alternar capacidades não resolve a pendência por si só.
+Em Benchmarking, uma interpretação válida sem itens pode resolvê-la, sem
+obrigar a importação. Não é possível promover o rascunho por mera troca de modo.
+Quando a mudança textual invalida a proposta pública, a última proposta fica
+somente como contexto não confirmável da mesma preparação, sem histórico de
+versões. As operações explícitas de edição, remoção de fonte e substituição de
+tabela também atualizam esse contexto. A publicação válida o substitui.
+Uma nova solicitação de tabela mantém oculto o contexto que já estava oculto.
+Quando só há contexto oculto, é preciso reinterpretar a entrada antes de
+salvar manualmente uma proposta.
+
+A retirada de base oficial ou da identidade de item anteriormente protegido
+exige revisão humana expressa. Uma correção para outra base oficial rastreável
+pode ser apresentada inativa, sem reaproveitar autorização incompatível. A
+retirada humana da fonte e a substituição explícita da tabela continuam sendo
+operações legítimas pelos contratos existentes.
+
+A descrição única identifica o bem ou serviço e preserva suas especificações
+e condições relevantes sem modificar o objeto formal. Títulos editoriais não
+são objetos formais por si sós. Unidade e quantidade contratuais não são
+inferidas do dimensionamento do serviço; correções humanas atualizam todos os
+campos afetados. Linhas importadas continuam sendo autoridade determinística.

@@ -2,6 +2,16 @@
 
 Updated: 2026-12-13. Canonical integration target: `main`.
 
+## #205 — implementação em revisão
+
+A branch `codex/issue-205-implementation` implementa fidelidade do objeto formal,
+itens compartilhados com Benchmarking e refinamentos do painel referencial.
+O aceite do usuário permanece pendente. Não houve integração ou deploy.
+A avaliação semântica real do AGY permanece pendente. A tentativa local terminou
+sem publicação. Não há `DATABASE_URL` configurada para o roteador nem serviço
+disponível em `localhost:11434` para o Ollama padrão. Os testes com agente
+simulado cobrem processamento e contratos.
+
 ## Exportação coletiva de documentos do Workspace — integração local
 
 Os dois downloads coletivos usam jobs duráveis: candidatos canônicos analisados
@@ -268,3 +278,17 @@ Railway production remains immutable. OpenAI models remain prohibited inside Mae
 ## UX #172 / Research Referential #189 — 2026-11-16
 
 #172 is closed after user acceptance of appearance, motion and Maestro UX, and a live DEV T10 mode-switch/reopen check in the existing cleaning Workspace. Mode switching is direct; it does not require initial capability confirmation. #189 tracks consultation/editing and successor revisions of the Research Referential separately. The confirmed Benchmarking object/initial question display from e31fd08 is reapplied selectively on current main, preserving later item-description behavior; no Home, runtime or evidence changes. The old ux-integration-172 remote branch was deleted after proving ancestry; issue-172-ux-finalization remains preserved.
+
+## Issue #205 — estado em 2026-12-27
+
+Worktree `.worktrees/issue-205-implementation`, branch `codex/issue-205-implementation`,
+baseline original `3b6aab3b12ccbf4a279574628aaf7418ca4464e7`. Complemento 2 aplicado.
+Probes e testes focados passaram; frontend completo 545/545, E2E 23/23, lint e build passaram.
+A suíte backend controlada registrou 1.839 aprovados, 21 ignorados e 1 timeout AGY sob carga.
+O teste passou isolado tanto no estado atual quanto na baseline 3b6aab3. Os quatro módulos
+afetados passaram 157 testes focados. Frontend 545/545, E2E 23/23, lint e build passaram.
+Pyright 1.1.414 existente no cache marcou 32 diagnósticos, sem alteração em relação à rodada
+anterior. Standards e Spec não encontraram defeito material no código.
+Commits backend 5f011ab2 e frontend c9fb7219 foram registrados localmente. A avaliação semântica real AGY segue pendente. Ollama llama3 está configurado, mas localhost:11434
+não está acessível. Sem merge, push, deploy ou produção. Detalhes em
+[verification.md](../evidence/issue-205/verification.md).

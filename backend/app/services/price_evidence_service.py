@@ -842,7 +842,12 @@ class PriceEvidenceService:
         """Persist the explicit judgment and requested use without a numeric proxy."""
         lock_progress_workspace(db, workspace_id)
         observation = self._observation(db, workspace_id, observation_id)
-        self._require_reference_target(db, workspace_id, referential_revision, reference_target_key)
+        target = self._require_reference_target(db, workspace_id, referential_revision, reference_target_key)
+        if evaluation["uso"] != "fora":
+            from app.workspace_core.referential import ReferentialRevisionService
+            if target is None:
+                raise ValueError("Alvo referencial é obrigatório para comparação.")
+            ReferentialRevisionService.require_comparison_basis(target)
         relation = _price_basis_relation({
             "mesma_base": "same_basis", "derivada_global": "derived_from_global",
             "convertida": "converted_basis", "incerta": "unclear",
@@ -1925,6 +1930,12 @@ class PriceEvidenceService:
     ) -> dict[str, Any]:
         """Return report-safe rows and policy status without legacy promotion."""
         self._workspace(db, workspace_id)
+        if reference_target_key is not None:
+            from app.workspace_core.referential import ReferentialRevisionService
+            target = self._require_reference_target(db, workspace_id, referential_revision, reference_target_key)
+            if target is None:
+                raise ValueError("Alvo referencial é obrigatório para comparação.")
+            ReferentialRevisionService.require_comparison_basis(target)
         normalized_objective = _normalize_objective(objective)
         estimator = _objective_metric(normalized_objective, metric)
         population = self.build_statistical_population(

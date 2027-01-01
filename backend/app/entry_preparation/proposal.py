@@ -11,6 +11,23 @@ from app.entry_preparation.item_table import ITEM_PATTERN, table_warnings, witho
 ExceptionConfirmationKey = tuple[str, str, str, str]
 
 
+def _review_text(value: object) -> str:
+    return " ".join(str(value or "").split()).casefold()
+
+
+def search_basis(proposal: dict) -> tuple:
+    return (
+        _review_text(proposal.get("objeto")),
+        tuple(sorted(_review_text(item.get("descricao"))
+                     for item in proposal.get("itens", []) if item.get("incluir_na_pesquisa", True))),
+    )
+
+
+def search_terms(proposal: dict) -> tuple:
+    # Compare content for review only; keep the published order for discovery.
+    return tuple(sorted({_review_text(term) for term in proposal.get("termos_busca", [])} - {""}))
+
+
 class EntryProposalValidationError(ValueError):
     def __init__(self, message: str, *, field_errors: list[dict[str, Any]] | None = None) -> None:
         super().__init__(message)
@@ -52,9 +69,9 @@ class EntryProposalItem(BaseModel):
 
     item_key: str
     numero: str = Field(description="Numeração original do item, simples ou hierárquica, como 1 ou 1.2.")
-    descricao: str = Field(description="Descrição técnica completa do item, fiel à entrada.")
-    unidade: str | None = None
-    quantidade: float | None = None
+    descricao: str = Field(description="Identidade e descrição técnica completa e autossuficiente do bem ou serviço, incluindo condições específicas relevantes, fiel à entrada.")
+    unidade: str | None = Field(default=None, description="Unidade de fornecimento sustentada pela entrada ou correção humana; null se ausente, sem inferência por contagem.")
+    quantidade: float | None = Field(default=None, description="Quantidade contratual informada na entrada ou correção humana; null se ausente. Não confundir com dimensionamento do serviço.")
     source_refs: list[str] = Field(default_factory=list)
     base_oficial: OfficialBasis | None = None
     incluir_na_pesquisa: bool = True
@@ -117,7 +134,7 @@ class EntryProposal(BaseModel):
         "Redação original do objeto formal expressamente declarado e aplicável, inclusive "
         "em texto livre. Corrija apenas artefatos inequívocos de extração e espaços. "
         "Não resuma nem acrescente itens, quantidades, justificativas ou condições. "
-        "Formule um objeto somente quando não houver definição expressa."
+        "Títulos editoriais não são objeto formal por si sós; na ausência de definição expressa, formule o objeto substantivo."
     ))
     fontes: list[str] = Field(default_factory=list)
     itens: list[EntryProposalItem] = Field(default_factory=list)
@@ -219,6 +236,7 @@ def validate_entry_proposal(
     *,
     allow_exception_confirmation: bool = False,
     preserved_exception_confirmations: frozenset[ExceptionConfirmationKey] = frozenset(),
+    allow_empty_price_items: bool = False,
 ) -> dict[str, Any]:
     try:
         proposal = EntryProposal.model_validate(payload)
@@ -282,18 +300,7 @@ def validate_entry_proposal(
             field_errors=source_errors,
         )
 
-    if proposal.modo_operacao == "benchmarking" and proposal.itens:
-        raise EntryProposalValidationError(
-            "Benchmarking não publica itens de Pesquisa de Preços nesta etapa.",
-            field_errors=[
-                {
-                    "field": "itens",
-                    "message": "use objeto e intencao_inicial opcional em Benchmarking",
-                }
-            ],
-        )
-
-    if proposal.modo_operacao == "pesquisa_precos" and not proposal.itens:
+    if proposal.modo_operacao == "pesquisa_precos" and not proposal.itens and not allow_empty_price_items:
         raise EntryProposalValidationError(
             "Pesquisa de Preços precisa propor ao menos um item para revisão humana.",
             field_errors=[
@@ -308,7 +315,21 @@ def validate_entry_proposal(
         )
 
     item_errors: list[dict[str, Any]] = []
-    if proposal.modo_operacao == "pesquisa_precos":
+    # A known official basis cannot disappear through successive model turns.
+    # A change to another traceable official basis still invalidates old consent.
+    prior_official_items = {key[0] for key in preserved_exception_confirmations}
+    prior = getattr(preparation, "proposal", None) or {}
+    prior_official_items.update(
+        item["item_key"] for item in prior.get("itens", []) if item.get("base_oficial") is not None
+    )
+    if not allow_exception_confirmation:
+        missing = prior_official_items - seen_item_keys
+        if missing:
+            item_errors.append({
+                "field": "itens",
+                "message": "preserve as identidades dos itens com base oficial para revisão humana: " + ", ".join(sorted(missing)),
+            })
+    if proposal.itens:
         for index, item in enumerate(proposal.itens):
             confirmation_key = None
             if item.base_oficial is not None:
@@ -332,6 +353,32 @@ def validate_entry_proposal(
                         ),
                     }
                 )
+            if (
+                not allow_exception_confirmation
+                and confirmation_key in preserved_exception_confirmations
+                and not (item.confirmacao_excepcional and item.incluir_na_pesquisa)
+            ):
+                item_errors.append(
+                    {
+                        "field": f"itens.{index}.confirmacao_excepcional",
+                        "message": (
+                            "preserve a autorização excepcional e a inclusão confirmadas "
+                            "pelo usuário para este item e esta base oficial"
+                        ),
+                    }
+                )
+            if (
+                not allow_exception_confirmation
+                and item.item_key in prior_official_items
+                and item.base_oficial is None
+            ):
+                item_errors.append({
+                    "field": f"itens.{index}.base_oficial",
+                    "message": (
+                        "preserve a base oficial e a identidade do item; "
+                        "registre a possível retirada da classificação em lacunas para revisão humana"
+                    ),
+                })
             if (
                 item.base_oficial is not None
                 and item.incluir_na_pesquisa

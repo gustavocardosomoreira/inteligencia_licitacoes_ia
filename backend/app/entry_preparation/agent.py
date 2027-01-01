@@ -83,9 +83,12 @@ Nos campos de referência da proposta, use o source_id retornado por listar_font
 Para objeto, preserve a redação do objeto formal expressamente declarado e aplicável
 no TR, Edital, Projeto Básico ou texto livre. Corrija apenas artefatos inequívocos
 de extração, quebras de linha e espaços. Não resuma objetos longos nem acrescente
-itens, quantidades, justificativas ou condições de execução. Formule um objeto
-claro somente quando não houver definição expressa na parte lida. Respeite
-correções e recortes humanos, preservando os demais campos. Se fontes divergirem
+itens, quantidades, justificativas ou condições de execução. Títulos editoriais,
+cabeçalhos e nomes de documentos não são definições formais do objeto por si sós.
+Na ausência de definição expressa, formule um objeto substantivo a partir dos bens
+ou serviços identificados, inclusive quando a relação extensa não for estruturada.
+Respeite correções e recortes humanos: atualize todos os campos afetados pela
+orientação mais recente e preserve os demais. Se fontes divergirem
 materialmente, registre em lacunas as redações e a base proposta para revisão,
 sem fundi-las. Se a leitura for parcial, registre a limitação e não conclua que
 o documento inteiro não contém objeto. Essas regras também valem com tabela
@@ -110,26 +113,32 @@ Prosa final sem uma publicação válida não conclui a preparação.
             "Prosa final sem uma publicação válida não conclui a preparação.",
             "Prosa final sem publicação válida ou solicitação da tabela não conclui a preparação.",
         )
-    if mode == "pesquisa_precos" and imported_items:
-        mode_text = "Modo: Pesquisa de Preços. Proponha de 1 a 4 termos técnicos de busca, sem marca."
-    elif mode == "pesquisa_precos":
-        mode_text = """
-Modo: Pesquisa de Preços. Extraia o objeto e os itens que realmente constam da entrada.
-Cada item incluído na pesquisa precisa de descrição e unidade textual não vazia.
-Durante a preparação, porém, não omita um item real só porque a unidade ainda não foi
+    extraction = ""
+    if not imported_items:
+        extraction = """
+Extraia os itens que realmente constam da entrada.
+Durante a preparação, não omita um item real só porque a unidade ainda não foi
 informada: publique esse item com unidade=null e registre a ausência em lacunas para
-revisão humana. Quantidade pode ser null quando não estiver informada; nunca invente quantidade=1,
-valor total ou código de catálogo/base oficial.
+revisão humana. Não deduza "unidade" de uma contagem ou do tipo de bem. Unidade e quantidade
+contratuais devem estar sustentadas pela entrada, inclusive pela orientação humana mais
+recente (por exemplo, "40 unidades"); atualize os campos e remova lacunas já resolvidas.
+Dimensão do escopo (equipamentos atendidos, edifícios, prazo) pertence à descrição e não
+é automaticamente quantidade de fornecimento. Quantidade pode ser null quando não estiver
+informada; nunca invente quantidade=1, valor total ou código de catálogo/base oficial.
 
 Reconstrua tabelas pelos cabeçalhos: ITEM identifica a linha, ESPECIFICAÇÃO descreve o
 objeto, UN/UF indica a unidade de fornecimento quando assim usada na tabela, QTD é a
 quantidade, e VALOR UN/TOTAL são preços. A extração pode intercalar códigos, unidade,
 quantidade e valores no meio de uma descrição longa. Não concatene essas células nem
 numeração de seção/página à descrição; preserve as características técnicas reais.
-Preserve em descricao a descrição completa do item, incluindo dimensões, cores, materiais,
-acabamento, capacidade, composição e condições de fornecimento explicitamente informadas na entrada.
-Quando houver uma descrição pronta do item, preserve a redação original, ajustando apenas
-quebras de linha e espaçamento.
+Preserve em descricao a identidade autossuficiente do bem ou serviço e sua descrição
+completa, incluindo características, dimensionamento e condições relevantes de fornecimento
+ou execução expressamente informadas. Não descarte detalhes por estarem fora do objeto formal
+nem publique apenas as especificações sem identificar o item. Quando o objeto descreve um único
+serviço, reúna sua identidade e as condições específicas dispersas no documento na descrição
+desse item, sem alterar o objeto formal. Quando houver uma descrição pronta do item, preserve
+a redação original, ajustando apenas quebras de linha e espaçamento e complementando com
+detalhes específicos de outras seções quando necessário.
 Não una itens distintos apenas por terem o mesmo nome.
 Não duplique o mesmo item quando ele reaparecer em outra seção do documento.
 Registre em lacunas as ambiguidades na identificação dos itens.
@@ -147,20 +156,32 @@ use base_oficial=null e não inclua a referência CATMAT/CATSER na descrição,
 mesmo quando apareça misturada ao texto original.
 base_oficial é reservada a referência explícita em sistema oficial de custos/preços,
 como SINAPI, SICRO ou EMOP, com sistema/código/source_ref rastreáveis. Somente nesse caso
-deixe o item excluído por padrão. Preço estimado ou orçamento do próprio documento não
-constitui, sozinho, base_oficial. Proponha de 1 a 4 termos técnicos de busca, sem marca.
+deixe o item novo excluído por padrão. Preço estimado ou orçamento do próprio documento não
+constitui, sozinho, base_oficial. Preserve a inclusão e a autorização excepcional já
+confirmadas pelo usuário quando a identidade do item e sua base oficial não mudarem.
+Não conceda uma autorização nova nem reutilize a anterior se a base oficial mudar.
+Preserve os item_key dos itens já vinculados a base oficial e não retire a classificação
+por iniciativa própria, mesmo com o item inativo. Registre eventual retirada em lacunas
+para revisão humana.
 """.strip()
+    if mode == "pesquisa_precos":
+        mode_text = "Modo: Pesquisa de Preços."
+        if not imported_items:
+            mode_text += (
+                " Na confirmação, cada item incluído precisa de descrição e unidade textual não vazia."
+            )
     else:
-        mode_text = """
-Modo: Benchmarking. Extraia os itens reais quando identificáveis, até 15 itens
-aparentes. Para uma relação extensa sem tabela, não publique uma lista parcial
-como completa. É permitido continuar sem itens e informar a limitação em lacunas.
-Unidade e quantidade desconhecidas permanecem null. intencao_inicial é opcional
-e pode ser null; não fabrique uma pergunta, Findings ou metodologia. Os termos
-não devem ser derivados de uma eventual pergunta. Aplique as mesmas regras de
-identidade, participação e bases oficiais dos itens em Pesquisa de Preços.
-""".strip()
-    return f"{common}\n\n{mode_text}"
+        mode_text = (
+            "Modo: Benchmarking. intencao_inicial é opcional e pode ser null. "
+            "Não fabrique perguntas, Findings ou metodologia. "
+            "Os termos não devem ser derivados de uma eventual pergunta."
+        )
+        if not imported_items:
+            mode_text += (
+                " Itens são facultativos; é permitido continuar sem itens. "
+                "Unidade e quantidade desconhecidas permanecem null."
+            )
+    return "\n\n".join(part for part in (common, extraction, mode_text) if part)
 
 
 class AgyEntryPreparationAgent:

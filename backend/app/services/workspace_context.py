@@ -307,11 +307,20 @@ class MaestroSnapshotAssembler:
                         selected, goals, question_progress):
         from app.price_research.cases import PriceResearchCases
         from app.services.price_evidence_service import PriceEvidenceService
+        from app.workspace_core.referential import ReferentialRevisionService
 
-        cases = PriceResearchCases(PriceEvidenceService(), self.policy, referentials)
+        evidence = PriceEvidenceService()
+        cases = PriceResearchCases(evidence, self.policy, referentials)
         rows = []
         for ref in selected:
             target = by_id[ref]
+            if error := ReferentialRevisionService.comparison_basis_error(target):
+                rows.append({
+                    "id": ref, "status": "blocked", "valid_sources": 0,
+                    "goal": goals.get(ref) or evidence.policy.target_direct_observations,
+                    "blockers": [error],
+                })
+                continue
             projection = cases.report_projection(
                 db, context, workspace_id, referential_revision=revision,
                 reference_target_key=target["key"], qualitative=True,

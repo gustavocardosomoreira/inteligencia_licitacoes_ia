@@ -2468,7 +2468,8 @@ def test_delete_source_preserves_other_source_and_invalidates_affected_proposal(
 
         assert removed.status_code == 200
         assert [source["source_id"] for source in removed.json()["sources"]] == [second["source_id"]]
-        assert removed.json()["proposal"] is None
+        assert removed.json()["proposal"]["fontes"] == []
+        assert not removed.json()["proposal_confirmable"]
     finally:
         app.dependency_overrides.pop(get_entry_preparation_agent, None)
         app.dependency_overrides.pop(get_entry_preparation_store, None)
@@ -3251,8 +3252,8 @@ def test_upload_invalidates_old_terms_until_human_revises_proposal_then_confirm_
             json={"expected_version": upload_version, "escopo_pesquisa": "ampla"},
         )
         assert proposal_version < upload_version
-        assert rejected.status_code == 422
-        assert rejected.json()["detail"]["code"] == "proposal_required"
+        assert rejected.status_code == 409
+        assert rejected.json()["detail"]["code"] == "stale_proposal"
 
         source_id = uploaded.json()["sources"][0]["source_id"]
         revised = _price_proposal(source_ids=(source_id,))
@@ -3363,3 +3364,269 @@ async def test_delete_preparation_cancels_active_turn_before_cleaning_temporarie
             app.dependency_overrides.pop(get_entry_preparation_agent, None)
             app.dependency_overrides.pop(get_entry_preparation_store, None)
             store.close()
+
+
+
+def test_publication_exposes_authoritative_term_review_status(client):
+    created = _create(client)
+    original = _price_proposal()
+    changed = json.loads(json.dumps(original))
+    changed["itens"][0]["descricao"] = "Água mineral de 10 litros"
+    agent = _SequencedPublishingAgent(original, changed)
+    app.dependency_overrides[get_entry_preparation_agent] = lambda: agent
+    url = f"/api/entry-preparations/{created['preparation_id']}"
+    headers = {"X-Preparation-Token": created["token"]}
+    try:
+        first = client.post(url + "/turns", headers=headers, json={"expected_version": created["version"]})
+        first_publication = next(payload for event, payload in _sse_events(first) if event == "proposal")
+        assert first_publication["terms_need_review"] is False
+        second = client.post(url + "/turns", headers=headers, json={"expected_version": first_publication["version"]})
+        second_publication = next(payload for event, payload in _sse_events(second) if event == "proposal")
+        assert second_publication["terms_need_review"] is True
+        assert client.get(url, headers=headers).json()["terms_need_review"] is True
+    finally:
+        app.dependency_overrides.pop(get_entry_preparation_agent, None)
+
+
+
+def test_benchmark_without_items_can_supply_context_when_reinterpreting_as_prices(client):
+    created = _create(client, mode="benchmarking")
+    original = _benchmark_proposal()
+    edited = {**original, "modo_operacao": "pesquisa_precos", "objeto": "Objeto humano"}
+    final = {**_price_proposal(), "objeto": edited["objeto"]}
+
+    class _ModeSwitchAgent(_SequencedPublishingAgent):
+        async def run_resume(self, preparation, publish_proposal, *, message=""):
+            self.received = json.loads(json.dumps(preparation.proposal))
+            self.empty_publication = publish_proposal(edited)
+            return await super().run_resume(preparation, publish_proposal, message=message)
+
+    agent = _ModeSwitchAgent(original, final)
+    app.dependency_overrides[get_entry_preparation_agent] = lambda: agent
+    url = f"/api/entry-preparations/{created['preparation_id']}"
+    headers = {"X-Preparation-Token": created["token"]}
+    try:
+        first = client.post(url + "/turns", headers=headers, json={"expected_version": created["version"]})
+        version = next(payload["version"] for event, payload in _sse_events(first) if event == "proposal")
+        switched = client.patch(url, headers=headers, json={"expected_version": version,
+                                                            "modo_operacao": "pesquisa_precos"})
+        assert switched.status_code == 200, switched.text
+        uploaded = client.post(url + "/files", headers=headers,
+                               files={"files": ("tr.pdf", _pdf_bytes("Objeto formal"), "application/pdf")})
+        assert uploaded.status_code == 201, uploaded.text
+        resumed = client.post(url + "/turns", headers=headers,
+                              json={"expected_version": uploaded.json()["version"], "proposal": edited})
+        assert resumed.status_code == 200, resumed.text
+        assert agent.received["objeto"] == "Objeto humano"
+        assert agent.received["itens"] == []
+        assert agent.empty_publication["status"] == "erro"
+        assert _sse_events(resumed)[-1][1]["status"] == "completed"
+        assert client.get(url, headers=headers).json()["proposal"]["itens"] == final["itens"]
+    finally:
+        app.dependency_overrides.pop(get_entry_preparation_agent, None)
+
+
+def test_reinterpretation_does_not_treat_carried_terms_as_reviewed_after_text_reset(client):
+    created = _create(client)
+    original = _price_proposal()
+    carried = {**original, "objeto": "Objeto corrigido pelo usuário"}
+    agent = _SequencedPublishingAgent(original, carried)
+    app.dependency_overrides[get_entry_preparation_agent] = lambda: agent
+    url = f"/api/entry-preparations/{created['preparation_id']}"
+    headers = {"X-Preparation-Token": created["token"]}
+    try:
+        first = client.post(url + "/turns", headers=headers, json={"expected_version": created["version"]})
+        version = next(payload["version"] for event, payload in _sse_events(first) if event == "proposal")
+        reset = client.patch(url, headers=headers, json={"expected_version": version, "texto": "Nova necessidade"})
+        assert reset.status_code == 200, reset.text
+        assert reset.json()["proposal"] is None
+        resumed = client.post(url + "/turns", headers=headers,
+                              json={"expected_version": reset.json()["version"], "proposal": carried})
+        assert _sse_events(resumed)[-1][1]["status"] == "completed"
+        assert client.get(url, headers=headers).json()["terms_need_review"] is True
+    finally:
+        app.dependency_overrides.pop(get_entry_preparation_agent, None)
+
+
+
+@pytest.mark.parametrize("mode", ["pesquisa_precos", "benchmarking"])
+@pytest.mark.parametrize("still_confirmed", [False, True])
+def test_resume_cannot_revoke_human_exception_for_unchanged_official_basis(client, mode, still_confirmed):
+    created = _create(client, mode=mode)
+    url = f"/api/entry-preparations/{created['preparation_id']}"
+    headers = {"X-Preparation-Token": created["token"]}
+    uploaded = client.post(url + "/files", headers=headers,
+                           files={"files": ("base.pdf", _pdf_bytes("SINAPI 123456"), "application/pdf")})
+    source_id = uploaded.json()["sources"][0]["source_id"]
+    authorized = _official_basis_proposal(source_id, include=True, confirmed=True)
+    authorized["modo_operacao"] = mode
+    initial = _official_basis_proposal(source_id, include=False, confirmed=False)
+    initial["modo_operacao"] = mode
+    revoked = json.loads(json.dumps(authorized))
+    revoked["itens"][0].update(incluir_na_pesquisa=False, confirmacao_excepcional=still_confirmed)
+    agent = _SequencedPublishingAgent(initial, revoked)
+    app.dependency_overrides[get_entry_preparation_agent] = lambda: agent
+    try:
+        first = client.post(url + "/turns", headers=headers, json={"expected_version": uploaded.json()["version"]})
+        version = next(payload["version"] for event, payload in _sse_events(first) if event == "proposal")
+        edited = client.put(url + "/proposal", headers=headers,
+                            json={"expected_version": version, "proposal": authorized,
+                                  "termos_busca_revisados": True})
+        assert edited.status_code == 200, edited.text
+        resumed = client.post(url + "/turns", headers=headers,
+                              json={"expected_version": edited.json()["version"]})
+        assert agent.resume_publication["status"] == "erro"
+        assert _sse_events(resumed)[-1][1]["status"] == "failed"
+        current = client.get(url, headers=headers).json()
+        assert current["proposal"]["itens"][0]["confirmacao_excepcional"] is True
+        assert current["proposal"]["itens"][0]["incluir_na_pesquisa"] is True
+        # Explicit human deactivation remains available.
+        revoked["itens"][0]["confirmacao_excepcional"] = False
+        deactivated = client.put(url + "/proposal", headers=headers,
+                                 json={"expected_version": current["version"], "proposal": revoked,
+                                       "termos_busca_revisados": True})
+        assert deactivated.status_code == 200, deactivated.text
+        assert deactivated.json()["proposal"]["itens"][0]["confirmacao_excepcional"] is False
+    finally:
+        app.dependency_overrides.pop(get_entry_preparation_agent, None)
+
+
+def test_resume_can_correct_official_basis_without_reusing_prior_authorization(client):
+    created = _create(client)
+    url = f"/api/entry-preparations/{created['preparation_id']}"
+    headers = {"X-Preparation-Token": created["token"]}
+    uploaded = client.post(url + "/files", headers=headers,
+                           files={"files": ("base.pdf", _pdf_bytes("SINAPI 123456 / 654321"), "application/pdf")})
+    source_id = uploaded.json()["sources"][0]["source_id"]
+    authorized = _official_basis_proposal(source_id, include=True, confirmed=True)
+    corrected = _official_basis_proposal(source_id, include=False, confirmed=False)
+    corrected["itens"][0]["base_oficial"]["codigo"] = "654321"
+    agent = _SequencedPublishingAgent(_price_proposal(source_ids=(source_id,)), corrected)
+    app.dependency_overrides[get_entry_preparation_agent] = lambda: agent
+    try:
+        first = client.post(url + "/turns", headers=headers, json={"expected_version": uploaded.json()["version"]})
+        version = next(payload["version"] for event, payload in _sse_events(first) if event == "proposal")
+        edited = client.put(url + "/proposal", headers=headers,
+                            json={"expected_version": version, "proposal": authorized})
+        assert edited.status_code == 200, edited.text
+        resumed = client.post(url + "/turns", headers=headers,
+                              json={"expected_version": edited.json()["version"]})
+        assert _sse_events(resumed)[-1][1]["status"] == "completed"
+        item = client.get(url, headers=headers).json()["proposal"]["itens"][0]
+        assert item["base_oficial"]["codigo"] == "654321"
+        assert item["confirmacao_excepcional"] is False
+        assert item["incluir_na_pesquisa"] is False
+    finally:
+        app.dependency_overrides.pop(get_entry_preparation_agent, None)
+
+@pytest.mark.parametrize("mode", ["pesquisa_precos", "benchmarking"])
+@pytest.mark.parametrize("authorized", [False, True])
+@pytest.mark.parametrize("keep_active", [False, True])
+def test_resume_cannot_drop_official_basis_and_bypass_participation_review(client, mode, authorized, keep_active):
+    created = _create(client, mode=mode)
+    url = f"/api/entry-preparations/{created['preparation_id']}"
+    headers = {"X-Preparation-Token": created["token"]}
+    uploaded = client.post(url + "/files", headers=headers,
+                           files={"files": ("base.pdf", _pdf_bytes("SINAPI 123456"), "application/pdf")})
+    source_id = uploaded.json()["sources"][0]["source_id"]
+    initial = _official_basis_proposal(source_id, include=False, confirmed=False)
+    initial["modo_operacao"] = mode
+    reviewed = _official_basis_proposal(source_id, include=authorized, confirmed=authorized)
+    reviewed["modo_operacao"] = mode
+    corrected = json.loads(json.dumps(reviewed))
+    corrected["itens"][0].update(base_oficial=None, confirmacao_excepcional=False,
+                                  incluir_na_pesquisa=keep_active)
+    agent = _SequencedPublishingAgent(initial, corrected)
+    app.dependency_overrides[get_entry_preparation_agent] = lambda: agent
+    try:
+        first = client.post(url + "/turns", headers=headers, json={"expected_version": uploaded.json()["version"]})
+        version = next(payload["version"] for event, payload in _sse_events(first) if event == "proposal")
+        edited = client.put(url + "/proposal", headers=headers,
+                            json={"expected_version": version, "proposal": reviewed, "termos_busca_revisados": True})
+        assert edited.status_code == 200, edited.text
+        resumed = client.post(url + "/turns", headers=headers, json={"expected_version": edited.json()["version"]})
+        current = client.get(url, headers=headers).json()["proposal"]["itens"][0]
+        # Dropping the basis even on an inactive row loses protection on the
+        # next turn. Only an explicit human review may remove it.
+        assert _sse_events(resumed)[-1][1]["status"] == "failed"
+        assert any(error["field"] == "itens.0.base_oficial" for error in agent.resume_publication["field_errors"])
+        assert current["base_oficial"] == reviewed["itens"][0]["base_oficial"]
+        assert current["confirmacao_excepcional"] is authorized
+        assert current["incluir_na_pesquisa"] is authorized
+        if not keep_active:
+            # A later reinterpretation cannot exploit the rejected withdrawal.
+            agent.resumed_proposal = json.loads(json.dumps(corrected))
+            agent.resumed_proposal["itens"][0]["incluir_na_pesquisa"] = True
+            latest = client.get(url, headers=headers).json()
+            retried = client.post(url + "/turns", headers=headers, json={"expected_version": latest["version"]})
+            assert _sse_events(retried)[-1][1]["status"] == "failed"
+            # The same correction is permitted when explicitly saved by a human.
+            human = client.put(url + "/proposal", headers=headers, json={
+                "expected_version": latest["version"], "proposal": corrected, "termos_busca_revisados": True,
+            })
+            assert human.status_code == 200, human.text
+            assert human.json()["proposal"]["itens"][0]["base_oficial"] is None
+    finally:
+        app.dependency_overrides.pop(get_entry_preparation_agent, None)
+
+@pytest.mark.parametrize("operation", ["agent", "manual"])
+def test_reordering_same_search_terms_does_not_review_a_changed_basis(client, operation):
+    created = _create(client)
+    url = f"/api/entry-preparations/{created['preparation_id']}"
+    headers = {"X-Preparation-Token": created["token"]}
+    original = _price_proposal()
+    original["termos_busca"] = ["água mineral", "garrafão de água"]
+    changed = json.loads(json.dumps(original))
+    changed.update(objeto="Aquisição de outros materiais", termos_busca=["Garrafão  de água", "ÁGUA MINERAL"])
+    agent = _SequencedPublishingAgent(original, changed)
+    app.dependency_overrides[get_entry_preparation_agent] = lambda: agent
+    try:
+        first = client.post(url + "/turns", headers=headers, json={"expected_version": created["version"]})
+        version = next(payload["version"] for event, payload in _sse_events(first) if event == "proposal")
+        if operation == "agent":
+            resumed = client.post(url + "/turns", headers=headers, json={"expected_version": version})
+            assert _sse_events(resumed)[-1][1]["status"] == "completed"
+            snapshot = client.get(url, headers=headers).json()
+            assert snapshot["terms_need_review"] is True
+            # The order itself is preserved for discovery; only review equality is unordered.
+            assert snapshot["proposal"]["termos_busca"] == changed["termos_busca"]
+            version = snapshot["version"]
+        else:
+            rejected = client.put(url + "/proposal", headers=headers,
+                                  json={"expected_version": version, "proposal": changed})
+            assert rejected.status_code == 422
+            assert rejected.json()["detail"]["code"] == "stale_search_terms"
+        accepted = client.put(url + "/proposal", headers=headers,
+                              json={"expected_version": version, "proposal": changed,
+                                    "termos_busca_revisados": True})
+        assert accepted.status_code == 200, accepted.text
+        assert accepted.json()["terms_need_review"] is False
+    finally:
+        app.dependency_overrides.pop(get_entry_preparation_agent, None)
+
+
+@pytest.mark.parametrize("mode", ["pesquisa_precos", "benchmarking"])
+def test_resume_cannot_replace_protected_item_identity(client, mode):
+    created = _create(client, mode=mode)
+    url = f"/api/entry-preparations/{created['preparation_id']}"
+    headers = {"X-Preparation-Token": created["token"]}
+    uploaded = client.post(url + "/files", headers=headers, files={
+        "files": ("base.pdf", _pdf_bytes("SINAPI 123456"), "application/pdf"),
+    }).json()
+    source_id = uploaded["sources"][0]["source_id"]
+    initial = _official_basis_proposal(source_id, include=False, confirmed=False)
+    initial["modo_operacao"] = mode
+    replacement = json.loads(json.dumps(initial))
+    replacement["itens"][0].update(item_key="new-key", base_oficial=None, incluir_na_pesquisa=True)
+    agent = _SequencedPublishingAgent(initial, replacement)
+    app.dependency_overrides[get_entry_preparation_agent] = lambda: agent
+    try:
+        events = _sse_events(client.post(url + "/turns", headers=headers, json={"expected_version": uploaded["version"]}))
+        version = next(data["version"] for name, data in events if name == "proposal")
+        resumed = client.post(url + "/turns", headers=headers, json={"expected_version": version})
+        assert _sse_events(resumed)[-1][1]["status"] == "failed"
+        current = client.get(url, headers=headers).json()["proposal"]["itens"][0]
+        assert current["item_key"] == initial["itens"][0]["item_key"]
+        assert current["base_oficial"] == initial["itens"][0]["base_oficial"]
+    finally:
+        app.dependency_overrides.pop(get_entry_preparation_agent, None)

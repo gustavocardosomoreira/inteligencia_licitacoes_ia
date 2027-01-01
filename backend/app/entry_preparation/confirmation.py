@@ -145,6 +145,10 @@ class EntryConfirmationService:
                 "A preparação mudou; recarregue o snapshot atual.",
                 retryable=True,
             )
+        if preparation.table_required:
+            raise EntryConfirmationError(
+                "table_required", "Envie a tabela de itens antes de confirmar a proposta.",
+            )
         if preparation.proposal is None:
             raise EntryConfirmationError(
                 "proposal_required",
@@ -155,6 +159,12 @@ class EntryConfirmationService:
                 "stale_proposal",
                 "A última proposta não corresponde à correção mais recente; conclua uma nova interpretação antes de confirmar.",
                 retryable=True,
+            )
+        if preparation.terms_need_review:
+            raise EntryConfirmationError(
+                "stale_search_terms",
+                "Revise os termos de busca após alterar o objeto ou os itens.",
+                field_errors=[{"field": "termos_busca", "message": "revisão explícita necessária"}],
             )
         failed_sources = [source for source in preparation.sources if source.state == "failed"]
         if failed_sources:
