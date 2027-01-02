@@ -10,6 +10,8 @@ import uuid
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.workspace_core import ConversationCases, ExecutionContext
+from app.services.workspace_activity import acquire_workspace_activity
+from app.db.workspace_models import Workspace
 
 
 T = TypeVar("T")
@@ -49,16 +51,29 @@ class ConversationLease:
         self._consumer_outcome_status: str | None = None
         self._closed = False
         self._readiness_result: dict[str, object] | None = None
+        self._activity_guard = None
 
     def acquire(self) -> bool:
-        with self.session_factory() as db:
-            return self.cases.acquire_lease(
-                db,
-                self.context,
-                self.workspace_id,
-                self.token,
-                self.conversation_id,
-            )
+        guard = acquire_workspace_activity(self.workspace_id)
+        if guard is None:
+            return False
+        try:
+            with self.session_factory() as db:
+                workspace = db.get(Workspace, self.workspace_id)
+                if workspace is None or workspace.deleted_at is not None:
+                    guard.close()
+                    return False
+                acquired = self.cases.acquire_lease(
+                    db, self.context, self.workspace_id, self.token, self.conversation_id,
+                )
+        except BaseException:
+            guard.close()
+            raise
+        if not acquired:
+            guard.close()
+            return False
+        self._activity_guard = guard
+        return True
 
     async def start(self, interval_seconds: int = 60) -> None:
         async def renew_forever():
@@ -155,6 +170,12 @@ class ConversationLease:
             reason = "turn_not_terminal"
         else:
             reason = "lease_not_owned"
+        if self._activity_guard is not None and self._consumer_cleanup_succeeded is True:
+            self._activity_guard.close()
+            self._activity_guard = None
+        elif self._activity_guard is not None:
+            self._activity_guard.retain_until_exit()
+            self._activity_guard = None
         self._readiness_result = {
             "turn_id": self.token,
             "outcome_status": self._consumer_outcome_status,

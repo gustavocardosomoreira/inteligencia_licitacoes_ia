@@ -96,6 +96,11 @@ def _initialize_runtime():
             "Reconciled %d orphaned workspace turn(s) after process restart.",
             reconciled_turns,
         )
+    try:
+        from app.api.workspace_endpoints import _purge_workspace_trash
+        _purge_workspace_trash()
+    except Exception:
+        logger.exception("Workspace trash maintenance failed at startup")
     if os.environ.get("E2E_TEST_MODE", "").strip().lower() not in {"1", "true", "yes", "on"}:
         scheduler.wake(reason="startup")
         initial_discovery_waker.wake_pending()

@@ -2,6 +2,66 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { useWorkspaceStore } from './workspaceStore';
 
+describe('workspace trash', () => {
+  const initialState = useWorkspaceStore.getState();
+  afterEach(() => useWorkspaceStore.setState(initialState));
+
+  it('removes a workspace from history and closes its active cache after deletion', async () => {
+    useWorkspaceStore.setState({ currentWorkspace: { id: 'a' }, workspacesHistory: [{ id: 'a' }, { id: 'b' }] });
+    vi.stubGlobal('fetch', vi.fn()
+      .mockResolvedValueOnce({ ok: true, status: 204 })
+      .mockResolvedValueOnce({ ok: true, json: async () => [{ id: 'a' }] }));
+    await useWorkspaceStore.getState().moveWorkspaceToTrash('a');
+    expect(fetch).toHaveBeenCalledWith('/api/workspace/a', { method: 'DELETE' });
+    expect(useWorkspaceStore.getState().currentWorkspace).toBeNull();
+    expect(useWorkspaceStore.getState().workspacesHistory).toEqual([{ id: 'b' }]);
+    expect(useWorkspaceStore.getState().workspaceTrash).toEqual([{ id: 'a' }]);
+  });
+
+  it('preserves active and trash state when restoration is blocked', async () => {
+    useWorkspaceStore.setState({ workspaceTrash: [{ id: 'a' }] });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: false, json: async () => ({ detail: { code: 'expired', message: 'Prazo encerrado.' } }),
+    }));
+    await expect(useWorkspaceStore.getState().restoreWorkspace('a')).rejects.toThrow('Prazo encerrado.');
+    expect(useWorkspaceStore.getState().workspaceTrash).toEqual([{ id: 'a' }]);
+  });
+
+  it('ignores an older trash response after restoration even if history refresh fails', async () => {
+    let finishTrash;
+    const oldTrash = new Promise(resolve => { finishTrash = resolve; });
+    useWorkspaceStore.setState({ workspaceTrash: [{ id: 'a', display_title: 'Notebooks' }], workspacesHistory: [] });
+    vi.stubGlobal('fetch', vi.fn(async (url, options) => {
+      if (String(url).endsWith('/workspaces/trash')) return oldTrash;
+      if (options?.method === 'POST') return { ok: true, status: 204 };
+      return { ok: false, status: 503 };
+    }));
+    const loading = useWorkspaceStore.getState().fetchWorkspaceTrash();
+    await useWorkspaceStore.getState().restoreWorkspace('a');
+    finishTrash({ ok: true, json: async () => [{ id: 'a', display_title: 'Notebooks' }] });
+    await loading;
+    expect(useWorkspaceStore.getState()).toMatchObject({
+      workspaceTrash: [], workspacesHistory: [{ id: 'a', display_title: 'Notebooks' }], isLoadingWorkspaceTrash: false,
+    });
+  });
+
+  it('ignores an older history response after moving a workspace to trash', async () => {
+    let finishHistory;
+    const oldHistory = new Promise(resolve => { finishHistory = resolve; });
+    useWorkspaceStore.setState({ workspacesHistory: [{ id: 'a' }] });
+    vi.stubGlobal('fetch', vi.fn(async (url, options) => {
+      if (String(url).endsWith('/workspaces')) return oldHistory;
+      if (options?.method === 'DELETE') return { ok: true, status: 204 };
+      return { ok: true, json: async () => [{ id: 'a' }] };
+    }));
+    const loading = useWorkspaceStore.getState().fetchWorkspacesHistory();
+    await useWorkspaceStore.getState().moveWorkspaceToTrash('a');
+    finishHistory({ ok: true, json: async () => [{ id: 'a' }] });
+    await loading;
+    expect(useWorkspaceStore.getState().workspacesHistory).toEqual([]);
+  });
+});
+
 afterEach(() => {
   useWorkspaceStore.getState().pncpQueueEngine.reset();
   vi.restoreAllMocks();

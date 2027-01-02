@@ -19,7 +19,9 @@ from app.workspace_core.execution import (
 from app.workspace_core.referential import ReferentialRevisionService
 
 
-router = APIRouter(prefix="/api/workspace", tags=["Price Evidence"])
+from app.api.execution_dependencies import require_active_workspace
+
+router = APIRouter(prefix="/api/workspace", tags=["Price Evidence"], dependencies=[Depends(require_active_workspace)])
 
 
 class PriceObservationRequest(BaseModel):

@@ -165,7 +165,7 @@ class WorkspaceDocumentExportService:
         scope: DocumentExportScope,
         candidate_ids: Sequence[int] | None = None,
     ) -> list[int]:
-        if db.query(Workspace.id).filter(Workspace.id == workspace_id).first() is None:
+        if db.query(Workspace.id).filter(Workspace.id == workspace_id, Workspace.deleted_at.is_(None)).first() is None:
             raise DocumentExportSelectionInvalid("Workspace não encontrado.")
         if scope == "selected":
             return self._resolve_selected(db, workspace_id, candidate_ids)
@@ -233,6 +233,9 @@ class WorkspaceDocumentExportService:
         scope: DocumentExportScope,
         candidate_ids: Sequence[int] | None = None,
     ) -> tuple[WorkspaceDocumentExport, bool]:
+        workspace = db.query(Workspace).filter_by(id=workspace_id).with_for_update().first()
+        if workspace is None or workspace.deleted_at is not None:
+            raise DocumentExportSelectionInvalid("Workspace não encontrado.")
         resolved_ids = self.resolve_candidate_ids(db, workspace_id, scope, candidate_ids)
         signature = self._signature(resolved_ids)
         active = (

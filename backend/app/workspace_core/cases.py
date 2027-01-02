@@ -134,6 +134,7 @@ class WorkspaceLifecycleCases(_ScopedCases):
         self._authorize(context, action="workspace.list")
         return (
             db.query(Workspace)
+            .filter(Workspace.deleted_at.is_(None))
             .order_by(Workspace.created_at.desc())
             .offset(offset)
             .limit(limit)
@@ -142,7 +143,8 @@ class WorkspaceLifecycleCases(_ScopedCases):
 
     def get(self, db: Session, context: ExecutionContext, workspace_id: str) -> Optional[Workspace]:
         self._authorize(context, action="workspace.read", workspace_id=workspace_id)
-        return self._service.get_workspace(db, workspace_id)
+        workspace = self._service.get_workspace(db, workspace_id)
+        return workspace if workspace is not None and workspace.deleted_at is None else None
 
     def list_candidates(
         self,

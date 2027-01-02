@@ -430,19 +430,73 @@ export function HomePage({ preparation = homePreparation }) {
   const loadWorkspace = useWorkspaceStore(store => store.loadWorkspace);
   const workspaces = useWorkspaceStore(store => store.workspacesHistory || []);
   const fetchWorkspacesHistory = useWorkspaceStore(store => store.fetchWorkspacesHistory);
+  const fetchWorkspaceTrash = useWorkspaceStore(store => store.fetchWorkspaceTrash);
+  const workspaceTrash = useWorkspaceStore(store => store.workspaceTrash);
+  const trashError = useWorkspaceStore(store => store.workspaceTrashError);
+  const loadingTrash = useWorkspaceStore(store => store.isLoadingWorkspaceTrash);
+  const moveWorkspaceToTrash = useWorkspaceStore(store => store.moveWorkspaceToTrash);
+  const restoreWorkspace = useWorkspaceStore(store => store.restoreWorkspace);
   const currentWorkspace = useWorkspaceStore(store => store.currentWorkspace);
   const [historyLoaded, setHistoryLoaded] = useState(false);
   const [openingWorkspace, setOpeningWorkspace] = useState(false);
   const [adjustmentOpen, setAdjustmentOpen] = useState(false);
   const [editingCell, setEditingCell] = useState(false);
+  const [trashTarget, setTrashTarget] = useState(null);
+  const [trashOpen, setTrashOpen] = useState(false);
+  const [trashAction, setTrashAction] = useState({ busy: false, error: null, notice: null });
+  const trashDialog = useRef(null);
+  const trashModal = useRef(null);
+  const trashTrigger = useRef(null);
+  const trashLinkTrigger = useRef(null);
   const gridCommit = useRef(null);
   const opened = useRef(null);
 
   useEffect(() => {
     let active = true;
     Promise.resolve(fetchWorkspacesHistory()).finally(() => { if (active) setHistoryLoaded(true); });
+    fetchWorkspaceTrash();
     return () => { active = false; };
-  }, [fetchWorkspacesHistory]);
+  }, [fetchWorkspacesHistory, fetchWorkspaceTrash]);
+
+  useEffect(() => {
+    if (trashTarget) trashDialog.current?.showModal();
+    else if (trashTrigger.current) {
+      trashTrigger.current.focus();
+      trashTrigger.current = null;
+    }
+  }, [trashTarget]);
+
+  useEffect(() => {
+    if (trashOpen) trashModal.current?.showModal();
+    else if (trashLinkTrigger.current) {
+      trashLinkTrigger.current.focus();
+      trashLinkTrigger.current = null;
+    }
+  }, [trashOpen]);
+
+  const confirmTrash = async () => {
+    if (!trashTarget || trashAction.busy) return;
+    setTrashAction({ busy: true, error: null, notice: null });
+    try {
+      await moveWorkspaceToTrash(trashTarget.id);
+      trashTrigger.current = null;
+      setTrashTarget(null);
+      setTrashAction({ busy: false, error: null, notice: 'Workspace movido para a lixeira.' });
+    } catch (error) {
+      setTrashAction({ busy: false, error: error.message, notice: null });
+    }
+  };
+
+  const restoreFromTrash = async id => {
+    if (trashAction.busy) return;
+    setTrashAction({ busy: true, error: null, notice: null });
+    try {
+      await restoreWorkspace(id);
+      setTrashAction({ busy: false, error: null, notice: 'Workspace restaurado.' });
+    } catch (error) {
+      setTrashAction({ busy: false, error: error.message, notice: null });
+    }
+  };
 
   const openConfirmedWorkspace = useCallback(async () => {
     const id = state.confirmed?.workspace_id;
@@ -556,13 +610,68 @@ export function HomePage({ preparation = homePreparation }) {
               const title = workspace.display_title || workspace.titulo_workspace || workspace.descricao_necessidade || 'Workspace';
               const total = Number(workspace.total_candidates);
               const mode = workspace.modo_operacao === benchmarkMode ? 'BENCHMARKING' : 'PESQUISA DE PREÇOS';
-              return <button className="home-recent-card" type="button" key={workspace.id} onClick={() => loadWorkspace(workspace.id)} aria-label={`Abrir Workspace: ${title}`}>
+              return <div className="home-workspace-card" key={workspace.id}><button className="home-recent-card" type="button" onClick={() => loadWorkspace(workspace.id)} aria-label={`Abrir Workspace: ${title}`}>
                 <span className="home-workspace-meta"><strong>{Number.isFinite(total) ? `${total} contratações` : 'Workspace'}</strong><span>{mode}</span></span>
                 <span className="home-workspace-title">{title}</span>
                 <span className="home-workspace-footer"><span>{formatDate(workspace.created_at) || 'Data indisponível'}</span><span>Abrir <ArrowRight size={14} /></span></span>
-              </button>;
+              </button><button className="home-card-trash-btn" type="button" disabled={trashAction.busy}
+                aria-label={`Mover para a lixeira: ${title}`} aria-haspopup="dialog" onClick={event => {
+                  event.stopPropagation();
+                  trashTrigger.current = event.currentTarget;
+                  setTrashAction({ busy: false, error: null, notice: null });
+                  setTrashTarget({ id: workspace.id, title });
+                }}><Trash2 size={13} aria-hidden="true" /></button></div>;
             })}</div>}
+        <div className="home-trash-footer">
+          {trashAction.notice && !trashOpen && <span role="status">{trashAction.notice}</span>}
+          {trashAction.error && !trashTarget && !trashOpen && <span role="alert">{trashAction.error}</span>}
+          <button type="button" className="home-trash-trigger" aria-haspopup="dialog" onClick={event => {
+            trashLinkTrigger.current = event.currentTarget;
+            setTrashAction({ busy: false, error: null, notice: null });
+            setTrashOpen(true);
+          }}><Trash2 size={12} aria-hidden="true" /> Lixeira{workspaceTrash.length > 0 && <span>({workspaceTrash.length})</span>}</button>
+        </div>
       </section>
+      {trashOpen && <dialog ref={trashModal} className="home-trash-modal" aria-labelledby="home-trash-modal-title"
+        aria-describedby="home-trash-modal-description" onCancel={event => {
+          event.preventDefault();
+          if (!trashAction.busy) setTrashOpen(false);
+        }}>
+        <div className="home-trash-modal-heading">
+          <div>
+            <h2 id="home-trash-modal-title">Lixeira</h2>
+            <p id="home-trash-modal-description">Itens disponíveis para restauração por até 30 dias</p>
+          </div>
+          <button type="button" className="home-trash-modal-close" disabled={trashAction.busy}
+            onClick={() => setTrashOpen(false)}>Fechar</button>
+        </div>
+        {loadingTrash ? <p className="home-recent-empty" role="status">Carregando lixeira…</p>
+          : trashError ? <div role="alert">{trashError} <button type="button" className="home-text-action" onClick={fetchWorkspaceTrash}>Tentar novamente</button></div>
+            : workspaceTrash.length === 0 ? <p className="home-trash-modal-empty">A lixeira está vazia.</p>
+              : <div className="home-trash-modal-list">{workspaceTrash.map(workspace => {
+                const title = workspace.display_title || workspace.descricao_necessidade || 'Workspace';
+                return <div className="home-trash-modal-row" key={workspace.id}>
+                  <div><strong>{title}</strong><span>Exclusão definitiva em {formatDate(workspace.expires_at) || 'data indisponível'}</span></div>
+                  <button type="button" className="home-trash-restore" disabled={trashAction.busy}
+                    aria-label={`Restaurar Workspace: ${title}`} onClick={() => restoreFromTrash(workspace.id)}>Restaurar</button>
+                </div>;
+              })}</div>}
+        {trashAction.notice && <p className="home-trash-modal-notice" role="status">{trashAction.notice}</p>}
+        {trashAction.error && <p className="home-trash-modal-error" role="alert">{trashAction.error}</p>}
+      </dialog>}
+      {trashTarget && <dialog ref={trashDialog} className="home-trash-dialog" aria-labelledby="home-trash-dialog-title"
+        aria-describedby="home-trash-dialog-description" onCancel={event => {
+          event.preventDefault();
+          if (!trashAction.busy) { setTrashTarget(null); setTrashAction({ busy: false, error: null, notice: null }); }
+        }}>
+        <h2 id="home-trash-dialog-title">Mover para a lixeira?</h2>
+        <p id="home-trash-dialog-description">“{trashTarget.title}” ficará na lixeira por até 30 dias. Você poderá restaurá-lo nesse período.</p>
+        {trashAction.error && <p role="alert">{trashAction.error}</p>}
+        <div className="home-trash-dialog-actions">
+          <button type="button" autoFocus disabled={trashAction.busy} onClick={() => { setTrashTarget(null); setTrashAction({ busy: false, error: null, notice: null }); }}>Cancelar</button>
+          <button type="button" disabled={trashAction.busy} onClick={confirmTrash}>{trashAction.busy ? 'Movendo…' : 'Confirmar movimento'}</button>
+        </div>
+      </dialog>}
     </>}
   </div>;
 }
