@@ -263,6 +263,23 @@ describe('ConfigPage visual refresh', () => {
     expect(screen.getByRole('button', { name: 'Excluir provider' })).toBeDefined();
   });
 
+  it('asks for confirmation before removing a provider and cancels on Escape', async () => {
+    const fetchMock = installFetchMock();
+    render(<ConfigPage />);
+    await screen.findByText('OpenRouter fallback');
+    fireEvent.click(screen.getByRole('button', { name: 'Abrir configurações completas do RouterLLM' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Mais configurações para OpenRouter fallback' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Excluir provider' }));
+    const dialog = screen.getByRole('dialog', { name: 'Remover provedor?' });
+    expect(dialog.textContent).toContain('OpenRouter fallback');
+    expect(fetchMock.mock.calls.some(([, options]) => options?.method === 'DELETE')).toBe(false);
+    fireEvent.keyDown(dialog, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Remover provedor?' })).toBeNull());
+    fireEvent.click(screen.getByRole('button', { name: 'Excluir provider' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Remover' }));
+    await waitFor(() => expect(fetchMock.mock.calls.some(([url, options]) => String(url).endsWith('/config/llm/2') && options?.method === 'DELETE')).toBe(true));
+  });
+
   it('shows a real busy state while testing the Router and animates the disclosure accessibly', async () => {
     let resolveRouterTest;
     installFetchMock({
@@ -312,15 +329,13 @@ describe('ConfigPage visual refresh', () => {
 
     fireEvent.keyDown(dialog, { key: 'Escape' });
 
-    const backdrop = dialog.parentElement;
-    expect(backdrop.classList.contains('is-closing')).toBe(true);
-    expect(backdrop.getAttribute('aria-hidden')).toBe('true');
-    expect(dialog.hasAttribute('inert')).toBe(true);
-    expect(dialog.getAttribute('role')).toBeNull();
+    const formSurface = dialog.querySelector('.config-dialog');
+    expect(formSurface.classList.contains('is-closing')).toBe(true);
+    expect(formSurface.hasAttribute('inert')).toBe(true);
     expect(nameInput.value).toBe('Rascunho preservado');
     expect(document.activeElement).not.toBe(opener);
 
-    fireEvent.animationEnd(dialog);
+    fireEvent.animationEnd(formSurface);
 
     expect(screen.queryByText('Novo provider LLM')).toBeNull();
     expect(document.activeElement).toBe(opener);

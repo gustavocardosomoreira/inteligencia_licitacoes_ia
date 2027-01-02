@@ -12,7 +12,7 @@ import uuid
 from sqlalchemy.orm import Session
 
 from app.db.connectivity import transient_database_error
-from app.db.workspace_models import EntryConfirmationReceipt
+from app.db.workspace_models import EntryConfirmationReceipt, Workspace
 from app.db.session import SessionLocal
 from app.procurement.discovery import ProcurementDiscovery
 from app.procurement.acquisition import ProcurementAcquisition, get_procurement_acquisition
@@ -174,6 +174,10 @@ class InitialDiscoveryService:
         raise ValueError("Plano de descoberta possui tipo_busca inválido.")
 
     def _claim(self, db: Session, workspace_id: str) -> str | None:
+        workspace = db.query(Workspace).filter_by(id=workspace_id).with_for_update().first()
+        if workspace is None or workspace.deleted_at is not None:
+            db.rollback()
+            return None
         receipt = (
             db.query(EntryConfirmationReceipt)
             .filter_by(workspace_id=workspace_id)
@@ -204,6 +208,10 @@ class InitialDiscoveryService:
 
     def _resume_claim(self, db: Session, workspace_id: str, lease_token: str) -> bool:
         """Fence and renew a lease already owned by this admitted worker."""
+        workspace = db.query(Workspace).filter_by(id=workspace_id).with_for_update().first()
+        if workspace is None or workspace.deleted_at is not None:
+            db.rollback()
+            return False
         receipt = (
             db.query(EntryConfirmationReceipt)
             .filter_by(workspace_id=workspace_id)
@@ -255,6 +263,10 @@ class InitialDiscoveryService:
         return True
 
     def retry(self, db: Session, workspace_id: str) -> EntryConfirmationReceipt:
+        workspace = db.query(Workspace).filter_by(id=workspace_id).with_for_update().first()
+        if workspace is None or workspace.deleted_at is not None:
+            db.rollback()
+            raise ValueError("Workspace não encontrado.")
         receipt = (
             db.query(EntryConfirmationReceipt)
             .filter_by(workspace_id=workspace_id)
@@ -632,6 +644,8 @@ class InitialDiscoveryWaker:
                 workspace_id
                 for (workspace_id,) in (
                     db.query(EntryConfirmationReceipt.workspace_id)
+                    .join(Workspace, Workspace.id == EntryConfirmationReceipt.workspace_id)
+                    .filter(Workspace.deleted_at.is_(None))
                     .filter(
                         EntryConfirmationReceipt.discovery_status.in_(
                             ["pending", "running"]

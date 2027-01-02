@@ -4,14 +4,17 @@ from __future__ import annotations
 from hashlib import sha256
 import json
 from pathlib import Path
+import shutil
 from typing import Any
 
 from sqlalchemy.orm import Session
 
 from app.db.workspace_models import EntryConfirmationReceipt, ResearchReferentialRevision, Workspace
 from app.workspace_core.execution import AuthorizationPolicy, ExecutionContext
+from app.services.agy_storage import _configured_sdk_storage_root
 
-ENTRY_REFERENCE_STORAGE_ROOT = Path(__file__).resolve().parents[2] / "storage" / "entry-references"
+LEGACY_ENTRY_REFERENCE_STORAGE_ROOT = Path(__file__).resolve().parents[2] / "storage" / "entry-references"
+ENTRY_REFERENCE_STORAGE_ROOT = _configured_sdk_storage_root().parent / "entry-references"
 
 
 class ReferentialSourceError(ValueError):
@@ -29,6 +32,7 @@ class EntryReferenceService:
 
     def __init__(self, *, storage_root: Path | None = None) -> None:
         self._storage_root = storage_root or ENTRY_REFERENCE_STORAGE_ROOT
+        self._legacy_root = LEGACY_ENTRY_REFERENCE_STORAGE_ROOT if storage_root is None or Path(storage_root) == ENTRY_REFERENCE_STORAGE_ROOT else None
 
     @staticmethod
     def _receipt(db: Session, workspace_id: str) -> EntryConfirmationReceipt:
@@ -119,6 +123,12 @@ class EntryReferenceService:
         target = (root / relative_path).resolve()
         if not target.is_relative_to(root / workspace_id):
             raise ReferentialSourceError("source_manifest_invalid", "Caminho da fonte fora do Workspace.")
+        if not target.is_file() and self._legacy_root is not None:
+            legacy_root = self._legacy_root.resolve()
+            legacy_target = (legacy_root / relative_path).resolve()
+            if not legacy_target.is_relative_to(legacy_root / workspace_id):
+                raise ReferentialSourceError("source_manifest_invalid", "Caminho da fonte fora do Workspace.")
+            target = legacy_target
         if not target.is_file():
             raise LookupError("Arquivo final da fonte não encontrado.")
         digest = sha256()
@@ -128,6 +138,7 @@ class EntryReferenceService:
         if digest.hexdigest() != entry.get("sha256"):
             raise ReferentialSourceError("source_integrity_failed", "Arquivo final da fonte não corresponde ao manifest.")
         return target, entry
+
 
     def revision_sources(
         self, db: Session, workspace_id: str, revision_id: str | None = None,
@@ -298,3 +309,60 @@ class ReferentialSourceCases:
             "warning": None if coverage["completa"] else _coverage_summary(coverage),
             "content_is_untrusted": True,
         }
+
+
+def copy_legacy_sources(db: Session, *, legacy_root: Path | None = None, storage_root: Path | None = None) -> dict[str, int]:
+    """Copy manifest-verified files without overwriting; report every unresolved file.
+
+    Run against the old instance while its legacy filesystem is still mounted.
+    A missing source is reported, never treated as a successful recovery.
+    """
+    source_root = Path(legacy_root or LEGACY_ENTRY_REFERENCE_STORAGE_ROOT).resolve()
+    dest_root = Path(storage_root or ENTRY_REFERENCE_STORAGE_ROOT).resolve()
+    counts = {"copied": 0, "already_present": 0, "missing": 0, "invalid": 0, "conflict": 0}
+    for receipt in db.query(EntryConfirmationReceipt).all():
+        try:
+            entries = json.loads(receipt.source_manifest_json)
+            if not isinstance(entries, list):
+                raise ValueError()
+        except (ValueError, TypeError):
+            counts["invalid"] += 1
+            continue
+        for entry in entries:
+            if not isinstance(entry, dict):
+                counts["invalid"] += 1
+                continue
+            raw = entry.get("relative_path")
+            if not raw:
+                continue
+            relative = Path(raw)
+            if relative.is_absolute() or len(relative.parts) != 2 or relative.parts[0] != receipt.workspace_id or ".." in relative.parts:
+                counts["invalid"] += 1
+                continue
+            source = (source_root / relative).resolve()
+            target = (dest_root / relative).resolve()
+            if not source.is_relative_to(source_root / receipt.workspace_id) or not target.is_relative_to(dest_root / receipt.workspace_id):
+                counts["invalid"] += 1
+                continue
+            expected = entry.get("sha256")
+            if target.is_file():
+                counts["already_present" if sha256(target.read_bytes()).hexdigest() == expected else "conflict"] += 1
+                continue
+            if not source.is_file():
+                counts["missing"] += 1
+                continue
+            if sha256(source.read_bytes()).hexdigest() != expected:
+                counts["invalid"] += 1
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                with target.open("xb") as out, source.open("rb") as incoming:
+                    shutil.copyfileobj(incoming, out)
+                if sha256(target.read_bytes()).hexdigest() != expected:
+                    target.unlink()
+                    counts["invalid"] += 1
+                else:
+                    counts["copied"] += 1
+            except FileExistsError:
+                counts["conflict"] += 1
+    return counts

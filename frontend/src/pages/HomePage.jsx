@@ -3,6 +3,7 @@ import {
   ArrowRight, Check, ChevronDown, CircleHelp, FileSpreadsheet, FileText, Folder, LoaderCircle, Plus, Trash2, WandSparkles,
 } from 'lucide-react';
 import { useWorkspaceStore } from '../store/workspaceStore';
+import { AppDialog } from '../components/AppDialog';
 import { homePreparation } from '../services/homePreparation';
 import { ItemReviewGrid } from './ItemReviewGrid';
 import { parseItemQuantity } from './itemQuantity';
@@ -215,7 +216,6 @@ function ItemsReview({ state, preparation, onEditingChange, disabled, commitRef 
   const [newItem, setNewItem] = useState(null);
   const [newItemQuantityError, setNewItemQuantityError] = useState(null);
   const [pendingOfficialItem, setPendingOfficialItem] = useState(null);
-  const [isOfficialDialogClosing, setIsOfficialDialogClosing] = useState(false);
   const officialTriggerRef = useRef(null);
   const draft = state.draft;
   const items = draft.itens || [];
@@ -256,35 +256,9 @@ function ItemsReview({ state, preparation, onEditingChange, disabled, commitRef 
   useEffect(() => {
     if (!pendingOfficialItem) officialTriggerRef.current?.focus();
   }, [pendingOfficialItem]);
-  useEffect(() => {
-    if (!isOfficialDialogClosing) return undefined;
-    const fallback = window.setTimeout(() => {
-      setPendingOfficialItem(null);
-      setIsOfficialDialogClosing(false);
-    }, 250);
-    return () => window.clearTimeout(fallback);
-  }, [isOfficialDialogClosing]);
-  const closeOfficialDialog = useCallback(() => {
-    if (!pendingOfficialItem || isOfficialDialogClosing) return;
-    if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
-      setPendingOfficialItem(null);
-      return;
-    }
-    setIsOfficialDialogClosing(true);
-  }, [isOfficialDialogClosing, pendingOfficialItem]);
-  useEffect(() => {
-    if (!pendingOfficialItem) return undefined;
-    const closeOnEscape = event => {
-      if (event.key !== 'Escape') return;
-      event.preventDefault();
-      closeOfficialDialog();
-    };
-    window.addEventListener('keydown', closeOnEscape);
-    return () => window.removeEventListener('keydown', closeOnEscape);
-  }, [closeOfficialDialog, pendingOfficialItem]);
+  const closeOfficialDialog = useCallback(() => setPendingOfficialItem(null), []);
   const requestOfficialInclusion = item => {
     officialTriggerRef.current = document.activeElement;
-    setIsOfficialDialogClosing(false);
     setPendingOfficialItem({
       itemKey: item.item_key,
       basisKey: JSON.stringify(item.base_oficial),
@@ -320,54 +294,17 @@ function ItemsReview({ state, preparation, onEditingChange, disabled, commitRef 
       </div>
     </section>
 
-    {pendingOfficialItem && <div className={`home-confirmation-backdrop${isOfficialDialogClosing ? ' is-closing' : ''}`} onMouseDown={event => {
-      if (event.target === event.currentTarget) closeOfficialDialog();
-    }}>
-      <section
-        className={`home-confirmation-dialog${isOfficialDialogClosing ? ' is-closing' : ''}`}
-        data-phase={isOfficialDialogClosing ? 'exiting' : 'open'}
-        role="alertdialog"
-        aria-modal="true"
-        aria-labelledby="home-official-confirmation-title"
-        aria-describedby="home-official-confirmation-copy"
-        tabIndex={-1}
-        onAnimationEnd={event => {
-          if (event.target !== event.currentTarget || !isOfficialDialogClosing) return;
-          setPendingOfficialItem(null);
-          setIsOfficialDialogClosing(false);
-        }}
-        onKeyDown={event => {
-          if (isOfficialDialogClosing) {
-            event.preventDefault();
-            return;
-          }
-          if (event.key !== 'Tab') return;
-          const controls = event.currentTarget.querySelectorAll('button:not(:disabled)');
-          const first = controls[0];
-          const last = controls[controls.length - 1];
-          if (event.shiftKey && document.activeElement === first) {
-            event.preventDefault();
-            last?.focus();
-          } else if (!event.shiftKey && document.activeElement === last) {
-            event.preventDefault();
-            first?.focus();
-          }
-        }}
-      >
-        <h2 id="home-official-confirmation-title">Incluir item fora da pesquisa?</h2>
-        <p id="home-official-confirmation-copy">
-          Este item possui um preço em sistema oficial de custos. Em respeito ao art. 23, § 2º da Lei nº 14.133/2021, este deve ser o valor adotado como referência. Por isso, ele foi excluído da cesta ampla de preços. Deseja incluí-lo na cesta ampla mesmo assim?
-        </p>
-        <div className="home-confirmation-actions">
-          <button type="button" className="home-secondary-button" onClick={closeOfficialDialog} disabled={isOfficialDialogClosing} autoFocus>
-            Manter fora da cesta
-          </button>
-          <button type="button" className="home-confirmation-include" onClick={confirmOfficialInclusion} disabled={isOfficialDialogClosing}>
-            Incluir na cesta
-          </button>
-        </div>
-      </section>
-    </div>}
+    {pendingOfficialItem && <AppDialog open onClose={closeOfficialDialog} role="alertdialog"
+      labelledBy="home-official-confirmation-title" describedBy="home-official-confirmation-copy">
+      <h2 className="app-dialog-title" id="home-official-confirmation-title">Incluir item fora da pesquisa?</h2>
+      <p className="app-dialog-copy" id="home-official-confirmation-copy">
+        Este item possui um preço em sistema oficial de custos. Em respeito ao art. 23, § 2º da Lei nº 14.133/2021, este deve ser o valor adotado como referência. Por isso, ele foi excluído da cesta ampla de preços. Deseja incluí-lo na cesta ampla mesmo assim?
+      </p>
+      <div className="app-dialog-actions">
+        <button type="button" onClick={closeOfficialDialog} autoFocus>Manter fora da cesta</button>
+        <button type="button" onClick={confirmOfficialInclusion}>Incluir na cesta</button>
+      </div>
+    </AppDialog>}
   </>;
 }
 
@@ -430,19 +367,71 @@ export function HomePage({ preparation = homePreparation }) {
   const loadWorkspace = useWorkspaceStore(store => store.loadWorkspace);
   const workspaces = useWorkspaceStore(store => store.workspacesHistory || []);
   const fetchWorkspacesHistory = useWorkspaceStore(store => store.fetchWorkspacesHistory);
+  const fetchWorkspaceTrash = useWorkspaceStore(store => store.fetchWorkspaceTrash);
+  const workspaceTrash = useWorkspaceStore(store => store.workspaceTrash);
+  const trashError = useWorkspaceStore(store => store.workspaceTrashError);
+  const loadingTrash = useWorkspaceStore(store => store.isLoadingWorkspaceTrash);
+  const moveWorkspaceToTrash = useWorkspaceStore(store => store.moveWorkspaceToTrash);
+  const restoreWorkspace = useWorkspaceStore(store => store.restoreWorkspace);
   const currentWorkspace = useWorkspaceStore(store => store.currentWorkspace);
   const [historyLoaded, setHistoryLoaded] = useState(false);
   const [openingWorkspace, setOpeningWorkspace] = useState(false);
   const [adjustmentOpen, setAdjustmentOpen] = useState(false);
   const [editingCell, setEditingCell] = useState(false);
+  const [trashTarget, setTrashTarget] = useState(null);
+  const [trashOpen, setTrashOpen] = useState(false);
+  const [trashAction, setTrashAction] = useState({ busy: false, error: null, notice: null });
+  const trashModal = useRef(null);
+  const trashTrigger = useRef(null);
+  const trashLinkTrigger = useRef(null);
   const gridCommit = useRef(null);
   const opened = useRef(null);
 
   useEffect(() => {
     let active = true;
     Promise.resolve(fetchWorkspacesHistory()).finally(() => { if (active) setHistoryLoaded(true); });
+    fetchWorkspaceTrash();
     return () => { active = false; };
-  }, [fetchWorkspacesHistory]);
+  }, [fetchWorkspacesHistory, fetchWorkspaceTrash]);
+
+  useEffect(() => {
+    if (!trashTarget && trashTrigger.current) {
+      trashTrigger.current.focus();
+      trashTrigger.current = null;
+    }
+  }, [trashTarget]);
+
+  useEffect(() => {
+    if (trashOpen) trashModal.current?.showModal();
+    else if (trashLinkTrigger.current) {
+      trashLinkTrigger.current.focus();
+      trashLinkTrigger.current = null;
+    }
+  }, [trashOpen]);
+
+  const confirmTrash = async () => {
+    if (!trashTarget || trashAction.busy) return;
+    setTrashAction({ busy: true, error: null, notice: null });
+    try {
+      await moveWorkspaceToTrash(trashTarget.id);
+      trashTrigger.current = null;
+      setTrashTarget(null);
+      setTrashAction({ busy: false, error: null, notice: 'Workspace movido para a lixeira.' });
+    } catch (error) {
+      setTrashAction({ busy: false, error: error.message, notice: null });
+    }
+  };
+
+  const restoreFromTrash = async id => {
+    if (trashAction.busy) return;
+    setTrashAction({ busy: true, error: null, notice: null });
+    try {
+      await restoreWorkspace(id);
+      setTrashAction({ busy: false, error: null, notice: 'Workspace restaurado.' });
+    } catch (error) {
+      setTrashAction({ busy: false, error: error.message, notice: null });
+    }
+  };
 
   const openConfirmedWorkspace = useCallback(async () => {
     const id = state.confirmed?.workspace_id;
@@ -556,13 +545,65 @@ export function HomePage({ preparation = homePreparation }) {
               const title = workspace.display_title || workspace.titulo_workspace || workspace.descricao_necessidade || 'Workspace';
               const total = Number(workspace.total_candidates);
               const mode = workspace.modo_operacao === benchmarkMode ? 'BENCHMARKING' : 'PESQUISA DE PREÇOS';
-              return <button className="home-recent-card" type="button" key={workspace.id} onClick={() => loadWorkspace(workspace.id)} aria-label={`Abrir Workspace: ${title}`}>
+              return <div className="home-workspace-card" key={workspace.id}><button className="home-recent-card" type="button" onClick={() => loadWorkspace(workspace.id)} aria-label={`Abrir Workspace: ${title}`}>
                 <span className="home-workspace-meta"><strong>{Number.isFinite(total) ? `${total} contratações` : 'Workspace'}</strong><span>{mode}</span></span>
                 <span className="home-workspace-title">{title}</span>
                 <span className="home-workspace-footer"><span>{formatDate(workspace.created_at) || 'Data indisponível'}</span><span>Abrir <ArrowRight size={14} /></span></span>
-              </button>;
+              </button><button className="home-card-trash-btn" type="button" disabled={trashAction.busy}
+                aria-label={`Mover para a lixeira: ${title}`} aria-haspopup="dialog" onClick={event => {
+                  event.stopPropagation();
+                  trashTrigger.current = event.currentTarget;
+                  setTrashAction({ busy: false, error: null, notice: null });
+                  setTrashTarget({ id: workspace.id, title });
+                }}><Trash2 size={13} aria-hidden="true" /></button></div>;
             })}</div>}
+        <div className="home-trash-footer">
+          {trashAction.notice && !trashOpen && <span role="status">{trashAction.notice}</span>}
+          {trashAction.error && !trashTarget && !trashOpen && <span role="alert">{trashAction.error}</span>}
+          <button type="button" className="home-trash-trigger" aria-haspopup="dialog" onClick={event => {
+            trashLinkTrigger.current = event.currentTarget;
+            setTrashAction({ busy: false, error: null, notice: null });
+            setTrashOpen(true);
+          }}><Trash2 size={12} aria-hidden="true" /> Lixeira{workspaceTrash.length > 0 && <span>({workspaceTrash.length})</span>}</button>
+        </div>
       </section>
+      {trashOpen && <dialog ref={trashModal} className="home-trash-modal" aria-labelledby="home-trash-modal-title"
+        aria-describedby="home-trash-modal-description" onCancel={event => {
+          event.preventDefault();
+          if (!trashAction.busy) setTrashOpen(false);
+        }}>
+        <div className="home-trash-modal-heading">
+          <div>
+            <h2 id="home-trash-modal-title">Lixeira</h2>
+            <p id="home-trash-modal-description">Itens disponíveis para restauração por até 30 dias</p>
+          </div>
+          <button type="button" className="home-trash-modal-close" disabled={trashAction.busy}
+            onClick={() => setTrashOpen(false)}>Fechar</button>
+        </div>
+        {loadingTrash ? <p className="home-recent-empty" role="status">Carregando lixeira…</p>
+          : trashError ? <div role="alert">{trashError} <button type="button" className="home-text-action" onClick={fetchWorkspaceTrash}>Tentar novamente</button></div>
+            : workspaceTrash.length === 0 ? <p className="home-trash-modal-empty">A lixeira está vazia.</p>
+              : <div className="home-trash-modal-list">{workspaceTrash.map(workspace => {
+                const title = workspace.display_title || workspace.descricao_necessidade || 'Workspace';
+                return <div className="home-trash-modal-row" key={workspace.id}>
+                  <div><strong>{title}</strong><span>Exclusão definitiva em {formatDate(workspace.expires_at) || 'data indisponível'}</span></div>
+                  <button type="button" className="home-trash-restore" disabled={trashAction.busy}
+                    aria-label={`Restaurar Workspace: ${title}`} onClick={() => restoreFromTrash(workspace.id)}>Restaurar</button>
+                </div>;
+              })}</div>}
+        {trashAction.notice && <p className="home-trash-modal-notice" role="status">{trashAction.notice}</p>}
+        {trashAction.error && <p className="home-trash-modal-error" role="alert">{trashAction.error}</p>}
+      </dialog>}
+      <AppDialog open={Boolean(trashTarget)} busy={trashAction.busy} labelledBy="home-trash-dialog-title"
+        describedBy="home-trash-dialog-description" onClose={() => { setTrashTarget(null); setTrashAction({ busy: false, error: null, notice: null }); }}>
+        <h2 className="app-dialog-title" id="home-trash-dialog-title">Mover para a lixeira?</h2>
+        <p className="app-dialog-copy" id="home-trash-dialog-description">“{trashTarget?.title}” ficará na lixeira por até 30 dias. Você poderá restaurá-lo nesse período.</p>
+        {trashAction.error && <p className="app-dialog-error" role="alert">{trashAction.error}</p>}
+        <div className="app-dialog-actions">
+          <button type="button" autoFocus disabled={trashAction.busy} onClick={() => { setTrashTarget(null); setTrashAction({ busy: false, error: null, notice: null }); }}>Cancelar</button>
+          <button type="button" disabled={trashAction.busy} onClick={confirmTrash}>{trashAction.busy ? 'Movendo…' : 'Confirmar movimento'}</button>
+        </div>
+      </AppDialog>
     </>}
   </div>;
 }

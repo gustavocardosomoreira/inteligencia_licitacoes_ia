@@ -486,7 +486,7 @@ class DirectHydrationStore:
                 """
                 SELECT w.id
                 FROM workspaces w
-                WHERE EXISTS (
+                WHERE w.deleted_at IS NULL AND EXISTS (
                     SELECT 1 FROM workspace_candidates c
                     WHERE c.workspace_id = w.id
                       AND c.merged_into_candidate_id IS NULL
@@ -507,6 +507,7 @@ class DirectHydrationStore:
                 SELECT id, workspace_id, numero_controle_pncp
                 FROM workspace_candidates
                 WHERE workspace_id = %(workspace_id)s
+                  AND EXISTS (SELECT 1 FROM workspaces w WHERE w.id = workspace_id AND w.deleted_at IS NULL)
                   AND merged_into_candidate_id IS NULL
                 ORDER BY es_rank ASC NULLS LAST, id ASC
                 """,
@@ -853,6 +854,12 @@ class DirectHydrationStore:
         hydration: Mapping[str, Any],
     ) -> bool:
         with self.connection() as conn, conn.transaction():
+            workspace = conn.execute(
+                "SELECT id FROM workspaces WHERE id = %(workspace_id)s AND deleted_at IS NULL FOR UPDATE",
+                {"workspace_id": workspace_id},
+            ).fetchone()
+            if workspace is None:
+                return False
             row = conn.execute(
                 """
                 SELECT metadata_json, metadata_fetched_at, arquivos_json,

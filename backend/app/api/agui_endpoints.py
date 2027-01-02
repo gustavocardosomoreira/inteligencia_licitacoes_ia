@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.orm import Session, sessionmaker
 from sse_starlette.sse import EventSourceResponse
 
-from app.api.execution_dependencies import get_authorization_policy, get_execution_context
+from app.api.execution_dependencies import get_authorization_policy, get_execution_context, require_active_workspace
 from app.api.workspace_endpoints import (
     get_agent_turn_cases, get_conversation_cases, get_workspace_cases, get_workspace_context_service,
 )
@@ -96,7 +96,7 @@ def get_product_runtime(request: Request) -> MaestroAguiRuntime:
 
 
 def create_product_agui_router(runtime: MaestroAguiRuntime | None = None) -> APIRouter:
-    router = APIRouter(prefix="/api/workspace", tags=["Maestro AG-UI"])
+    router = APIRouter(prefix="/api/workspace", tags=["Maestro AG-UI"], dependencies=[Depends(require_active_workspace)])
     base = "/{workspace_id}/conversations/{conversation_id}/agui"
 
     @router.post(base + "/run")

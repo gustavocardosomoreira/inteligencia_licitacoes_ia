@@ -116,7 +116,9 @@ else:
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/api/workspace", tags=["Workspace"])
+from app.api.execution_dependencies import require_active_workspace
+
+router = APIRouter(prefix="/api/workspace", tags=["Workspace"], dependencies=[Depends(require_active_workspace)])
 
 
 def acquire_workspace_lease(*args, **kwargs):
@@ -1163,6 +1165,89 @@ def list_workspaces(
         return jsonable_encoder(cases.list(db, context, limit=limit, offset=offset), exclude={"sdk_conversation_id", "sdk_storage_path", "hitl_state_json"})
     except AuthorizationDenied as exc:
         _raise_case_error(exc)
+
+
+def _purge_workspace_trash():
+    from app.db.session import SessionLocal
+    from app.workspace_core.trash import purge_expired
+    db = SessionLocal()
+    try:
+        purge_expired(db)
+    finally:
+        db.close()
+
+
+@router.get("s/trash", summary="Listar Workspaces na lixeira")
+def get_workspace_trash(
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+    context: ExecutionContext = Depends(get_execution_context),
+    policy: AuthorizationPolicy = Depends(get_authorization_policy),
+):
+    from app.workspace_core.trash import list_trash
+    try:
+        policy.authorize(context, action="workspace.list_trash")
+        rows = list_trash(db)
+        visible = []
+        for row in rows:
+            try:
+                policy.authorize(context, action="workspace.read", workspace_id=row["id"])
+            except AuthorizationDenied:
+                continue
+            visible.append(row)
+    except AuthorizationDenied as exc:
+        _raise_case_error(exc)
+    background_tasks.add_task(_purge_workspace_trash)
+    return visible
+
+
+def _change_workspace_trash(db, context, policy, workspace_id, *, restore):
+    from app.db.workspace_models import Workspace
+    from app.services.workspace_activity import acquire_workspace_activity, workspace_busy_message
+    from app.workspace_core.trash import (
+        WorkspaceBusyError, WorkspaceNotFoundError, move_to_trash, restore_from_trash,
+    )
+    try:
+        policy.authorize(context, action="workspace.restore" if restore else "workspace.delete", workspace_id=workspace_id)
+    except AuthorizationDenied as exc:
+        _raise_case_error(exc)
+    if db.get(Workspace, workspace_id) is None:
+        raise HTTPException(404, "Workspace não encontrado")
+    guard = acquire_workspace_activity(workspace_id, exclusive=True)
+    if guard is None:
+        raise HTTPException(409, workspace_busy_message(workspace_id))
+    try:
+        maestro_guard = acquire_workspace_activity(workspace_id, exclusive=True, maestro=True)
+        if maestro_guard is None:
+            raise HTTPException(409, "Conclua ou cancele o turno do Maestro antes de alterar a lixeira.")
+        try:
+            try:
+                (restore_from_trash if restore else move_to_trash)(db, workspace_id)
+                db.commit()
+            except WorkspaceNotFoundError as exc:
+                db.rollback()
+                raise HTTPException(404, "Workspace não encontrado") from exc
+            except WorkspaceBusyError as exc:
+                db.rollback()
+                raise HTTPException(409, str(exc)) from exc
+            except Exception:
+                db.rollback()
+                raise
+        finally:
+            maestro_guard.close()
+    finally:
+        guard.close()
+    return Response(status_code=204)
+
+
+@router.delete("/{workspace_id}", status_code=204)
+def trash_workspace(workspace_id: str, db: Session = Depends(get_db), context: ExecutionContext = Depends(get_execution_context), policy: AuthorizationPolicy = Depends(get_authorization_policy)):
+    return _change_workspace_trash(db, context, policy, workspace_id, restore=False)
+
+
+@router.post("/{workspace_id}/restore", status_code=204)
+def restore_workspace(workspace_id: str, db: Session = Depends(get_db), context: ExecutionContext = Depends(get_execution_context), policy: AuthorizationPolicy = Depends(get_authorization_policy)):
+    return _change_workspace_trash(db, context, policy, workspace_id, restore=True)
 
 @router.get("/{workspace_id}", summary="Obter um Workspace pelo ID")
 def get_workspace(

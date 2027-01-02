@@ -11,6 +11,58 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
+it('confirms moving a workspace and displays a server block reason', async () => {
+  const originalShowModal = Object.getOwnPropertyDescriptor(HTMLDialogElement.prototype, 'showModal');
+  Object.defineProperty(HTMLDialogElement.prototype, 'showModal', {
+    configurable: true, value() { this.open = true; },
+  });
+  vi.stubGlobal('fetch', vi.fn(async (url, options) => {
+    if (String(url).endsWith('/workspaces')) return json([{ id: 'a', display_title: 'Notebooks' }]);
+    if (String(url).endsWith('/workspaces/trash')) return json([]);
+    if (options?.method === 'DELETE') return json({ detail: { code: 'busy', message: 'Pesquisa em andamento.' } }, 409);
+    throw new Error('Unexpected request');
+  }));
+  try {
+    render(<HomePage />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Mover para a lixeira: Notebooks' }));
+    expect(screen.getByRole('dialog').textContent).toContain('30 dias');
+    fireEvent.click(screen.getByRole('button', { name: 'Confirmar movimento' }));
+    expect(await screen.findByRole('alert')).toHaveProperty('textContent', 'Pesquisa em andamento.');
+    expect(screen.getByRole('dialog')).toBeTruthy();
+  } finally {
+    if (originalShowModal) Object.defineProperty(HTMLDialogElement.prototype, 'showModal', originalShowModal);
+    else delete HTMLDialogElement.prototype.showModal;
+  }
+});
+
+it('shows the expiration and restores a workspace from the trash', async () => {
+  let restored = false;
+  const originalShowModal = Object.getOwnPropertyDescriptor(HTMLDialogElement.prototype, 'showModal');
+  Object.defineProperty(HTMLDialogElement.prototype, 'showModal', {
+    configurable: true, value() { this.open = true; },
+  });
+  vi.stubGlobal('fetch', vi.fn(async (url, options) => {
+    if (String(url).endsWith('/workspaces')) return json(restored ? [{ id: 'a', display_title: 'Notebooks' }] : []);
+    if (String(url).endsWith('/workspaces/trash')) return json(restored ? [] : [{ id: 'a', display_title: 'Notebooks', expires_at: '2027-02-01T12:00:00Z' }]);
+    if (String(url).endsWith('/workspace/a/restore') && options.method === 'POST') {
+      restored = true;
+      return new Response(null, { status: 204 });
+    }
+    throw new Error('Unexpected request');
+  }));
+  try {
+    render(<HomePage />);
+    fireEvent.click(await screen.findByRole('button', { name: /Lixeira/ }));
+    expect(await screen.findByText(/Exclusão definitiva em/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Restaurar Workspace: Notebooks' }));
+    await screen.findByRole('button', { name: 'Abrir Workspace: Notebooks' });
+    expect(screen.getByText('Workspace restaurado.')).toBeTruthy();
+  } finally {
+    if (originalShowModal) Object.defineProperty(HTMLDialogElement.prototype, 'showModal', originalShowModal);
+    else delete HTMLDialogElement.prototype.showModal;
+  }
+});
+
 const proposal = {
   schema_version: 1, modo_operacao: 'pesquisa_precos', titulo_workspace: 'Equipamentos',
   objeto: 'Notebooks para a equipe', fontes: [], termos_busca: ['notebook corporativo'],
@@ -29,7 +81,7 @@ function preparationTransport({ confirm, prepared = proposal, turnResults = [], 
   vi.stubGlobal('fetch', vi.fn(async (url, options = {}) => {
     const body = options.body instanceof FormData ? options.body : options.body && JSON.parse(options.body);
     requests.push({ url: String(url), ...options, body });
-    if (String(url).endsWith('/workspaces')) return json([]);
+    if (String(url).endsWith('/workspaces') || String(url).endsWith('/workspaces/trash')) return json([]);
     if (String(url).endsWith('/entry-preparations')) return json({ ...snapshot, token: 'private-token' }, 201);
     if (String(url).endsWith('/retry') && options.method === 'POST') {
       sessionVersion += 1;
@@ -838,7 +890,6 @@ it('asks before re-including an official-cost item and preserves the selected ec
   let dialog = screen.getByRole('alertdialog', { name: 'Incluir item fora da pesquisa?' });
   expect(within(dialog).getByText(/art\. 23, § 2º da Lei nº 14\.133\/2021/)).toBeTruthy();
   fireEvent.keyDown(dialog, { key: 'Escape' });
-  expect(dialog.dataset.phase).toBe('exiting');
   await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
   expect(officialToggle.checked).toBe(false);
   fireEvent.click(officialToggle);
@@ -856,7 +907,7 @@ it('asks before re-including an official-cost item and preserves the selected ec
   expect(requests.filter(request => request.url.endsWith('/confirm')).map(request => request.body.escopo_pesquisa)).toEqual(['economicidade_atas', 'economicidade_atas']);
 });
 
-it('keeps the official-cost confirmation mounted for its closing transition', async () => {
+it('closes the official-cost confirmation without selecting the item', async () => {
   const official = {
     ...proposal.itens[0], item_key: 'official-100015', numero: 2, descricao: 'Composição de referência',
     unidade: 'M2', incluir_na_pesquisa: false, confirmacao_excepcional: false,
@@ -871,7 +922,6 @@ it('keeps the official-cost confirmation mounted for its closing transition', as
   const dialog = screen.getByRole('alertdialog', { name: 'Incluir item fora da pesquisa?' });
   fireEvent.click(within(dialog).getByRole('button', { name: 'Manter fora da cesta' }));
 
-  expect(screen.getByRole('alertdialog', { name: 'Incluir item fora da pesquisa?' }).dataset.phase).toBe('exiting');
   await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
 });
 

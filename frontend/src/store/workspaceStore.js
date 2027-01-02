@@ -12,6 +12,8 @@ let browserNavigationController = null;
 let browserPageRequestSequence = 0;
 let workspaceCapabilityRequestSequence = 0;
 let workspaceLoadRequestSequence = 0;
+let workspaceHistoryRequestSequence = 0;
+let workspaceTrashRequestSequence = 0;
 const documentExportPollers = new Map();
 const documentExportAutoDownloads = new Set();
 
@@ -275,6 +277,9 @@ export const useWorkspaceStore = create((set, get) => ({
   isPreviewOpen: false,
   activeTab: 'home',
   workspacesHistory: [],
+  workspaceTrash: [],
+  workspaceTrashError: null,
+  isLoadingWorkspaceTrash: false,
 
   // Multi-Thread State
   threads: [],
@@ -641,12 +646,61 @@ export const useWorkspaceStore = create((set, get) => ({
     threads: state.threads.map(t => t.id === threadId ? { ...t, ...updates } : t)
   })),
 
+  fetchWorkspaceTrash: async () => {
+    const request = ++workspaceTrashRequestSequence;
+    set({ isLoadingWorkspaceTrash: true, workspaceTrashError: null });
+    try {
+      const res = await fetch(`${API_BASE}/workspaces/trash`);
+      if (!res.ok) throw new Error('Não foi possível carregar a lixeira.');
+      const data = await res.json();
+      if (request === workspaceTrashRequestSequence) set({ workspaceTrash: data });
+    } catch (err) {
+      if (request === workspaceTrashRequestSequence) set({ workspaceTrashError: err.message || 'Não foi possível carregar a lixeira.' });
+    } finally {
+      if (request === workspaceTrashRequestSequence) set({ isLoadingWorkspaceTrash: false });
+    }
+  },
+
+  moveWorkspaceToTrash: async (id) => {
+    const res = await fetch(`${API_BASE}/workspace/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({}));
+      throw new Error(typeof body.detail === 'string' ? body.detail : body.detail?.message || 'Não foi possível mover o Workspace para a lixeira.');
+    }
+    ++workspaceHistoryRequestSequence;
+    ++workspaceTrashRequestSequence;
+    if (String(get().currentWorkspace?.id) === String(id)) get().closeWorkspace();
+    set(state => ({ workspacesHistory: state.workspacesHistory.filter(item => String(item.id) !== String(id)) }));
+    await get().fetchWorkspaceTrash();
+  },
+
+  restoreWorkspace: async (id) => {
+    const res = await fetch(`${API_BASE}/workspace/${encodeURIComponent(id)}/restore`, { method: 'POST' });
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({}));
+      throw new Error(typeof body.detail === 'string' ? body.detail : body.detail?.message || 'Não foi possível restaurar o Workspace.');
+    }
+    ++workspaceHistoryRequestSequence;
+    ++workspaceTrashRequestSequence;
+    set(state => {
+      const restored = state.workspaceTrash.find(item => String(item.id) === String(id));
+      return {
+        workspaceTrash: state.workspaceTrash.filter(item => String(item.id) !== String(id)),
+        isLoadingWorkspaceTrash: false,
+        workspacesHistory: restored && !state.workspacesHistory.some(item => String(item.id) === String(id))
+          ? [restored, ...state.workspacesHistory] : state.workspacesHistory,
+      };
+    });
+    await get().fetchWorkspacesHistory();
+  },
+
   fetchWorkspacesHistory: async () => {
+    const request = ++workspaceHistoryRequestSequence;
     try {
       const res = await fetch(`${API_BASE}/workspaces`);
       if (res.ok) {
         const data = await res.json();
-        set({ workspacesHistory: data });
+        if (request === workspaceHistoryRequestSequence) set({ workspacesHistory: data });
       }
     } catch (err) {
       console.error("Error fetching workspace history:", err);

@@ -28,6 +28,7 @@ from app.services.maestro_agent import (
     MaestroAgentService, default_agent_skills_path, default_agy_app_data_dir,
 )
 from app.services.maestro_agui_bridge import MaestroAguiAgent
+from app.services.workspace_activity import acquire_maestro_activity
 from app.services.maestro_agui_history import HistoryMismatch, completed_final_answer, project_completed_history
 from app.workspace_core import AuthorizationDenied
 
@@ -114,6 +115,7 @@ class _LiveAdapter:
     envelope: SendContext
     user_ids: set[str]
     tool_signature: str
+    activity_guard: object
 
 
 class MaestroAguiRuntime:
@@ -168,8 +170,12 @@ class MaestroAguiRuntime:
     async def _dispose(self, live):
         try:
             await live.agent.close()
+        except BaseException:
+            live.activity_guard.retain_until_exit()
+            raise
         finally:
             live.provider.stop()
+        live.activity_guard.close()
 
     async def _settled(self, key, agent):
         async with self._lock:
@@ -214,38 +220,50 @@ class MaestroAguiRuntime:
                 self._live.pop(key)
                 await self._dispose(live)
 
-            envelope = self._envelope(scope, input_data)
-            if not user_messages or input_data.resume or (input_data.forwarded_props or {}).get("command"):
-                raise HTTPException(409, "No live turn to resume" if input_data.resume else "A new user message is required")
-            message = user_messages[-1]
-            if not isinstance(message.content, str):
-                raise HTTPException(422, "Maestro requires a text message")
-            context = scope.context(envelope, message.content)
-            service = self._service(scope)
-            plan = service._prepare_investigation_plan(scope.sessions, scope.execution_context, context)
-            tools = service._create_isolated_domain_tools(scope.sessions, context, scope.execution_context)
-            if {t.name for t in input_data.tools or []} & {t.__name__ for t in tools}:
-                raise HTTPException(400, "Frontend tools cannot replace scoped domain tools")
-            deep = settings.DEEP_ANALYSIS_ENABLED
-            children = [service.runtime._deep_analysis_subagent(tools,
-                trajectory_plan=plan,
-                capability=context.workspace_type, question=context.user_message,
-                workspace_context=context.metadata.get("workspace_context"),
-                turn_snapshot=context.metadata.get("maestro_turn_snapshot"))] if deep else []
-            agent, provider = self._build(scope, service,
-                system_instructions=service.build_system_prompt(context), tools=tools, subagents=children,
-                admitted_referential_revision=context.metadata["maestro_turn_snapshot"]["referential"]["revision"],
-                capabilities=CapabilitiesConfig(enable_subagents=deep, agent_behavior=types.AgentBehavior.INTERACTIVE,
-                    enabled_tools=[types.BuiltinTools.ASK_QUESTION] + ([types.BuiltinTools.INVOKE_SUBAGENT] if deep else [])),
-            )
-            live = _LiveAdapter(agent, provider, scope.execution_context.principal, envelope,
-                                {m.id for m in user_messages}, tool_signature(input_data.tools or []))
-            self._live[key] = live
-            # Only the new prompt goes to AGY. Its own history is authoritative.
-            stream = agent.start_run(input_data.model_copy(
-                update={"messages": [message]},
-            ))
-            return self._stream(key, agent, stream)
+            guard = acquire_maestro_activity(scope.workspace_id)
+            if guard is None:
+                raise HTTPException(409, "Workspace is being modified")
+            live = None
+            try:
+                scope.authorize("agent_turn.begin")
+                envelope = self._envelope(scope, input_data)
+                if not user_messages or input_data.resume or (input_data.forwarded_props or {}).get("command"):
+                    raise HTTPException(409, "No live turn to resume" if input_data.resume else "A new user message is required")
+                message = user_messages[-1]
+                if not isinstance(message.content, str):
+                    raise HTTPException(422, "Maestro requires a text message")
+                context = scope.context(envelope, message.content)
+                service = self._service(scope)
+                plan = service._prepare_investigation_plan(scope.sessions, scope.execution_context, context)
+                tools = service._create_isolated_domain_tools(scope.sessions, context, scope.execution_context)
+                if {t.name for t in input_data.tools or []} & {t.__name__ for t in tools}:
+                    raise HTTPException(400, "Frontend tools cannot replace scoped domain tools")
+                deep = settings.DEEP_ANALYSIS_ENABLED
+                children = [service.runtime._deep_analysis_subagent(tools,
+                    trajectory_plan=plan,
+                    capability=context.workspace_type, question=context.user_message,
+                    workspace_context=context.metadata.get("workspace_context"),
+                    turn_snapshot=context.metadata.get("maestro_turn_snapshot"))] if deep else []
+                agent, provider = self._build(scope, service,
+                    system_instructions=service.build_system_prompt(context), tools=tools, subagents=children,
+                    admitted_referential_revision=context.metadata["maestro_turn_snapshot"]["referential"]["revision"],
+                    capabilities=CapabilitiesConfig(enable_subagents=deep, agent_behavior=types.AgentBehavior.INTERACTIVE,
+                        enabled_tools=[types.BuiltinTools.ASK_QUESTION] + ([types.BuiltinTools.INVOKE_SUBAGENT] if deep else [])),
+                )
+                live = _LiveAdapter(agent, provider, scope.execution_context.principal, envelope,
+                                    {m.id for m in user_messages}, tool_signature(input_data.tools or []), guard)
+                # Only the new prompt goes to AGY. Its own history is authoritative.
+                stream = agent.start_run(input_data.model_copy(
+                    update={"messages": [message]},
+                ))
+                self._live[key] = live
+                return self._stream(key, agent, stream)
+            except BaseException:
+                if live is not None:
+                    await self._dispose(live)
+                else:
+                    guard.close()
+                raise
 
     async def cancel(self, scope, run_id):
         scope.authorize("agent_turn.control.cancel")

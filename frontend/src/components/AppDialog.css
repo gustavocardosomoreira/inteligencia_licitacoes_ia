@@ -1,0 +1,13 @@
+.app-dialog-backdrop { background: rgba(15, 29, 43, .42) !important; }
+.app-dialog.MuiPaper-root { margin: 16px; border: 1px solid #d9e3ed; border-radius: 10px; background: #fff; color: #263c53; box-shadow: 0 24px 65px rgba(11, 34, 58, .22); font-family: var(--font-sans); }
+.app-dialog--confirmation.MuiPaper-root { width: min(470px, calc(100vw - 32px)); padding: 28px; }
+.app-dialog--form.MuiPaper-root { width: min(760px, calc(100vw - 32px)); }
+.app-dialog *, .app-dialog button, .app-dialog input, .app-dialog select { font-family: var(--font-sans); letter-spacing: normal; }
+.app-dialog .app-dialog-title { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.app-dialog .app-dialog-copy { margin: 0; color: #263c53; font-size: 14px; line-height: 1.65; }
+.app-dialog .app-dialog-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 10px; margin-top: 24px; }
+.app-dialog .app-dialog-actions button { min-height: 40px; padding: 9px 16px; border: 1px solid #c7d4e2; border-radius: 5px; background: white; color: #28445e; font-size: 13px; font-weight: 600; cursor: pointer; }
+.app-dialog .app-dialog-actions button:last-child { border-color: #003d73; background: #003d73; color: white; }
+.app-dialog .app-dialog-actions button:disabled { opacity: .55; cursor: not-allowed; }
+.app-dialog .app-dialog-actions button:focus-visible { outline: 2px solid #2583d5; outline-offset: 2px; }
+.app-dialog .app-dialog-error { margin: 10px 0 0; color: #b91c1c; font-size: 13px; }

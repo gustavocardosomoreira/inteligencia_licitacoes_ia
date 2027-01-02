@@ -117,7 +117,7 @@ class WorkspaceCoreService:
         workspace_id: str,
     ) -> Optional[Workspace]:
         """Serialize candidate rank assignment before reading the canonical population."""
-        query = db.query(Workspace).filter_by(id=workspace_id)
+        query = db.query(Workspace).filter_by(id=workspace_id).filter(Workspace.deleted_at.is_(None))
         if self._candidate_write_dialect(db) == "sqlite":
             db.execute(
                 text("UPDATE workspaces SET id = id WHERE id = :workspace_id"),
@@ -465,7 +465,7 @@ class WorkspaceCoreService:
 
     @staticmethod
     def get_workspace(db: Session, workspace_id: str) -> Optional[Workspace]:
-        return db.query(Workspace).filter_by(id=workspace_id).first()
+        return db.query(Workspace).filter_by(id=workspace_id).filter(Workspace.deleted_at.is_(None)).first()
 
     def get_candidate_projection(
         self,
@@ -913,7 +913,9 @@ class WorkspaceCoreService:
             WorkspaceCandidate.id,
             WorkspaceCandidate.workspace_id,
             WorkspaceCandidate.numero_controle_pncp,
-        ).filter(WorkspaceCandidate.merged_into_candidate_id.is_(None))
+        ).join(Workspace, WorkspaceCandidate.workspace_id == Workspace.id).filter(
+            WorkspaceCandidate.merged_into_candidate_id.is_(None), Workspace.deleted_at.is_(None)
+        )
         if active_workspace_id:
             query = (
                 base.filter(WorkspaceCandidate.workspace_id == active_workspace_id)
@@ -925,7 +927,6 @@ class WorkspaceCoreService:
         else:
             query = (
                 base
-                .join(Workspace, WorkspaceCandidate.workspace_id == Workspace.id)
                 .order_by(
                     Workspace.updated_at.desc(),
                     WorkspaceCandidate.es_rank.asc().nullslast(),
@@ -953,7 +954,7 @@ class WorkspaceCoreService:
             str(workspace_id)
             for (workspace_id,) in (
                 db.query(Workspace.id)
-                .filter(has_candidate)
+                .filter(has_candidate, Workspace.deleted_at.is_(None))
                 .order_by(Workspace.updated_at.desc(), Workspace.id.asc())
                 .all()
             )
@@ -1014,6 +1015,8 @@ class WorkspaceCoreService:
         candidate_id: int,
         hydration: Any,
     ) -> bool:
+        if self._lock_workspace_for_candidate_write(db, workspace_id) is None:
+            return False
         candidate = self.get_candidate(db, workspace_id, candidate_id)
         if candidate is None:
             return False

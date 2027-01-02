@@ -348,6 +348,8 @@ def test_frontend_tool_parks_resumes_and_accepts_only_pending_result(product):
     assert not [m for m in snapshot.json()["messages"] if m["role"] == "tool"]
     assert client.post(BASE + "/runs/u1/cancel").status_code == 404
 def test_parked_cancel_releases_runtime_and_history(product):
+    from app.services.workspace_activity import acquire_workspace_activity
+
     client, router, _, _ = product
 
     async def tool_then_reply(messages, **kwargs):
@@ -366,8 +368,14 @@ def test_parked_cancel_releases_runtime_and_history(product):
     initial = events(client.post(BASE + "/run", json=first))
     assert initial[-1]["type"] == "RUN_FINISHED", initial
     assert client.get(BASE + "/history").status_code == 409
+    assert acquire_workspace_activity("w", exclusive=True, maestro=True) is None
+    # Older processes only know the general guard.
+    assert acquire_workspace_activity("w", exclusive=True) is None
     assert client.post(BASE + "/runs/wrong/cancel").status_code == 404
     assert client.post(BASE + "/runs/u1/cancel").json() == {"cancelled": True}
+    guard = acquire_workspace_activity("w", exclusive=True, maestro=True)
+    assert guard is not None
+    guard.close()
     assert client.post(BASE + "/runs/u1/cancel").status_code == 404
     assert events(client.post(BASE + "/run", json=payload("next", "u2")))[-1]["type"] == "RUN_FINISHED"
     snapshot = client.get(BASE + "/history")
@@ -990,6 +998,7 @@ def test_delete_blocks_active_and_parked_native_runs_then_allows_cancelled_conve
     import asyncio
     from concurrent.futures import ThreadPoolExecutor
     from threading import Event
+    from app.services.workspace_activity import acquire_workspace_activity
 
     client, router, _, sessions = product
     entered, release = Event(), Event()
@@ -1010,18 +1019,30 @@ def test_delete_blocks_active_and_parked_native_runs_then_allows_cancelled_conve
         pending = pool.submit(client.post, BASE + "/run", json=first)
         try:
             assert entered.wait(15)
+            assert acquire_workspace_activity("w", exclusive=True, maestro=True) is None
             assert client.delete(path).status_code == 409
+            blocked = client.delete("/api/workspace/w")
+            assert blocked.status_code == 409
+            assert "Maestro" in blocked.json()["detail"]
         finally:
             release.set()
         assert events(pending.result(timeout=30))[-1]["type"] == "RUN_FINISHED"
     assert client.delete(path).status_code == 409
+    blocked = client.delete("/api/workspace/w")
+    assert blocked.status_code == 409
+    assert "Maestro" in blocked.json()["detail"]
     with sessions() as db:
         assert db.get(WorkspaceConversation, "c") is not None
+        assert db.get(Workspace, "w").deleted_at is None
     assert client.post(BASE + "/runs/u1/cancel").status_code == 200
+    guard = acquire_workspace_activity("w", exclusive=True, maestro=True)
+    assert guard is not None
+    guard.close()
     assert client.delete(path).status_code == 200
     assert client.post(BASE + "/run", json=payload("after delete", "u2")).status_code == 404
     with sessions() as db:
         assert db.get(WorkspaceConversation, "c") is None
+    assert client.delete("/api/workspace/w").status_code == 204
 
 
 def test_evaluation_capture_uses_cold_native_history_without_replaying_prompt(product, monkeypatch, tmp_path):

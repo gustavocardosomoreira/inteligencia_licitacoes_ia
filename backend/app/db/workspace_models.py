@@ -44,6 +44,7 @@ class Workspace(Base):
     hitl_state_json = Column(Text, nullable=True)       # Serialized HitlState JSON for stateless suspension
     created_at = Column(DateTime(timezone=True), default=_utcnow)
     updated_at = Column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
+    deleted_at = Column(DateTime(timezone=True), nullable=True, index=True)
 
     candidates = relationship("WorkspaceCandidate", back_populates="workspace", cascade="all, delete-orphan")
     discovery_occurrences = relationship(
