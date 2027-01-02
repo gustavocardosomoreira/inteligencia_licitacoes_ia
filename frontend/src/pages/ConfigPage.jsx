@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useWorkspaceStore } from '../store/workspaceStore';
+import { AppDialog } from '../components/AppDialog';
 import {
   Activity,
   ArrowDown,
@@ -257,6 +258,7 @@ export function ConfigPage() {
   const [telemetryError, setTelemetryError] = useState(null);
   const [feedback, setFeedback] = useState(null);
   const [pendingAction, setPendingAction] = useState(null);
+  const [deleteProvider, setDeleteProvider] = useState(null);
   const [period, setPeriod] = useState('today');
   const [routerTest, setRouterTest] = useState({ status: 'idle', message: '', modelUsed: null });
   const [agyProbeByProvider, setAgyProbeByProvider] = useState({});
@@ -451,39 +453,12 @@ export function ConfigPage() {
     requestAnimationFrame(() => rootTitleRef.current?.focus());
   };
 
-  const requestCloseForm = () => {
+  const requestCloseForm = (force = false) => {
+    if (pendingAction === 'save-provider' && force !== true) return;
     const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
     setFormPhase((currentPhase) => (
       currentPhase === 'open' ? (reduceMotion ? 'closed' : 'closing') : currentPhase
     ));
-  };
-
-  const handleDialogKeyDown = (event) => {
-    if (formPhase !== 'open') return;
-    if (event.key === 'Escape') {
-      event.preventDefault();
-      requestCloseForm();
-      return;
-    }
-    if (event.key !== 'Tab') return;
-
-    const dialog = dialogRef.current;
-    if (!dialog) return;
-    const focusable = Array.from(
-      dialog.querySelectorAll(
-        'button:not(:disabled), input:not(:disabled), select:not(:disabled), [href], [tabindex]:not([tabindex="-1"])',
-      ),
-    );
-    if (focusable.length === 0) return;
-    const first = focusable[0];
-    const last = focusable[focusable.length - 1];
-    if (event.shiftKey && document.activeElement === first) {
-      event.preventDefault();
-      last.focus();
-    } else if (!event.shiftKey && document.activeElement === last) {
-      event.preventDefault();
-      first.focus();
-    }
   };
 
   const openForm = (provider = null) => {
@@ -574,7 +549,6 @@ export function ConfigPage() {
   };
 
   const handleDelete = async (provider) => {
-    if (!window.confirm(`Tem certeza que deseja remover o provedor “${provider.name}”?`)) return;
     setPendingAction(`delete-${provider.id}`);
     setFeedback(null);
     try {
@@ -582,6 +556,7 @@ export function ConfigPage() {
       if (!res.ok) throw new Error(await responseErrorMessage(res, 'Erro ao excluir provedor'));
       setFeedback({ type: 'success', message: `${provider.name} foi removido.` });
       if (expandedProviderId === provider.id) setExpandedProviderId(null);
+      setDeleteProvider(null);
       await fetchData({ background: true });
     } catch (err) {
       setFeedback({ type: 'error', message: err.message });
@@ -647,7 +622,7 @@ export function ConfigPage() {
       if (!res.ok) throw new Error(await responseErrorMessage(res, 'Falha ao salvar o provedor de LLM'));
       const providerName = formData.name;
       const wasEditing = Boolean(editingId);
-      requestCloseForm();
+      requestCloseForm(true);
       setFeedback({
         type: 'success',
         message: wasEditing ? `${providerName} foi atualizado.` : `${providerName} foi adicionado ao Router.`,
@@ -1206,7 +1181,7 @@ export function ConfigPage() {
                               type="button"
                               className="config-btn config-btn--danger"
                               disabled={pendingAction === `delete-${provider.id}`}
-                              onClick={() => handleDelete(provider)}
+                              onClick={() => { setFeedback(null); setDeleteProvider(provider); }}
                             >
                               <Trash2 size={14} aria-hidden="true" />
                               {pendingAction === `delete-${provider.id}` ? 'Excluindo…' : 'Excluir provider'}
@@ -1272,31 +1247,28 @@ export function ConfigPage() {
         </div>
       )}
 
+      <AppDialog open={Boolean(deleteProvider)} busy={Boolean(pendingAction)} onClose={() => setDeleteProvider(null)}
+        labelledBy="config-delete-title" describedBy="config-delete-copy">
+        <h2 className="app-dialog-title" id="config-delete-title">Remover provedor?</h2>
+        <p className="app-dialog-copy" id="config-delete-copy">Tem certeza que deseja remover o provedor “{deleteProvider?.name}”?</p>
+        {feedback?.type === 'error' && <p className="app-dialog-error" role="alert">{feedback.message}</p>}
+        <div className="app-dialog-actions">
+          <button type="button" autoFocus disabled={Boolean(pendingAction)} onClick={() => setDeleteProvider(null)}>Cancelar</button>
+          <button type="button" disabled={Boolean(pendingAction)} onClick={() => handleDelete(deleteProvider)}>{pendingAction ? 'Removendo…' : 'Remover'}</button>
+        </div>
+      </AppDialog>
       {showForm && (
-        <div
-          className={`config-dialog-backdrop ${isFormClosing ? 'is-closing' : ''}`}
-          aria-hidden={isFormClosing ? 'true' : undefined}
-          onMouseDown={(event) => {
-            if (formPhase === 'open' && event.target === event.currentTarget) requestCloseForm();
-          }}
-        >
+        <AppDialog open variant="form" busy={pendingAction === 'save-provider'} onClose={requestCloseForm} labelledBy="config-dialog-title">
           <div
             ref={dialogRef}
             className={`config-dialog ${isFormClosing ? 'is-closing' : ''}`}
-            role={formPhase === 'open' ? 'dialog' : undefined}
-            aria-modal={formPhase === 'open' ? 'true' : undefined}
-            aria-labelledby={formPhase === 'open' ? 'config-dialog-title' : undefined}
             inert={isFormClosing}
-            onKeyDown={handleDialogKeyDown}
           >
             <div className="config-dialog-header">
               <div>
                 <div className="config-eyebrow">Configuração do provider</div>
                 <h2 id="config-dialog-title">{editingId ? 'Editar provider LLM' : 'Novo provider LLM'}</h2>
               </div>
-              <button type="button" className="config-dialog-close" aria-label="Fechar edição" onClick={requestCloseForm}>
-                <XCircle size={20} aria-hidden="true" />
-              </button>
             </div>
 
             <form onSubmit={handleSubmit} className="config-form">
@@ -1310,6 +1282,7 @@ export function ConfigPage() {
                     <span>Nome do provider</span>
                     <input
                       ref={firstFieldRef}
+                      autoFocus
                       type="text"
                       placeholder="Ex: Gemini 1.5 Flash"
                       value={formData.name}
@@ -1419,7 +1392,7 @@ export function ConfigPage() {
               </div>
             </form>
           </div>
-        </div>
+        </AppDialog>
       )}
     </div>
   );

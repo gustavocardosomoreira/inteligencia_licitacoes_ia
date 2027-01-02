@@ -3,6 +3,7 @@ import {
   ArrowRight, Check, ChevronDown, CircleHelp, FileSpreadsheet, FileText, Folder, LoaderCircle, Plus, Trash2, WandSparkles,
 } from 'lucide-react';
 import { useWorkspaceStore } from '../store/workspaceStore';
+import { AppDialog } from '../components/AppDialog';
 import { homePreparation } from '../services/homePreparation';
 import { ItemReviewGrid } from './ItemReviewGrid';
 import { parseItemQuantity } from './itemQuantity';
@@ -215,7 +216,6 @@ function ItemsReview({ state, preparation, onEditingChange, disabled, commitRef 
   const [newItem, setNewItem] = useState(null);
   const [newItemQuantityError, setNewItemQuantityError] = useState(null);
   const [pendingOfficialItem, setPendingOfficialItem] = useState(null);
-  const [isOfficialDialogClosing, setIsOfficialDialogClosing] = useState(false);
   const officialTriggerRef = useRef(null);
   const draft = state.draft;
   const items = draft.itens || [];
@@ -256,35 +256,9 @@ function ItemsReview({ state, preparation, onEditingChange, disabled, commitRef 
   useEffect(() => {
     if (!pendingOfficialItem) officialTriggerRef.current?.focus();
   }, [pendingOfficialItem]);
-  useEffect(() => {
-    if (!isOfficialDialogClosing) return undefined;
-    const fallback = window.setTimeout(() => {
-      setPendingOfficialItem(null);
-      setIsOfficialDialogClosing(false);
-    }, 250);
-    return () => window.clearTimeout(fallback);
-  }, [isOfficialDialogClosing]);
-  const closeOfficialDialog = useCallback(() => {
-    if (!pendingOfficialItem || isOfficialDialogClosing) return;
-    if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
-      setPendingOfficialItem(null);
-      return;
-    }
-    setIsOfficialDialogClosing(true);
-  }, [isOfficialDialogClosing, pendingOfficialItem]);
-  useEffect(() => {
-    if (!pendingOfficialItem) return undefined;
-    const closeOnEscape = event => {
-      if (event.key !== 'Escape') return;
-      event.preventDefault();
-      closeOfficialDialog();
-    };
-    window.addEventListener('keydown', closeOnEscape);
-    return () => window.removeEventListener('keydown', closeOnEscape);
-  }, [closeOfficialDialog, pendingOfficialItem]);
+  const closeOfficialDialog = useCallback(() => setPendingOfficialItem(null), []);
   const requestOfficialInclusion = item => {
     officialTriggerRef.current = document.activeElement;
-    setIsOfficialDialogClosing(false);
     setPendingOfficialItem({
       itemKey: item.item_key,
       basisKey: JSON.stringify(item.base_oficial),
@@ -320,54 +294,17 @@ function ItemsReview({ state, preparation, onEditingChange, disabled, commitRef 
       </div>
     </section>
 
-    {pendingOfficialItem && <div className={`home-confirmation-backdrop${isOfficialDialogClosing ? ' is-closing' : ''}`} onMouseDown={event => {
-      if (event.target === event.currentTarget) closeOfficialDialog();
-    }}>
-      <section
-        className={`home-confirmation-dialog${isOfficialDialogClosing ? ' is-closing' : ''}`}
-        data-phase={isOfficialDialogClosing ? 'exiting' : 'open'}
-        role="alertdialog"
-        aria-modal="true"
-        aria-labelledby="home-official-confirmation-title"
-        aria-describedby="home-official-confirmation-copy"
-        tabIndex={-1}
-        onAnimationEnd={event => {
-          if (event.target !== event.currentTarget || !isOfficialDialogClosing) return;
-          setPendingOfficialItem(null);
-          setIsOfficialDialogClosing(false);
-        }}
-        onKeyDown={event => {
-          if (isOfficialDialogClosing) {
-            event.preventDefault();
-            return;
-          }
-          if (event.key !== 'Tab') return;
-          const controls = event.currentTarget.querySelectorAll('button:not(:disabled)');
-          const first = controls[0];
-          const last = controls[controls.length - 1];
-          if (event.shiftKey && document.activeElement === first) {
-            event.preventDefault();
-            last?.focus();
-          } else if (!event.shiftKey && document.activeElement === last) {
-            event.preventDefault();
-            first?.focus();
-          }
-        }}
-      >
-        <h2 id="home-official-confirmation-title">Incluir item fora da pesquisa?</h2>
-        <p id="home-official-confirmation-copy">
-          Este item possui um preço em sistema oficial de custos. Em respeito ao art. 23, § 2º da Lei nº 14.133/2021, este deve ser o valor adotado como referência. Por isso, ele foi excluído da cesta ampla de preços. Deseja incluí-lo na cesta ampla mesmo assim?
-        </p>
-        <div className="home-confirmation-actions">
-          <button type="button" className="home-secondary-button" onClick={closeOfficialDialog} disabled={isOfficialDialogClosing} autoFocus>
-            Manter fora da cesta
-          </button>
-          <button type="button" className="home-confirmation-include" onClick={confirmOfficialInclusion} disabled={isOfficialDialogClosing}>
-            Incluir na cesta
-          </button>
-        </div>
-      </section>
-    </div>}
+    {pendingOfficialItem && <AppDialog open onClose={closeOfficialDialog} role="alertdialog"
+      labelledBy="home-official-confirmation-title" describedBy="home-official-confirmation-copy">
+      <h2 className="app-dialog-title" id="home-official-confirmation-title">Incluir item fora da pesquisa?</h2>
+      <p className="app-dialog-copy" id="home-official-confirmation-copy">
+        Este item possui um preço em sistema oficial de custos. Em respeito ao art. 23, § 2º da Lei nº 14.133/2021, este deve ser o valor adotado como referência. Por isso, ele foi excluído da cesta ampla de preços. Deseja incluí-lo na cesta ampla mesmo assim?
+      </p>
+      <div className="app-dialog-actions">
+        <button type="button" onClick={closeOfficialDialog} autoFocus>Manter fora da cesta</button>
+        <button type="button" onClick={confirmOfficialInclusion}>Incluir na cesta</button>
+      </div>
+    </AppDialog>}
   </>;
 }
 
@@ -444,7 +381,6 @@ export function HomePage({ preparation = homePreparation }) {
   const [trashTarget, setTrashTarget] = useState(null);
   const [trashOpen, setTrashOpen] = useState(false);
   const [trashAction, setTrashAction] = useState({ busy: false, error: null, notice: null });
-  const trashDialog = useRef(null);
   const trashModal = useRef(null);
   const trashTrigger = useRef(null);
   const trashLinkTrigger = useRef(null);
@@ -459,8 +395,7 @@ export function HomePage({ preparation = homePreparation }) {
   }, [fetchWorkspacesHistory, fetchWorkspaceTrash]);
 
   useEffect(() => {
-    if (trashTarget) trashDialog.current?.showModal();
-    else if (trashTrigger.current) {
+    if (!trashTarget && trashTrigger.current) {
       trashTrigger.current.focus();
       trashTrigger.current = null;
     }
@@ -659,19 +594,16 @@ export function HomePage({ preparation = homePreparation }) {
         {trashAction.notice && <p className="home-trash-modal-notice" role="status">{trashAction.notice}</p>}
         {trashAction.error && <p className="home-trash-modal-error" role="alert">{trashAction.error}</p>}
       </dialog>}
-      {trashTarget && <dialog ref={trashDialog} className="home-trash-dialog" aria-labelledby="home-trash-dialog-title"
-        aria-describedby="home-trash-dialog-description" onCancel={event => {
-          event.preventDefault();
-          if (!trashAction.busy) { setTrashTarget(null); setTrashAction({ busy: false, error: null, notice: null }); }
-        }}>
-        <h2 id="home-trash-dialog-title">Mover para a lixeira?</h2>
-        <p id="home-trash-dialog-description">“{trashTarget.title}” ficará na lixeira por até 30 dias. Você poderá restaurá-lo nesse período.</p>
-        {trashAction.error && <p role="alert">{trashAction.error}</p>}
-        <div className="home-trash-dialog-actions">
+      <AppDialog open={Boolean(trashTarget)} busy={trashAction.busy} labelledBy="home-trash-dialog-title"
+        describedBy="home-trash-dialog-description" onClose={() => { setTrashTarget(null); setTrashAction({ busy: false, error: null, notice: null }); }}>
+        <h2 className="app-dialog-title" id="home-trash-dialog-title">Mover para a lixeira?</h2>
+        <p className="app-dialog-copy" id="home-trash-dialog-description">“{trashTarget?.title}” ficará na lixeira por até 30 dias. Você poderá restaurá-lo nesse período.</p>
+        {trashAction.error && <p className="app-dialog-error" role="alert">{trashAction.error}</p>}
+        <div className="app-dialog-actions">
           <button type="button" autoFocus disabled={trashAction.busy} onClick={() => { setTrashTarget(null); setTrashAction({ busy: false, error: null, notice: null }); }}>Cancelar</button>
           <button type="button" disabled={trashAction.busy} onClick={confirmTrash}>{trashAction.busy ? 'Movendo…' : 'Confirmar movimento'}</button>
         </div>
-      </dialog>}
+      </AppDialog>
     </>}
   </div>;
 }

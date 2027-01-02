@@ -1712,6 +1712,22 @@
   font-weight: 700;
 }
 
+.app-dialog .config-dialog { width: 100%; max-height: none; border: 0; border-radius: 0; box-shadow: none; }
+.app-dialog .config-dialog-header { min-height: 0; padding: 20px 26px 17px; }
+.app-dialog .config-dialog-header h2 { margin-top: 5px; font-size: 17px; line-height: 1.3; color: #173b5c; }
+.app-dialog .config-form { padding: 20px 26px 22px; gap: 18px; }
+.app-dialog .config-form-section { gap: 12px; }
+.app-dialog .config-form-section + .config-form-section { padding-top: 18px; }
+.app-dialog .config-form-section-heading strong { font-size: 13px; color: #203d57; }
+.app-dialog .config-form-section-heading span { margin-top: 4px; color: #60758a; font-size: 12px; line-height: 1.45; }
+.app-dialog .config-field { gap: 7px; font-size: 12px; font-weight: 600; }
+.app-dialog .config-field small { font-size: 11px; }
+.app-dialog .config-field input, .app-dialog .config-field select { min-height: 40px; border-radius: 5px; font-size: 13px; }
+.app-dialog .config-checkbox { padding: 10px 12px; border-radius: 5px; }
+.app-dialog .config-checkbox strong { font-size: 12px; }
+.app-dialog .config-checkbox small { font-size: 11px; }
+.app-dialog .config-dialog-actions button { min-height: 40px; padding-inline: 15px; border-radius: 5px; font-size: 12px; }
+
 .config-dialog-close {
   width: 44px;
   height: 44px;

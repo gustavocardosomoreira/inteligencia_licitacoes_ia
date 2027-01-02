@@ -890,7 +890,6 @@ it('asks before re-including an official-cost item and preserves the selected ec
   let dialog = screen.getByRole('alertdialog', { name: 'Incluir item fora da pesquisa?' });
   expect(within(dialog).getByText(/art\. 23, § 2º da Lei nº 14\.133\/2021/)).toBeTruthy();
   fireEvent.keyDown(dialog, { key: 'Escape' });
-  expect(dialog.dataset.phase).toBe('exiting');
   await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
   expect(officialToggle.checked).toBe(false);
   fireEvent.click(officialToggle);
@@ -908,7 +907,7 @@ it('asks before re-including an official-cost item and preserves the selected ec
   expect(requests.filter(request => request.url.endsWith('/confirm')).map(request => request.body.escopo_pesquisa)).toEqual(['economicidade_atas', 'economicidade_atas']);
 });
 
-it('keeps the official-cost confirmation mounted for its closing transition', async () => {
+it('closes the official-cost confirmation without selecting the item', async () => {
   const official = {
     ...proposal.itens[0], item_key: 'official-100015', numero: 2, descricao: 'Composição de referência',
     unidade: 'M2', incluir_na_pesquisa: false, confirmacao_excepcional: false,
@@ -923,7 +922,6 @@ it('keeps the official-cost confirmation mounted for its closing transition', as
   const dialog = screen.getByRole('alertdialog', { name: 'Incluir item fora da pesquisa?' });
   fireEvent.click(within(dialog).getByRole('button', { name: 'Manter fora da cesta' }));
 
-  expect(screen.getByRole('alertdialog', { name: 'Incluir item fora da pesquisa?' }).dataset.phase).toBe('exiting');
   await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
 });
 
